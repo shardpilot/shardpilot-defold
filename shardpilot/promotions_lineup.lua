@@ -6,7 +6,6 @@ local clock = require "shardpilot.clock"
 local retry_after = require "shardpilot.retry_after"
 local sdk_header = require "shardpilot.sdk_header"
 local utf8 = require "shardpilot.utf8"
-
 local M = { MAX_BODY_BYTES = 65536, MAX_AGE_SECONDS = 300 }
 local function set(words) local out = {}; for w in words:gmatch("%S+") do out[w] = true end; return out end
 local STORES, DELIVERIES = set("app_store google_play"), set("ready off holdout")
@@ -23,7 +22,6 @@ local RENDITION_KEYS = set("width_px height_px bytes content_type sha256")
 local ROUTE_PREFIX, SCOPE_SEP = "/promotions/v1/", "\31"
 local SMVER_PAT = "^smver_" .. string.rep("[0-9a-f]", 8) .. "%-" .. string.rep("[0-9a-f]", 4)
 	.. "%-7" .. string.rep("[0-9a-f]", 3) .. "%-[89ab]" .. string.rep("[0-9a-f]", 3) .. "%-" .. string.rep("[0-9a-f]", 12) .. "$"
-
 local function trim_slash(v) return (v:gsub("/+$", "")) end
 local function esc(v) return (v:gsub("[^%w%-%._~]", function(c) return string.format("%%%02X", c:byte()) end)) end
 local function has_ctl(v) return v:find("[%z\1-\31\127]") ~= nil or v:find("\194[\128-\159]") ~= nil end
@@ -67,7 +65,6 @@ function M.valid_etag(v)
 	local rev, hex = v:match('^"g(%d+)%-([a-f0-9]+)"$')
 	return rev ~= nil and not (#rev > 1 and rev:sub(1, 1) == "0") and #hex == 64
 end
-
 -- Checked shardpilot.experiment_facts.object first; it omits array item nodes
 -- needed to verify nullable fields and container kinds inside lineup arrays.
 -- This bounded walk records both while delegating value decoding to json.decode.
@@ -119,7 +116,6 @@ local function parse_json_object(body)
 	ws(); if pos <= len then return nil end
 	return decoded, root
 end
-
 local function exact_keys(node, allowed)
 	if type(node) ~= "table" or node.kind ~= "object" then return false end
 	for k in pairs(node.fields) do if not allowed[k] then return false end end
@@ -136,7 +132,6 @@ local function ts_ok(node, v, utc, nullable)
 	if node.kind == "null" then return nullable == true end
 	return node.kind == "string" and valid_ts(v, utc)
 end
-
 local function check_entry(e, en)
 	if not exact_keys(en, ENTRY_KEYS) then return false end
 	local f = en.fields
@@ -193,7 +188,6 @@ local function check_entry(e, en)
 	end
 	return true
 end
-
 function M.parse_lineup(body)
 	local doc, root = parse_json_object(body)
 	if not doc or not exact_keys(root, LINEUP_KEYS) then return nil end
@@ -239,14 +233,12 @@ function M.parse_lineup(body)
 	end
 	return doc
 end
-
 function M.parse_error(body)
 	local doc, root = parse_json_object(body)
 	if not doc or not root.fields.code or root.fields.code.kind ~= "string" then return nil end
 	for k in pairs(root.fields) do if k ~= "code" then return nil end end
 	return ERROR_CODES[doc.code] and doc.code or nil
 end
-
 function M.build_url(base_url, workspace_key, app_key, environment_key, store, app_version, placements)
 	if type(base_url) ~= "string" or base_url == "" or has_ctl(base_url) or base_url:find("%s") then return nil, "invalid_base_url" end
 	if not valid_key(workspace_key) or not valid_key(app_key) or not valid_key(environment_key) then return nil, "invalid_scope" end
@@ -264,11 +256,9 @@ function M.build_url(base_url, workspace_key, app_key, environment_key, store, a
 	end
 	return trim_slash(base_url) .. ROUTE_PREFIX .. esc(workspace_key) .. "/" .. esc(app_key) .. "/" .. esc(environment_key) .. "/lineup?" .. table.concat(q, "&")
 end
-
 function M.build_scope(base_url, ws, app, env, store, key)
 	return esc(ws or "") .. SCOPE_SEP .. esc(app or "") .. SCOPE_SEP .. esc(env or "") .. SCOPE_SEP .. esc(store or "") .. SCOPE_SEP .. trim_slash(base_url or "") .. SCOPE_SEP .. esc(key or "")
 end
-
 local function within_offline(cur, now_ms)
 	if type(cur) ~= "table" or type(cur.lineup) ~= "table" then return false end
 	local age = now_ms - (cur.fetched_at_ms or 0)
@@ -278,26 +268,25 @@ local function serve_cached(cur, err, now_ms, status)
 	if within_offline(cur, now_ms) then return { ok = true, from_cache = true, error = err, status = status, lineup = cur.lineup, etag = cur.etag } end
 	return { ok = false, from_cache = false, error = err, status = status }
 end
-
-function M.apply(current, response, now_ms, closed)
+function M.apply(current, response, now_ms, closed, expected_store)
 	local status = type(response) == "table" and response.status or 0
 	local body = type(response) == "table" and response.response or ""
 	local headers = type(response) == "table" and type(response.headers) == "table" and response.headers or nil
 	local raw_tag, servable = headers and (headers["etag"] or headers["ETag"]) or nil, not closed and current or nil
 	if status == 200 then
 		local lineup = M.parse_lineup(body)
-		if lineup then
+		if lineup and (expected_store == nil or lineup.store == expected_store) then
 			local etag = M.valid_etag(raw_tag) and raw_tag or ""
 			return { ok = true, from_cache = false, status = 200, lineup = lineup, etag = etag }, { lineup = lineup, body = body, etag = etag, fetched_at_ms = now_ms }, true, false
 		end
 		return serve_cached(servable, "malformed_response", now_ms, 200), nil, false, false
 	end
 	if status == 304 then
-		if (raw_tag ~= nil and not M.valid_etag(raw_tag)) or (body ~= nil and body ~= "") or type(current) ~= "table" or type(current.lineup) ~= "table" then
+		if closed or not M.valid_etag(raw_tag) or (body ~= nil and body ~= "") or type(current) ~= "table" or type(current.lineup) ~= "table"
+			or current.etag ~= raw_tag or (expected_store ~= nil and current.lineup.store ~= expected_store) then
 			return serve_cached(nil, "malformed_304", now_ms, 304), nil, false, false
 		end
-		local etag = raw_tag or current.etag or ""
-		return { ok = true, from_cache = true, status = 304, lineup = current.lineup, etag = etag }, { lineup = current.lineup, body = current.body, etag = etag, fetched_at_ms = now_ms }, true, false
+		return { ok = true, from_cache = true, status = 304, lineup = current.lineup, etag = raw_tag }, { lineup = current.lineup, body = current.body, etag = raw_tag, fetched_at_ms = now_ms }, true, false
 	end
 	local code = M.parse_error(body)
 	if status == 401 or status == 403 then return { ok = false, from_cache = false, error = code or "invalid_credential", status = status }, nil, true, true end
@@ -308,7 +297,6 @@ function M.apply(current, response, now_ms, closed)
 	local err = code or (status == 429 and "rate_limited") or (status == 503 and "lineup_unavailable") or ("http_" .. tostring(status))
 	return serve_cached(servable, err, now_ms, status), nil, false, false
 end
-
 local Client = {}
 Client.__index = Client
 function M.new(config)
@@ -347,7 +335,9 @@ function Client:fetch(options, callback)
 	http.request(url, "GET", function(_, _, response)
 		if self.torn_down or self.scope ~= scope or self.scope_epoch ~= epoch or seq <= self.settled_seq then return end
 		local t = clock.unix_ms()
-		local res, snap, auth, close_scope = M.apply(sent, response, t, self.closed_scope)
+		local live = self.snapshot
+		if type(response) == "table" and response.status == 304 and (not sent or not live or live.etag ~= sent.etag or live.body ~= sent.body) then live = nil end
+		local res, snap, auth, close_scope = M.apply(live, response, t, self.closed_scope, store)
 		if self.torn_down or self.scope ~= scope or self.scope_epoch ~= epoch or seq <= self.settled_seq then return end
 		if type(response) == "table" and (response.status == 429 or (response.status or 0) >= 500) then
 			local sec = retry_after.seconds(response)
@@ -361,5 +351,4 @@ function Client:fetch(options, callback)
 	end, headers, nil, { timeout = cfg.http_timeout_seconds or 2 })
 	return true
 end
-
 return M
