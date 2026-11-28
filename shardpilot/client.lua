@@ -541,6 +541,7 @@ local config_keys = {
 	http_timeout_seconds = true,
 	rejection_capacity = true,
 	remote_config_attributes_enabled = true,
+	promotions_enabled = true,
 	app_url = true,
 	remote_config_enabled = true,
 	request_compression_enabled = true,
@@ -632,6 +633,13 @@ local function validate_config(config, diagnostics)
 	local remote_config_attributes_enabled = config.remote_config_attributes_enabled == true
 	if remote_config_attributes_enabled and not has_app_url then
 		return nil, "remote_config_attributes_requires_app_url"
+	end
+	if config.promotions_enabled ~= nil and type(config.promotions_enabled) ~= "boolean" then
+		return nil, "invalid_promotions_enabled"
+	end
+	local promotions_enabled = config.promotions_enabled == true
+	if promotions_enabled and not has_app_url then
+		return nil, "promotions_requires_app_url"
 	end
 	-- Dual-mode auth. EITHER a Mode B async `token_provider` (a
 	-- per-tenant ingest JWT minted by the host) OR a Mode A `publishable_key` (the
@@ -773,6 +781,7 @@ local function validate_config(config, diagnostics)
 		publishable_key = has_publishable_key and config.publishable_key or nil,
 		experiments_enabled = experiments_enabled,
 		remote_config_attributes_enabled = remote_config_attributes_enabled,
+		promotions_enabled = promotions_enabled,
 		diagnostics = diagnostics,
 		rejection_capacity = rejection_capacity,
 		batch_size = batch_size,

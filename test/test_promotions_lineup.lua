@@ -1,0 +1,158 @@
+package.path = "./?.lua;./?/init.lua;" .. package.path
+socket = { now = 1700000000, gettime = function() return socket.now end }
+sys = { get_sys_info = function() return { system_name = "Linux" } end }
+local requests, next_response, hold_callbacks, held_callbacks = {}, { status = 200, response = "" }, false, {}
+http = {
+	request = function(url, method, callback, headers, body, options)
+		requests[#requests + 1] = { url = url, method = method, headers = headers, body = body, options = options }
+		local resp = next_response
+		if hold_callbacks then held_callbacks[#held_callbacks + 1] = function(o) callback(nil, nil, o or resp) end; return end
+		callback(nil, nil, resp)
+	end,
+}
+local function json_decode(text)
+	local pos, len, parse_value = 1, #text, nil
+	local function ws() local _, s = text:find("^[ \t\r\n]*", pos); pos = s + 1 end
+	local function str()
+		pos = pos + 1; local out = {}
+		while pos <= len do
+			local c = text:sub(pos, pos)
+			if c == '"' then pos = pos + 1; return table.concat(out)
+			elseif c == "\\" then
+				local e = text:sub(pos + 1, pos + 1)
+				local m = { ['"'] = '"', ["\\"] = "\\", ["/"] = "/", n = "\n", t = "\t", r = "\r", b = "\b", f = "\f" }
+				if e == "u" then local cp = tonumber(text:sub(pos + 2, pos + 5), 16); assert(cp); out[#out + 1] = string.char(cp < 128 and cp or 63); pos = pos + 6
+				else out[#out + 1] = m[e] or e; pos = pos + 2 end
+			else out[#out + 1] = c; pos = pos + 1 end
+		end
+		error("unterminated")
+	end
+	parse_value = function()
+		ws(); local c = text:sub(pos, pos)
+		if c == "{" or c == "[" then
+			local obj, close, out = c == "{", c == "{" and "}" or "]", {}
+			pos = pos + 1; ws(); if text:sub(pos, pos) == close then pos = pos + 1; return out end
+			while true do
+				ws()
+				if obj then local k = str(); ws(); assert(text:sub(pos, pos) == ":"); pos = pos + 1; out[k] = parse_value() else out[#out + 1] = parse_value() end
+				ws(); local sep = text:sub(pos, pos); pos = pos + 1
+				if sep == close then return out end; assert(sep == ",")
+			end
+		elseif c == '"' then return str()
+		elseif text:sub(pos, pos + 3) == "true" then pos = pos + 4; return true
+		elseif text:sub(pos, pos + 4) == "false" then pos = pos + 5; return false
+		elseif text:sub(pos, pos + 3) == "null" then pos = pos + 4; return nil
+		else local raw = text:match("^%-?%d+%.?%d*[eE]?[%+%-]?%d*", pos); assert(raw and raw ~= ""); pos = pos + #raw; return tonumber(raw) end
+	end
+	local v = parse_value(); ws(); assert(pos > len); return v
+end
+json = { decode = json_decode }
+local lineup, client_mod = require "shardpilot.promotions_lineup", require "shardpilot.client"
+local fh = assert(io.open("test/golden/promotions-lineup-v1.json", "rb"))
+local golden = json.decode(fh:read("*a"))
+fh:close()
+local passed = 0
+local function run(fn) requests, held_callbacks, hold_callbacks, socket.now = {}, {}, false, 1700000000; fn(); passed = passed + 1 end
+local function cfg(over)
+	local out = { promotions_enabled = true, app_url = "https://app.example.com/", workspace_key = "studio", app_key = "host",
+		environment_key = "live", publishable_key = "sp_pub_test_key", store = "google_play", app_version = "3.2", placements = { "more_games" } }
+	for k, v in pairs(over or {}) do out[k] = v end
+	return out
+end
+run(function()
+	local f = golden.fetch.decoded
+	local url, err = lineup.build_url("https://app.example.com/", f.workspace_key, f.app_key, f.environment_key, f.store, f.app_version, f.placements)
+	assert(err == nil and url == "https://app.example.com" .. golden.fetch.target)
+	assert(lineup.build_url("https://app.example.com", "ws/1", "app 2", "env%3", "app_store", "1.0+rc", { "a/b", "c" })
+		== "https://app.example.com/promotions/v1/ws%2F1/app%202/env%253/lineup?store=app_store&app_version=1.0%2Brc&placement=a%2Fb&placement=c")
+	assert(lineup.build_url("https://app.example.com", "ws", "app", "env", "steam", "1.0", {}) == nil)
+	assert(lineup.build_url("https://app.example.com", "ws", "app", "env", "google_play", "1.0", { "a", "a" }) == nil)
+	assert(lineup.build_url("https://app.example.com", "ws\n", "app", "env", "google_play", "1.0", {}) == nil)
+end)
+run(function()
+	for _, name in ipairs({ "ready", "off", "holdout", "local_window", "eligible_empty" }) do
+		local g = golden[name]
+		local doc = assert(lineup.parse_lineup(g.body), "golden " .. name)
+		assert(doc.schema_version == 1 and doc.store == "google_play" and lineup.valid_etag(g.headers.ETag))
+	end
+	assert(golden.conditional_fetch.headers["If-None-Match"] == golden.ready.headers.ETag)
+end)
+run(function()
+	for _, name in ipairs({ "invalid_request", "invalid_credential", "scope_not_found", "rate_limited", "lineup_unavailable" }) do
+		assert(lineup.parse_error(golden[name].body) == name)
+	end
+	local c, got = lineup.new(cfg()), nil
+	next_response = { status = 200, response = golden.ready.body, headers = golden.ready.headers }
+	assert(c:fetch(function(r) got = r end) and got.ok and not got.from_cache and got.lineup.lineup_version == 8)
+	assert(#requests == 1 and requests[1].headers["Authorization"] == "Bearer sp_pub_test_key" and requests[1].headers["If-None-Match"] == nil
+		and requests[1].headers["X-ShardPilot-Anonymous-Id"] == nil and requests[1].headers["Cookie"] == nil)
+	next_response = { status = 304, response = golden.unchanged.body, headers = golden.unchanged.headers }
+	assert(c:fetch(function(r) got = r end) and got.ok and got.from_cache and got.status == 304 and got.lineup.lineup_version == 8)
+	assert(requests[2].headers["If-None-Match"] == golden.conditional_fetch.headers["If-None-Match"])
+end)
+run(function()
+	local c, got = lineup.new(cfg({ promotions_enabled = false })), nil
+	local ok, err = c:fetch(function(r) got = r end)
+	assert(not ok and err == "promotions_disabled" and not got.ok and #requests == 0)
+	local _, e1 = client_mod.new({ ingest_url = "https://ingest.example.com", workspace_key = "ws", app_key = "app", environment_key = "prod", publishable_key = "sp_pub_1", promotions_enabled = "yes" })
+	local _, e2 = client_mod.new({ ingest_url = "https://ingest.example.com", workspace_key = "ws", app_key = "app", environment_key = "prod", publishable_key = "sp_pub_1", promotions_enabled = true })
+	assert(e1 == "invalid_promotions_enabled" and e2 == "promotions_requires_app_url")
+end)
+run(function()
+	local ready = golden.ready.body
+	assert(lineup.parse_lineup(ready .. string.rep(" ", 65537 - #ready)) == nil)
+	assert(lineup.parse_lineup(ready:gsub('"schema_version":1', '"schema_version":1,"schema_version":1', 1)) == nil)
+	assert(lineup.parse_lineup(ready:gsub('"delivery":"ready"', '"delivery":"ready","extra":1', 1)) == nil)
+	assert(lineup.parse_lineup(ready:gsub('"lineup_version":8', '"lineup_version":0', 1)) == nil)
+	assert(lineup.parse_lineup(golden.holdout.body:gsub('"2027%-01%-15T00:00:00Z"', 'null', 1)) == nil)
+	assert(lineup.parse_lineup(golden.off.body:gsub('"placements":%[%]', '"placements":[{}]', 1)) == nil)
+	assert(lineup.parse_lineup(ready:gsub('2026%-11%-20T12:00:00Z', '2026-02-30T12:00:00Z', 1)) == nil)
+	assert(lineup.parse_lineup(golden.local_window.body:gsub('2026%-12%-10T22:00:00', '2026-12-01T08:00:00', 1)) == nil)
+	assert(lineup.parse_lineup(ready:gsub('https://media.example.com/', 'http://media.example.com/', 1)) == nil)
+	assert(lineup.parse_lineup(ready:gsub('smver_019a0000%-0000%-7000%-8000%-000000000001', 'bad_id', 1)) == nil)
+	assert(lineup.parse_lineup(ready:gsub('"tier":"campaign","share_percent":70', '"tier":"filler","share_percent":10', 1)) == nil)
+	assert(lineup.parse_lineup(ready:gsub(string.rep("a", 64), "bbbb", 1)) == nil)
+	local snap = { lineup = lineup.parse_lineup(ready), body = ready, etag = golden.ready.headers.ETag, fetched_at_ms = 0 }
+	assert(not lineup.apply(snap, { status = 304, response = "x", headers = golden.unchanged.headers }, 1000, false).ok)
+	assert(not lineup.apply(snap, { status = 304, response = "", headers = { ETag = 'W/"weak"' } }, 1000, false).ok)
+end)
+run(function()
+	local c, got = lineup.new(cfg()), nil
+	next_response = { status = 200, response = golden.ready.body, headers = golden.ready.headers }
+	assert(c:fetch(function(r) got = r end) and c:current() ~= nil)
+	next_response = { status = 429, response = golden.rate_limited.body, headers = golden.rate_limited.headers }
+	assert(c:fetch(function(r) got = r end) and got.ok and got.from_cache and got.error == "rate_limited")
+	local ok_p, err_p = c:fetch(function(r) got = r end)
+	assert(not ok_p and err_p == "rate_limited" and got.ok and got.from_cache and #requests == 2)
+	socket.now = socket.now + 61
+	next_response = { status = 200, response = golden.holdout.body, headers = golden.holdout.headers }
+	assert(c:fetch(function(r) got = r end) and got.ok and got.lineup.delivery == "holdout")
+	next_response = { status = 503, response = golden.lineup_unavailable.body, headers = golden.lineup_unavailable.headers }
+	assert(c:fetch(function(r) got = r end) and got.ok and got.from_cache and got.lineup.delivery == "holdout" and #got.lineup.placements == 0)
+	socket.now = socket.now + 86401; assert(c:current() == nil)
+	next_response = { status = 503, response = golden.lineup_unavailable.body, headers = {} }
+	assert(c:fetch(function(r) got = r end) and not got.ok and got.error == "lineup_unavailable")
+	for _, st in ipairs({ { 401, "invalid_credential" }, { 404, "scope_not_found" } }) do
+		next_response = { status = 200, response = golden.ready.body, headers = golden.ready.headers }
+		assert(c:fetch(function(r) got = r end) and c:current() ~= nil)
+		next_response = { status = st[1], response = golden[st[2]].body, headers = {} }
+		assert(c:fetch(function(r) got = r end) and not got.ok and got.error == st[2] and c:current() == nil)
+	end
+end)
+run(function()
+	local conf = cfg()
+	local c, got1, got2 = lineup.new(conf), nil, nil
+	hold_callbacks = true
+	assert(c:fetch(function(r) got1 = r end) and c:fetch(function(r) got2 = r end))
+	held_callbacks[2]({ status = 200, response = golden.off.body, headers = golden.off.headers })
+	held_callbacks[1]({ status = 200, response = golden.ready.body, headers = golden.ready.headers })
+	assert(got2 and got2.ok and got2.lineup.delivery == "off" and got1 == nil and c:current().delivery == "off")
+	hold_callbacks = false; conf.publishable_key = "sp_pub_rotated_key"
+	next_response = { status = 200, response = golden.ready.body, headers = golden.ready.headers }
+	local got3; assert(c:fetch(function(r) got3 = r end) and got3.ok and requests[3].headers["If-None-Match"] == nil)
+	hold_callbacks = true; local late
+	assert(c:fetch(function(r) late = r end)); c:close()
+	held_callbacks[#held_callbacks]({ status = 200, response = golden.ready.body, headers = golden.ready.headers })
+	assert(late == nil)
+end)
+print(string.format("test_promotions_lineup: %d passed", passed))
