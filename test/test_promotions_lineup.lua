@@ -112,6 +112,8 @@ run(function()
 	assert(lineup.parse_lineup(ready:gsub('smver_019a0000%-0000%-7000%-8000%-000000000001', 'bad_id', 1)) == nil)
 	assert(lineup.parse_lineup(ready:gsub('"tier":"campaign","share_percent":70', '"tier":"filler","share_percent":10', 1)) == nil)
 	assert(lineup.parse_lineup(ready:gsub(string.rep("a", 64), "bbbb", 1)) == nil)
+	assert(lineup.parse_lineup(ready:gsub('"countries":"%*"', '"countries":["US","US"]', 1)) == nil)
+	assert(lineup.parse_lineup(ready:gsub('"offline_limit_seconds":86400', '"offline_limit_seconds":5000', 1)) == nil)
 	local snap = { lineup = lineup.parse_lineup(ready), body = ready, etag = golden.ready.headers.ETag, fetched_at_ms = 0 }
 	assert(not lineup.apply(snap, { status = 304, response = "x", headers = golden.unchanged.headers }, 1000, false).ok)
 	assert(not lineup.apply(snap, { status = 304, response = "", headers = { ETag = 'W/"weak"' } }, 1000, false).ok)
