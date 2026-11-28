@@ -303,7 +303,7 @@ function M.new(config)
 	return setmetatable({ config = config or {}, torn_down = false, fetch_seq = 0, settled_seq = 0,
 		scope_epoch = 0, scope = nil, snapshot = nil, closed_scope = false, paced_until_ms = 0, paced_error = nil }, Client)
 end
-function Client:close() self.torn_down = true end
+function Client:close() self.torn_down, self.snapshot = true, nil end
 function Client:reset_scope()
 	self.scope_epoch = self.scope_epoch + 1
 	self.scope, self.snapshot, self.closed_scope, self.paced_until_ms, self.paced_error = nil, nil, false, 0, nil
@@ -313,6 +313,7 @@ function Client:current(now_ms)
 	return self.snapshot.lineup
 end
 function Client:fetch(options, callback)
+	if self.torn_down then return false, "closed" end
 	if type(options) == "function" then callback, options = options, nil end
 	options = options or {}
 	local function finish(res) if not self.torn_down and type(callback) == "function" then pcall(callback, res) end; return res end

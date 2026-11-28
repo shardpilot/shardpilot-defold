@@ -149,7 +149,8 @@ run(function()
 	hold_callbacks = true; local late
 	assert(c:fetch(function(r) late = r end)); c:close()
 	held_callbacks[#held_callbacks]({ status = 200, response = golden.ready.body, headers = golden.ready.headers })
-	assert(late == nil)
+	assert(not c:fetch() and #requests == 4, "closed client dispatched a request")
+	assert(late == nil and c:current() == nil, "closed client retained its lineup")
 end)
 run(function()
 	local c, r = lineup.new(cfg()), nil
