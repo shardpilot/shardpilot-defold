@@ -86,6 +86,7 @@ run(function()
 	assert(c:fetch(function(r) got = r end) and got.ok and not got.from_cache and got.lineup.lineup_version == 8)
 	assert(#requests == 1 and requests[1].headers["Authorization"] == "Bearer sp_pub_test_key" and requests[1].headers["If-None-Match"] == nil
 		and requests[1].headers["X-ShardPilot-Anonymous-Id"] == nil and requests[1].headers["Cookie"] == nil)
+	assert(requests[1].options.ignore_cache == true, "lineup request omitted native cache bypass")
 	next_response = { status = 304, response = golden.unchanged.body, headers = golden.unchanged.headers }
 	assert(c:fetch(function(r) got = r end) and got.ok and got.from_cache and got.status == 304 and got.lineup.lineup_version == 8)
 	assert(requests[2].headers["If-None-Match"] == golden.conditional_fetch.headers["If-None-Match"])
@@ -219,4 +220,148 @@ run(function()
 		assert(lineup.build_url("https://app.example.com", "ws", "app", "env", "google_play", "1.0", { segment }))
 	end
 end)
+run(function()
+	local c = lineup.new(cfg())
+	next_response = { status = 200, response = golden.ready.body, headers = golden.ready.headers }
+	assert(c:fetch(function(result) result.lineup.placements[1].entries[1].texts[1].title = "Changed" end))
+	assert(c:current().placements[1].entries[1].texts[1].title == "Puzzle Peak", "callback modified retained lineup")
+	c:current().placements[1].entries[1].texts[1].title = "Changed"
+	assert(c:current().placements[1].entries[1].texts[1].title == "Puzzle Peak", "current modified retained lineup")
+end)
+run(function()
+	local conf = cfg()
+	local c = lineup.new(conf)
+	next_response = { status = 200, response = golden.ready.body, headers = golden.ready.headers }
+	assert(c:fetch() and c:current())
+	hold_callbacks = true
+	local called = false
+	assert(c:fetch(function() called = true end))
+	conf.publishable_key = "sp_pub_rotated_key"
+	assert(c:current() == nil, "prior credential still exposes cached lineup")
+	held_callbacks[1]()
+	assert(not called and c:current() == nil, "late response revived prior credential")
+end)
+
+local disk = {}
+local remove = os.remove
+local function copy(value)
+	if type(value) ~= "table" then return value end
+	local out = {}
+	for key, item in pairs(value) do out[key] = copy(item) end
+	return out
+end
+sys.get_save_file = function(namespace, filename) return namespace .. "/" .. filename end
+sys.load = function(path) return copy(disk[path] or {}) end
+sys.save = function(path, value) disk[path] = copy(value); return true end
+os.remove = function(path) disk[path] = nil; return true end
+
+run(function()
+	local c = lineup.new(cfg())
+	local function reply(status, fixture)
+		next_response = fixture and {status = status, response = fixture.body, headers = fixture.headers} or {status = status}
+		assert(c:fetch())
+	end
+	reply(200, golden.ready)
+	local _, record = next(disk)
+	assert(#record.scope == 64 and not record.body:find("sp_pub_test_key", 1, true))
+	socket.now = socket.now + 299
+	assert(not c:needs_refresh())
+	socket.now = socket.now + 1
+	assert(c:needs_refresh() and c:current().delivery == "ready")
+	c:close(); c = lineup.new(cfg()); reply(0)
+	assert(c:current().delivery == "ready" and requests[#requests].headers["If-None-Match"] == golden.ready.headers.ETag)
+	assert(c:fetch({app_version = "4", placements = {"secondary"}}) and requests[#requests].url:find("app_version=4", 1, true))
+	assert(c:current().delivery == "ready" and requests[#requests].headers["If-None-Match"] == golden.ready.headers.ETag)
+	reply(304, golden.unchanged)
+	assert(not c:needs_refresh())
+	socket.now = socket.now + 86401
+	assert(c:current() == nil)
+	socket.now = 1799971199 -- One second before the holdout ends.
+	reply(200, golden.holdout)
+	c:close(); c = lineup.new(cfg()); reply(0)
+	assert(c:current().delivery == "holdout" and not c:needs_refresh())
+	socket.now = socket.now + 1
+	assert(c:needs_refresh() and c:current().delivery == "holdout")
+	reply(401, golden.invalid_credential)
+	c:close(); c = lineup.new(cfg()); reply(0)
+	assert(c:current() == nil and requests[#requests].headers["If-None-Match"] == nil and next(disk) == nil)
+end)
+
+run(function()
+	local c = lineup.new(cfg())
+	next_response = {status = 200, response = golden.ready.body, headers = golden.ready.headers}
+	assert(c:fetch())
+	local _, record = next(disk); record.body = golden.holdout.body
+	c = lineup.new(cfg()); next_response = {status = 0}
+	assert(c:fetch() and c:current() == nil and next(disk) == nil, "corrupt durable body was accepted")
+	next_response = {status = 200, response = golden.ready.body, headers = golden.ready.headers}
+	assert(c:fetch())
+	c = lineup.new(cfg({publishable_key = "sp_pub_rotated_key"})); next_response = {status = 0}
+	assert(c:fetch() and c:current() == nil and next(disk) == nil, "durable lineup crossed credential scopes")
+end)
+
+run(function()
+	local sha256 = require "shardpilot.sha256"
+	local bytes = string.char(0, 255) .. "OK"
+	local file = {sha256 = sha256(bytes), bytes = #bytes}
+	local body = golden.ready.body:gsub('"bytes":632', '"bytes":4'):gsub(string.rep("a", 64), file.sha256)
+	body = body:gsub('"https://media.example.com/"', '"https://first.example.com/","https://second.example.com/"')
+	next_response = {status = 200, response = body, headers = {etag = '"g3-' .. sha256(body) .. '"'}}
+	local c = lineup.new(cfg())
+	assert(c:fetch())
+	assert(not c:prefetch({sha256 = string.rep("0", 64), bytes = 4}, function() end) and #requests == 1)
+	html5 = {}
+	assert(not c:prefetch(file, function() end) and #requests == 1)
+	html5 = nil
+	local original_request = http.request
+	http.request = function(url, method, callback, headers, _, options)
+		assert(method == "GET" and next(headers) == nil and options.timeout == 2)
+		requests[#requests + 1] = {url = url, options = options}
+		callback(nil, nil, {status = 200, response = #requests == 2 and "bad!" or bytes})
+	end
+	local result
+	assert(c:prefetch(file, function(value) result = value end) and result == bytes)
+	assert(requests[2].url == "https://first.example.com/" .. file.sha256 and requests[3].url == "https://second.example.com/" .. file.sha256)
+	assert(requests[2].options.ignore_cache == true and requests[3].options.ignore_cache == true, "creative request omitted native cache bypass")
+	assert(c:cached_media(file) == bytes)
+	for name, record in pairs(disk) do
+		if name:find(file.sha256, 1, true) then record.body = "bad!" end
+	end
+	assert(c:cached_media(file) == nil)
+	result = nil
+	assert(c:prefetch(file, function(value) result = value end) and result == bytes and c:cached_media(file) == bytes)
+	http.request = original_request
+end)
+
+run(function()
+	disk = {}
+	local media, sha256 = require "shardpilot.promotions_media", require "shardpilot.sha256"
+	local function prefetch(body)
+		local file = {sha256 = sha256(body), bytes = #body}
+		next_response = {status = 200, response = body}
+		assert(media.fetch({"https://media.example.com/"}, file, 2, function() return true end, function() end))
+		return file
+	end
+	local a, b = prefetch("aaa"), prefetch("bbb")
+	local files
+	for _, entry in pairs(disk) do if entry.files then files = entry.files end end
+	local remaining = 30000000 - 65536 - a.bytes - b.bytes
+	while remaining > 0 do
+		local size = math.min(remaining, 2097152)
+		files[#files + 1] = {sha256 = string.format("%064x", #files), bytes = size}
+		remaining = remaining - size
+	end
+	assert(media.get(a) == "aaa")
+	local c = prefetch("ccc")
+	assert(media.get(b) == nil and media.get(a) == "aaa" and media.get(c) == "ccc", "incorrect LRU eviction")
+	local save = sys.save
+	sys.save = function(path, record) if record.body then return false end; return save(path, record) end
+	local d = prefetch("ddd")
+	assert(media.get(d) == nil, "incomplete creative write was readable")
+	sys.save = save
+	prefetch("ddd")
+	assert(media.get(d) == "ddd", "unfinished reservation prevented a retry")
+end)
+
+os.remove = remove
 print(string.format("test_promotions_lineup: %d passed", passed))

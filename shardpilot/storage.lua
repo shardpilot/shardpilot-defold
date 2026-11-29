@@ -1774,6 +1774,28 @@ function M.consent_outbox_is_durable(scope)
 	return save_path(spool_namespace(scope), "consent-outbox") ~= nil
 end
 
+local function promotion_path(scope, name)
+	return save_path(scope and namespace(scope) or "shardpilot.promotions", "promotion-" .. name)
+end
+
+function M.load_promotion_record(scope, name)
+	local path = promotion_path(scope, name)
+	if not path then return nil end
+	local ok, record = pcall(sys.load, path)
+	if ok and type(record) == "table" then return record end
+end
+
+function M.write_promotion_record(scope, name, record)
+	local path = promotion_path(scope, name)
+	if not path then return false end
+	if record == false and os and type(os.remove) == "function" then
+		local ok, removed, _, errno = pcall(os.remove, path)
+		if ok and (removed or errno == 2) then return true end
+	end
+	local ok, saved = pcall(sys.save, path, record or {})
+	return ok and saved == true
+end
+
 -- ── remote-config cache ──────────────────────────────────────────────────────
 --
 -- One durable last-known-good record per app for the remote-config client:
