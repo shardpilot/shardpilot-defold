@@ -18827,3 +18827,119 @@ end)()
 	print(string.format("non-objection recording total: %d pass, %d fail", passed, #failures))
 	assert_equal(#failures, 0, table.concat(failures, "; "))
 end)()
+do
+(function()
+	local actions_mod = require "shardpilot.promotions_actions"
+	local fixture = assert(io.open("test/golden/promotions-events-v1.json", "rb"))
+	local bytes = fixture:read("*a")
+	fixture:close()
+	assert_equal(require("shardpilot.sha256")(bytes), "fcc507d2d0a2cc04cfecc6e07151964a2744e5bdea940508bc432764be7f857d")
+	local expected = assert(json.decode(bytes)).events
+	local props = expected[1].props
+	local card = { placement_key = props.placement_key, promotion_key = props.promotion_key,
+		creative_version_id = props.creative_version_id, promoted_game_key = props.promoted_app_key,
+		store = props.store, title = "Example", line = "Example body", store_id = "com.example.game",
+		rendition = { width_px = 32, height_px = 64, content_type = "image/png" } }
+	assert_equal(encode_value(actions_mod.properties(card, false)), encode_value(expected[1].props))
+	assert_equal(encode_value(actions_mod.properties(card, true)), encode_value(expected[3].props))
+
+	storage.reset()
+	reset()
+	local stores, restore = install_stub_sys_storage()
+	local client = assert(sdk.new(config_mode_a({ source = "client", platform = "android",
+		promotions_enabled = true, app_url = "https://app.example.com", spool_enabled = true, flush_interval_seconds = 9999 })))
+	local eligible, delay = true, false
+	local selection = { record = function(_, selected, context)
+		if delay then socket.now = socket.now + 3 end
+		if eligible and context and context.presentation_allowed then return selected end
+	end }
+	local addresses, open_succeeds = {}, false
+	local actions = client:_new_promotions_actions(selection, function(url)
+		addresses[#addresses + 1] = url
+		return open_succeeds
+	end)
+	local context = { presentation_allowed = true }
+	local advisory = require "shardpilot.non_objection_recording"
+	local admitted = advisory.admitted
+	advisory.admitted = function(candidate) return candidate == client end
+	assert_true(client:analytics_admitted())
+	local unknown = actions:bind(card)
+	assert_true(actions:report_promotion_shown(unknown, context))
+	assert_true(actions:report_promotion_closed(unknown))
+	advisory.admitted = admitted
+	assert_equal(#client.queue.items, 0)
+	assert_true(client:set_consent(true))
+
+	local handle = actions:bind(card)
+	handle.promotion_key, handle.store = "changed", "app_store"
+	assert_true(not actions:report_promotion_closed(handle))
+	assert_true(not actions:open_promotion_store(handle, context))
+	socket.now, delay = 1795185600, true
+	local shown_at = os.date("!%Y-%m-%dT%H:%M:%SZ", socket.now)
+	assert_true(actions:report_promotion_shown(handle, context))
+	delay = false
+	assert_true(not actions:report_promotion_shown(handle, context))
+	assert_true(not actions:open_promotion_store(handle, { presentation_allowed = false }))
+	eligible = false
+	assert_true(not actions:open_promotion_store(handle, context))
+	assert_true(actions:report_promotion_clicked(handle, context))
+	assert_equal(#addresses, 0)
+	eligible = true
+	assert_true(not actions:open_promotion_store(handle, context), "store failure still records the eligible click")
+	assert_equal(addresses[1], "https://play.google.com/store/apps/details?id=com.example.game")
+	assert_true(actions:report_promotion_closed(handle))
+	assert_true(not actions:report_promotion_closed(handle))
+	assert_true(not actions:report_promotion_clicked(handle, context))
+	assert_true(not actions:report_promotion_shown({}, context))
+
+	for _, name in ipairs({"promotion_shown", "app.promotion_clicked", "promotion_closed", "promotion_reward_given", "app.promotion_install_matched"}) do
+		local ok, err = client:track(name, {})
+		assert_true(not ok)
+		assert_equal(err, "reserved_event_name")
+	end
+	assert_true(client:persist())
+	local durable = assert(stored_spool_record(stores))
+	local persisted = 0
+	for _, event in ipairs(durable.events) do
+		if actions_mod.reserved(event.event_name) then persisted = persisted + 1 end
+	end
+	assert_equal(persisted, 4)
+	local promotions = {}
+	assert_true(client:flush())
+	for _, request in ipairs(requests) do
+		if request.url:find("/v1/events:batch", 1, true) then
+			for _, event in ipairs(json.decode(request.body).events) do
+				if actions_mod.reserved(event.event_name) then promotions[#promotions + 1] = event end
+			end
+		end
+	end
+	assert_equal(#promotions, 4)
+	assert_equal(promotions[1].event_ts, shown_at)
+	expected[3].props.preview = false
+	for i, index in ipairs({1, 2, 2, 3}) do
+		local event, golden = promotions[i], expected[index]
+		assert_equal(event.event_name, golden.event_name)
+		assert_equal(event.source, "client")
+		assert_equal(event.schema_version, 1)
+		assert_equal(event.app_key, client.config.app_id)
+		assert_true(type(event.session_sequence) == "number")
+		assert_equal(event.context, nil)
+		assert_equal(encode_value(event.props), encode_value(golden.props))
+	end
+
+	local ios = { store = "app_store", store_id = "123456789", rendition = card.rendition }
+	for key, value in pairs(card) do if ios[key] == nil then ios[key] = value end end
+	local apple = actions:bind(ios)
+	assert_true(actions:report_promotion_shown(apple, context))
+	open_succeeds = true
+	assert_true(actions:open_promotion_store(apple, context))
+	assert_equal(addresses[2], "https://apps.apple.com/app/id123456789")
+	ios.store_id = "not-a-listing"
+	assert_true(not actions:open_promotion_store(apple, context))
+	client.config.promotions_enabled = false
+	assert_true(not actions:report_promotion_clicked(apple, context))
+	storage.reset()
+	restore()
+	print("Promotions actions and wire: passed")
+end)()
+end
