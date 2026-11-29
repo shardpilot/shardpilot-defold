@@ -5,6 +5,7 @@
 local clock = require "shardpilot.clock"
 local retry_after = require "shardpilot.retry_after"
 local sdk_header = require "shardpilot.sdk_header"
+local sha256 = require "shardpilot.sha256"
 local utf8 = require "shardpilot.utf8"
 local M = { MAX_BODY_BYTES = 65536, MAX_AGE_SECONDS = 300 }
 local function set(words) local out = {}; for w in words:gmatch("%S+") do out[w] = true end; return out end
@@ -31,6 +32,7 @@ local function utf8_ok(v, lo, hi, no_ctl, non_blank)
 	return rep == v and n >= lo and n <= hi and (not no_ctl or not has_ctl(v)) and (not non_blank or v:find("%S") ~= nil)
 end
 local function valid_key(v) return utf8_ok(v, 1, 128, true, true) end
+local function valid_scope_key(v) return valid_key(v) and v ~= "." and v ~= ".." end
 local function valid_lang(v)
 	if type(v) ~= "string" or #v < 2 or #v > 35 then return false end
 	local head = v:match("^[A-Za-z]+")
@@ -60,11 +62,12 @@ local function valid_base(v)
 	local slash = rest:find("/", 1, true)
 	return slash ~= nil and slash > 1 and not rest:sub(1, slash - 1):find("[/?#@%s]") and not rest:sub(slash):find("[?#%s]")
 end
-function M.valid_etag(v)
-	if type(v) ~= "string" then return false end
+local function etag_digest(v)
+	if type(v) ~= "string" then return nil end
 	local rev, hex = v:match('^"g(%d+)%-([a-f0-9]+)"$')
-	return rev ~= nil and not (#rev > 1 and rev:sub(1, 1) == "0") and #hex == 64
+	if rev and not (#rev > 1 and rev:sub(1, 1) == "0") and #hex == 64 then return hex end
 end
+function M.valid_etag(v) return etag_digest(v) ~= nil end
 -- Checked shardpilot.experiment_facts.object first; it omits array item nodes
 -- needed to verify nullable fields and container kinds inside lineup arrays.
 -- This bounded walk records both while delegating value decoding to json.decode.
@@ -240,8 +243,8 @@ function M.parse_error(body)
 	return ERROR_CODES[doc.code] and doc.code or nil
 end
 function M.build_url(base_url, workspace_key, app_key, environment_key, store, app_version, placements)
-	if type(base_url) ~= "string" or base_url == "" or has_ctl(base_url) or base_url:find("%s") then return nil, "invalid_base_url" end
-	if not valid_key(workspace_key) or not valid_key(app_key) or not valid_key(environment_key) then return nil, "invalid_scope" end
+	if type(base_url) ~= "string" or not valid_base(trim_slash(base_url) .. "/") then return nil, "invalid_base_url" end
+	if not valid_scope_key(workspace_key) or not valid_scope_key(app_key) or not valid_scope_key(environment_key) then return nil, "invalid_scope" end
 	if not STORES[store] then return nil, "invalid_store" end
 	if not utf8_ok(app_version, 1, 128, true, true) then return nil, "invalid_app_version" end
 	local plist = placements == nil and {} or placements
@@ -274,10 +277,10 @@ function M.apply(current, response, now_ms, closed, expected_store)
 	local headers = type(response) == "table" and type(response.headers) == "table" and response.headers or nil
 	local raw_tag, servable = headers and (headers["etag"] or headers["ETag"]) or nil, not closed and current or nil
 	if status == 200 then
-		local lineup = M.parse_lineup(body)
-		if lineup and (expected_store == nil or lineup.store == expected_store) then
-			local etag = M.valid_etag(raw_tag) and raw_tag or ""
-			return { ok = true, from_cache = false, status = 200, lineup = lineup, etag = etag }, { lineup = lineup, body = body, etag = etag, fetched_at_ms = now_ms }, true, false
+		local digest = etag_digest(raw_tag)
+		local lineup = digest and M.parse_lineup(body)
+		if lineup and (expected_store == nil or lineup.store == expected_store) and sha256(body) == digest then
+			return { ok = true, from_cache = false, status = 200, lineup = lineup, etag = raw_tag }, { lineup = lineup, body = body, etag = raw_tag, fetched_at_ms = now_ms }, true, false
 		end
 		return serve_cached(servable, "malformed_response", now_ms, 200), nil, false, false
 	end

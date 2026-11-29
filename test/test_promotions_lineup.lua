@@ -174,4 +174,49 @@ run(function()
 	hold_callbacks = false; next_response = { status = 200, response = golden.ready.body, headers = golden.ready.headers }
 	assert(a:fetch(function(x) r = x end) and not r.ok and r.error == "malformed_response" and a:current() == nil)
 end)
+run(function()
+	local sha256 = require "shardpilot.sha256"
+	assert(sha256("") == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+	assert(sha256(string.rep("a", 55)) == "9f4390f8d30c2dd92ec9f095b65e2b9ae9b0a925a5258e241c9f1e910f734318")
+	assert(sha256(string.rep("a", 56)) == "b35439a4ac6f0948b6d6f9e3c6af0f5f590ce20f1bde7090ef7970686ec6738a")
+	local bytes = {}
+	for i = 0, 63 do bytes[#bytes + 1] = string.char(i) end
+	assert(sha256(table.concat(bytes)) == "fdeab9acf3710362bd2658cdc9a29e8f9c757fcf9811603a8c447cd1d9151108")
+end)
+run(function()
+	local host = assert(client_mod.new({ ingest_url = "https://ingest.example.com", app_url = "http://localhost:8080",
+		workspace_key = "studio", app_key = "host", environment_key = "live", app_version = "3.2",
+		publishable_key = "sp_pub_test_key", promotions_enabled = true }))
+	local c = lineup.new(host.config)
+	local ok, err = c:fetch({ store = "google_play" })
+	assert(not ok and err == "invalid_base_url" and #requests == 0, "cleartext lineup origin dispatched a request")
+end)
+run(function()
+	local c, got = lineup.new(cfg()), nil
+	local function fetch(status, body, headers)
+		next_response = { status = status, response = body, headers = headers }
+		assert(c:fetch(function(result) got = result end))
+		return got
+	end
+	local holdout = golden.holdout
+	assert(fetch(200, holdout.body, holdout.headers).lineup.delivery == "holdout")
+	local ready = golden.ready
+	local bad_responses = { {ready.body, holdout.headers}, {ready.body, {}},
+		{ready.body, { ETag = "W/" .. ready.headers.ETag }}, {ready.body .. " ", ready.headers} }
+	for i, response in ipairs(bad_responses) do
+		local rejected = fetch(200, response[1], response[2])
+		assert(rejected.from_cache and rejected.error == "malformed_response" and rejected.lineup.delivery == "holdout",
+			"invalid ready response replaced holdout (validator case " .. i .. ")")
+	end
+	local renewed = fetch(304, "", holdout.headers)
+	assert(renewed.ok and renewed.lineup.delivery == "holdout" and requests[#requests].headers["If-None-Match"] == holdout.headers.ETag)
+end)
+run(function()
+	for _, segment in ipairs({ ".", ".." }) do
+		assert(lineup.build_url("https://app.example.com", segment, "app", "env", "google_play", "1.0") == nil, "dot workspace admitted")
+		assert(lineup.build_url("https://app.example.com", "ws", segment, "env", "google_play", "1.0") == nil, "dot app admitted")
+		assert(lineup.build_url("https://app.example.com", "ws", "app", segment, "google_play", "1.0") == nil, "dot environment admitted")
+		assert(lineup.build_url("https://app.example.com", "ws", "app", "env", "google_play", "1.0", { segment }))
+	end
+end)
 print(string.format("test_promotions_lineup: %d passed", passed))
