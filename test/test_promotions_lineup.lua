@@ -363,5 +363,34 @@ run(function()
 	assert(media.get(d) == "ddd", "unfinished reservation prevented a retry")
 end)
 
+run(function()
+	disk = {}
+	local sha256 = require "shardpilot.sha256"
+	local prefix, entry = golden.ready.body:match('^(.-"entries":%[)(.*)%]%}%]%}$')
+	local other, renamed = entry:gsub('"promotion_key":"winter"', '"promotion_key":"winter_two"')
+	assert(renamed == 1)
+	local function body_with(other_entry) return prefix .. entry .. "," .. other_entry .. "]}]}" end
+	assert(lineup.parse_lineup(body_with(other)), "common campaign share was rejected")
+	local c = lineup.new(cfg())
+	next_response = {status = 200, response = golden.ready.body, headers = golden.ready.headers}
+	assert(c:fetch())
+	local document, tag, scope = c:selection_snapshot("google_play", socket.now * 1000, false)
+	assert(document.delivery == "ready" and tag == golden.ready.headers.ETag and #scope == 64)
+	for _, share in ipairs({"0", "null"}) do
+		local mixed, changed = other:gsub('"share_percent":70', '"share_percent":' .. share)
+		assert(changed == 1)
+		local body = body_with(mixed)
+		assert(not lineup.parse_lineup(body))
+		next_response = {status = 200, response = body, headers = {etag = '"g9-' .. sha256(body) .. '"'}}
+		local got
+		assert(c:fetch(function(result) got = result end))
+		assert(got.error == "malformed_response" and got.from_cache)
+		assert(c:current().placements[1].entries[1].share_percent == 70)
+	end
+	socket.now = socket.now + 300
+	assert(not c:selection_snapshot("google_play", socket.now * 1000, false))
+	assert(c:selection_snapshot("google_play", socket.now * 1000, true))
+	assert(not c:selection_snapshot("app_store", socket.now * 1000, true))
+end)
 os.remove = remove
 print(string.format("test_promotions_lineup: %d passed", passed))

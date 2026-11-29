@@ -361,6 +361,21 @@ function Client:needs_refresh(now_ms)
 	return now_ms - snap.fetched_at_ms >= M.MAX_AGE_SECONDS * 1000
 		or (type(snap.lineup.resume_at) == "string" and clock.iso_utc(now_ms) >= snap.lineup.resume_at)
 end
+function Client:selection_snapshot(store, now_ms, offline)
+	local document = self:current(now_ms)
+	if document and document.store == store and (offline or not self:needs_refresh(now_ms)) then
+		return document, self.snapshot.etag, self.fingerprint
+	end
+end
+function Client:counter_scope()
+	local cfg = self.config
+	local ws, app, env = scope_keys(cfg)
+	if not self.torn_down and cfg.promotions_enabled == true and type(cfg.app_url) == "string"
+		and valid_base(trim_slash(cfg.app_url) .. "/") and valid_scope_key(ws) and valid_scope_key(app) and valid_scope_key(env) then
+		-- Caps follow the same host across its stores and credential rotations.
+		return sha256(M.build_scope(cfg.app_url, ws, app, env)), { workspace_id = ws, app_id = app }
+	end
+end
 local function authorized_file(snap, requested)
 	if type(requested) ~= "table" or not within_offline(snap, clock.unix_ms()) or snap.lineup.delivery ~= "ready" then return nil end
 	for _, placement in ipairs(snap.lineup.placements) do
