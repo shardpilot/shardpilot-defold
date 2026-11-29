@@ -156,4 +156,24 @@ do
 	assert(pick:is_promotion_ready(store, "main", context) and next(disk.counters.rows) == nil)
 end
 
-print("test_promotions_selection: 5 passed")
+for _, child in ipairs({false, true}) do
+	local _, context, fixture_lineup = fixture({placement("one", "native", {entry("example")})})
+	local config = { promotions_enabled = true, app_url = "https://app.example.com", workspace_key = "ws",
+		app_key = "app", environment_key = "live" }
+	local lineup = require("shardpilot.promotions_lineup").new(config)
+	function lineup:selection_snapshot(wanted) return fixture_lineup:selection_snapshot(wanted) end
+	function lineup:cached_media(file) return fixture_lineup:cached_media(file) end
+	local pick = assert(selection.new(lineup))
+	pick:set_promotions_counters_consent(true, false)
+	local card = assert(pick:promotion_lineup(store, "one", context)[1])
+	assert(pick:record(card, context, false) and disk.counters.rows[card.promo_count_key].total == 1)
+	config.promotions_enabled = false
+	pick:set_promotions_counters_consent(child, child)
+	assert(not pick.counters.granted and disk.counters == nil, "disabled Promotions retained withdrawn counters")
+	pick:set_promotions_counters_consent(true, false)
+	config.promotions_enabled = true
+	local prior_writes = writes
+	assert(pick:record(card, context, false) and writes == prior_writes, "disabled grant affected re-enabled Promotions")
+end
+
+print("test_promotions_selection: 7 passed")

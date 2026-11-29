@@ -13,8 +13,11 @@ function M.new(lineup, draw)
 end
 
 function Selection:set_promotions_counters_consent(granted, child)
-	if self.lineup:counter_scope() == self.counters.scope then
-		self.counters:set_consent(granted == true, child == true)
+	child = child == true
+	granted = granted == true and not child
+	-- The selector still owns its counter record when Promotions is disabled.
+	if not granted or self.lineup:counter_scope() == self.counters.scope then
+		self.counters:set_consent(granted, child)
 	end
 end
 
