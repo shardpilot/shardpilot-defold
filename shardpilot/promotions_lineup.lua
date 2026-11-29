@@ -439,7 +439,7 @@ function Client:fetch(options, callback)
 			end
 		end
 		finish(res)
-	end, headers, nil, { timeout = cfg.http_timeout_seconds or 2 })
+	end, headers, nil, { timeout = cfg.http_timeout_seconds or 2, ignore_cache = true })
 	return true
 end
 return M

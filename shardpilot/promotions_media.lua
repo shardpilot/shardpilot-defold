@@ -123,7 +123,7 @@ function M.fetch(bases, file, timeout, live, callback)
 				try_base(i + 1)
 			end
 		end
-		if not pcall(http.request, base .. file.sha256, "GET", finish, {}, nil, { timeout = timeout }) then finish() end
+		if not pcall(http.request, base .. file.sha256, "GET", finish, {}, nil, { timeout = timeout, ignore_cache = true }) then finish() end
 	end
 	try_base(1)
 	return true

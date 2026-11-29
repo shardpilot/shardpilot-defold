@@ -86,6 +86,7 @@ run(function()
 	assert(c:fetch(function(r) got = r end) and got.ok and not got.from_cache and got.lineup.lineup_version == 8)
 	assert(#requests == 1 and requests[1].headers["Authorization"] == "Bearer sp_pub_test_key" and requests[1].headers["If-None-Match"] == nil
 		and requests[1].headers["X-ShardPilot-Anonymous-Id"] == nil and requests[1].headers["Cookie"] == nil)
+	assert(requests[1].options.ignore_cache == true, "lineup request omitted native cache bypass")
 	next_response = { status = 304, response = golden.unchanged.body, headers = golden.unchanged.headers }
 	assert(c:fetch(function(r) got = r end) and got.ok and got.from_cache and got.status == 304 and got.lineup.lineup_version == 8)
 	assert(requests[2].headers["If-None-Match"] == golden.conditional_fetch.headers["If-None-Match"])
@@ -269,6 +270,8 @@ run(function()
 	assert(c:needs_refresh() and c:current().delivery == "ready")
 	c:close(); c = lineup.new(cfg()); reply(0)
 	assert(c:current().delivery == "ready" and requests[#requests].headers["If-None-Match"] == golden.ready.headers.ETag)
+	assert(c:fetch({app_version = "4", placements = {"secondary"}}) and requests[#requests].url:find("app_version=4", 1, true))
+	assert(c:current().delivery == "ready" and requests[#requests].headers["If-None-Match"] == golden.ready.headers.ETag)
 	reply(304, golden.unchanged)
 	assert(not c:needs_refresh())
 	socket.now = socket.now + 86401
@@ -313,12 +316,13 @@ run(function()
 	local original_request = http.request
 	http.request = function(url, method, callback, headers, _, options)
 		assert(method == "GET" and next(headers) == nil and options.timeout == 2)
-		requests[#requests + 1] = {url = url}
+		requests[#requests + 1] = {url = url, options = options}
 		callback(nil, nil, {status = 200, response = #requests == 2 and "bad!" or bytes})
 	end
 	local result
 	assert(c:prefetch(file, function(value) result = value end) and result == bytes)
 	assert(requests[2].url == "https://first.example.com/" .. file.sha256 and requests[3].url == "https://second.example.com/" .. file.sha256)
+	assert(requests[2].options.ignore_cache == true and requests[3].options.ignore_cache == true, "creative request omitted native cache bypass")
 	assert(c:cached_media(file) == bytes)
 	for name, record in pairs(disk) do
 		if name:find(file.sha256, 1, true) then record.body = "bad!" end
