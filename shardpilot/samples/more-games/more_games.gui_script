@@ -61,7 +61,7 @@ function on_message(self, message_id, message)
 		self.context = message.context or {}
 		if self.shelf then
 			if not self.shelf:show(message.store, message.placement, self.context) then self.shelf = nil end
-		elseif type(sdk.show_more_games_shelf) == "function" then
+		else
 			self.shelf = sdk.show_more_games_shelf(message.store, message.placement, self.context, self.view)
 		end
 	elseif message_id == CONTEXT then
