@@ -8,6 +8,7 @@ local shardpilot_crash = require "shardpilot.crash"
 local shardpilot_remote_config = require "shardpilot.remote_config"
 local shardpilot_experiments = require "shardpilot.experiments"
 local shardpilot_consent_policy = require "shardpilot.consent_policy"
+local shardpilot_promotions_lineup = require "shardpilot.promotions_lineup"
 
 function init(self)
 	self.ok = shardpilot ~= nil
@@ -15,4 +16,5 @@ function init(self)
 		and shardpilot_remote_config ~= nil
 		and shardpilot_experiments ~= nil
 		and shardpilot_consent_policy ~= nil
+		and shardpilot_promotions_lineup ~= nil
 end
