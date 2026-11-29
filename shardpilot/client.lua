@@ -10,6 +10,7 @@ local header_identity = require "shardpilot.header_identity"
 local id = require "shardpilot.id"
 local random = require "shardpilot.random"
 local platform = require "shardpilot.platform"
+local promotions_actions = require "shardpilot.promotions_actions"
 local queue = require "shardpilot.queue"
 local remote_config_mod = require "shardpilot.remote_config"
 local sampling = require "shardpilot.sampling"
@@ -3607,6 +3608,18 @@ local reserved_event_names = {
 	session_started = true, session_ended = true,
 }
 
+function Client:_new_promotions_actions(selection, open_url)
+	local function live()
+		return self.initialized and not self.closing and self.config.promotions_enabled == true and self.config.source == "client"
+	end
+	local function emit(name, card, time_ms, preview)
+		if not live() or self.consent_state ~= "granted" then return end
+		return self:enqueue_event(name, promotions_actions.properties(card, preview), nil,
+			{ activity = true, event_ts = clock.iso_utc(time_ms) })
+	end
+	return promotions_actions.new(selection, live, emit, open_url)
+end
+
 -- `options` is the per-event options table; see envelope.track_options.
 function Client:track(event_name, props, context, options)
 	return self:enqueue_event(event_name, props, context, nil, true, options)
@@ -3704,7 +3717,7 @@ function Client:enqueue_event(event_name, props, context, fact, host_event, opti
 	end
 	if host_event then
 		local name = event_name:gsub("^app%.", "", 1)
-		if reserved_event_names[name] then
+		if reserved_event_names[name] or promotions_actions.reserved(name) then
 			return self:_record_refusal("reserved_event_name", fact)
 		end
 	end
@@ -3839,7 +3852,8 @@ function Client:enqueue_event(event_name, props, context, fact, host_event, opti
 		self:renew_sessionless_samplers()
 	end
 	if active_event and self.session == stream and not (opens_lazy or opens_owed) then
-		self:record_activity(now_ms)
+		-- An event's explicit occurrence stamp does not supply the activity clock.
+		self:record_activity(now_ms or event_ms or clock.unix_ms())
 	end
 	self:mirror_session()
 	return true
