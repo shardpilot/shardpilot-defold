@@ -1,0 +1,38 @@
+script: "/shardpilot/samples/more-games/more_games.gui_script"
+fonts {
+  name: "body"
+  font: "/builtins/fonts/default.font"
+}
+nodes {
+  type: TYPE_BOX
+  id: "shelf"
+  position { x: 480.0 y: 320.0 }
+  size { x: 520.0 y: 374.0 }
+  color { x: 0.084 y: 0.129 z: 0.212 w: 1.0 }
+}
+nodes {
+  type: TYPE_TEXT
+  id: "heading"
+  parent: "shelf"
+  position { x: -232.0 y: 151.0 }
+  pivot: PIVOT_W
+  text: "More games"
+  font: "body"
+}
+nodes {
+  type: TYPE_BOX
+  id: "close"
+  parent: "shelf"
+  position { x: 204.0 y: 151.0 }
+  size { x: 70.0 y: 40.0 }
+  color { x: 0.184 y: 0.267 z: 0.405 w: 1.0 }
+}
+nodes {
+  type: TYPE_TEXT
+  id: "close-label"
+  parent: "close"
+  text: "Close"
+  font: "body"
+}
+material: "/builtins/materials/gui.material"
+max_nodes: 32

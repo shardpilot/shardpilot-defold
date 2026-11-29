@@ -1,0 +1,94 @@
+local sdk = require "shardpilot.sdk"
+
+local SHOW = hash("show_more_games")
+local CONTEXT = hash("more_games_context")
+local TOUCH = hash("touch")
+
+local function renderer(panel)
+	local view = { max_cards = 4, rows = {}, decode = image.load }
+
+	function view:set_open(open)
+		gui.set_enabled(panel, open)
+	end
+
+	function view:add(slot, title, line, icon)
+		local texture = "more-games-icon-" .. slot
+		if not gui.new_texture(texture, icon.width, icon.height, icon.type, icon.buffer, false) then return nil end
+		local row = gui.new_box_node(vmath.vector3(0, 82 - (slot - 1) * 66, 0), vmath.vector3(464, 60, 0))
+		gui.set_parent(row, panel, false)
+		gui.set_color(row, vmath.vector4(0.127, 0.180, 0.282, 1))
+		local picture = gui.new_box_node(vmath.vector3(-198, 0, 0), vmath.vector3(44, 44, 0))
+		gui.set_parent(picture, row, false)
+		gui.set_texture(picture, texture)
+		local label = gui.new_text_node(vmath.vector3(-161, 11, 0), title)
+		gui.set_parent(label, row, false)
+		gui.set_font(label, "body")
+		gui.set_pivot(label, gui.PIVOT_W)
+		local description = gui.new_text_node(vmath.vector3(-161, -11, 0), line or "")
+		gui.set_parent(description, row, false)
+		gui.set_font(description, "body")
+		gui.set_pivot(description, gui.PIVOT_W)
+		gui.set_size(description, vmath.vector3(278, 22, 0))
+		gui.set_line_break(description, true)
+		local store = gui.new_text_node(vmath.vector3(205, 0, 0), "View")
+		gui.set_parent(store, row, false)
+		gui.set_font(store, "body")
+		gui.set_pivot(store, gui.PIVOT_E)
+		local item = { slot = slot, texture = texture, row = row }
+		self.rows[slot] = item
+		return item
+	end
+
+	function view:remove(item)
+		self.rows[item.slot] = nil
+		-- Deleting the row also deletes its child nodes.
+		gui.delete_node(item.row)
+		gui.delete_texture(item.texture)
+	end
+
+	return view
+end
+
+function init(self)
+	self.view = renderer(gui.get_node("shelf"))
+	self.close = gui.get_node("close")
+	self.view:set_open(false)
+	msg.post(".", "acquire_input_focus")
+end
+
+function on_message(self, message_id, message)
+	if message_id == SHOW then
+		self.context = message.context or {}
+		if self.shelf then
+			if not self.shelf:show(message.store, message.placement, self.context) then self.shelf = nil end
+		elseif type(sdk.show_more_games_shelf) == "function" then
+			self.shelf = sdk.show_more_games_shelf(message.store, message.placement, self.context, self.view)
+		end
+	elseif message_id == CONTEXT then
+		self.context = message.context or {}
+	end
+end
+
+function update(self)
+	if self.shelf and not self.shelf:update(self.context) then self.shelf = nil end
+end
+
+function on_input(self, action_id, action)
+	if not self.shelf or action_id ~= TOUCH or not action.pressed then return false end
+	if gui.pick_node(self.close, action.x, action.y) then
+		self.shelf:dismiss()
+		self.shelf = nil
+		return true
+	end
+	for slot, item in pairs(self.view.rows) do
+		if gui.pick_node(item.row, action.x, action.y) then
+			self.shelf:click(slot, self.context)
+			return true
+		end
+	end
+	return false
+end
+
+function final(self)
+	if self.shelf then self.shelf:dismiss() end
+end
