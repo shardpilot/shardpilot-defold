@@ -3,9 +3,11 @@
 -- with strong ETag revalidation and strict schema validation. Requests carry
 -- no player, device, language, age, cookie, or counter fields.
 local clock = require "shardpilot.clock"
+local media = require "shardpilot.promotions_media"
 local retry_after = require "shardpilot.retry_after"
 local sdk_header = require "shardpilot.sdk_header"
 local sha256 = require "shardpilot.sha256"
+local storage = require "shardpilot.storage"
 local utf8 = require "shardpilot.utf8"
 local M = { MAX_BODY_BYTES = 65536, MAX_AGE_SECONDS = 300 }
 local function set(words) local out = {}; for w in words:gmatch("%S+") do out[w] = true end; return out end
@@ -302,33 +304,114 @@ function M.apply(current, response, now_ms, closed, expected_store)
 end
 local Client = {}
 Client.__index = Client
+local function copy_lineup(value)
+	if type(value) ~= "table" then return value end
+	local out = {}
+	for key, item in pairs(value) do out[key] = copy_lineup(item) end
+	return out
+end
+
+local function scope_keys(cfg)
+	return cfg.workspace_key or cfg.workspace_id, cfg.app_key or cfg.app_id, cfg.environment_key or cfg.environment_id
+end
+
+local function scope_for(cfg, store)
+	local ws, app, env = scope_keys(cfg)
+	if cfg.promotions_enabled ~= true or type(cfg.app_url) ~= "string" or type(cfg.publishable_key) ~= "string"
+		or type(ws) ~= "string" or type(app) ~= "string" or type(env) ~= "string" or type(store) ~= "string" then return nil end
+	return M.build_scope(cfg.app_url, ws, app, env, store, cfg.publishable_key)
+end
+
+local LINEUP_RECORD = "lineup"
+local function restore_lineup(disk_scope, fingerprint, store)
+	local record = storage.load_promotion_record(disk_scope, LINEUP_RECORD)
+	if not record or next(record) == nil then return nil end
+	if record.scope == fingerprint and type(record.fetched_at_ms) == "number"
+		and record.fetched_at_ms >= 0 and record.fetched_at_ms < math.huge then
+		local _, snap = M.apply(nil, {status = 200, response = record.body, headers = {etag = record.etag}}, record.fetched_at_ms, false, store)
+		if snap then return snap end
+	end
+	storage.write_promotion_record(disk_scope, LINEUP_RECORD, false)
+end
+
 function M.new(config)
 	return setmetatable({ config = config or {}, torn_down = false, fetch_seq = 0, settled_seq = 0,
 		scope_epoch = 0, scope = nil, snapshot = nil, closed_scope = false, paced_until_ms = 0, paced_error = nil }, Client)
 end
 function Client:close() self.torn_down, self.snapshot = true, nil end
-function Client:reset_scope()
+function Client:reset_scope(discard)
+	if discard and self.disk_scope then storage.write_promotion_record(self.disk_scope, LINEUP_RECORD, false) end
 	self.scope_epoch = self.scope_epoch + 1
 	self.scope, self.snapshot, self.closed_scope, self.paced_until_ms, self.paced_error = nil, nil, false, 0, nil
 end
+function Client:scope_is_live()
+	if self.torn_down or not self.scope then return false end
+	if self.scope == scope_for(self.config, self.store_override or self.config.store) then return true end
+	self:reset_scope(true)
+	return false
+end
 function Client:current(now_ms)
-	if self.closed_scope or not self.snapshot or not within_offline(self.snapshot, now_ms or clock.unix_ms()) then return nil end
-	return self.snapshot.lineup
+	if not self:scope_is_live() or self.closed_scope or not within_offline(self.snapshot, now_ms or clock.unix_ms()) then return nil end
+	return copy_lineup(self.snapshot.lineup)
+end
+function Client:needs_refresh(now_ms)
+	now_ms = now_ms or clock.unix_ms()
+	if not self:scope_is_live() or not within_offline(self.snapshot, now_ms) then return true end
+	local snap = self.snapshot
+	return now_ms - snap.fetched_at_ms >= M.MAX_AGE_SECONDS * 1000
+		or (type(snap.lineup.resume_at) == "string" and clock.iso_utc(now_ms) >= snap.lineup.resume_at)
+end
+local function authorized_file(snap, requested)
+	if type(requested) ~= "table" or not within_offline(snap, clock.unix_ms()) or snap.lineup.delivery ~= "ready" then return nil end
+	for _, placement in ipairs(snap.lineup.placements) do
+		for _, entry in ipairs(placement.entries) do
+			for _, variant in ipairs(entry.variants) do
+				for _, file in ipairs(variant.renditions) do
+					if file.sha256 == requested.sha256 and file.bytes == requested.bytes then return file end
+				end
+			end
+		end
+	end
+end
+function Client:cached_media(requested)
+	local file = self:scope_is_live() and authorized_file(self.snapshot, requested)
+	if file then return media.get(file) end
+end
+function Client:prefetch(requested, callback)
+	local file = self:scope_is_live() and authorized_file(self.snapshot, requested)
+	if not file or type(callback) ~= "function" then return false end
+	local expected, epoch = self.snapshot, self.scope_epoch
+	return media.fetch(expected.lineup.delivery_bases, file, self.config.http_timeout_seconds or 2, function()
+		return self:scope_is_live() and self.scope_epoch == epoch and within_offline(self.snapshot, clock.unix_ms())
+			and self.snapshot.body == expected.body
+	end, callback)
 end
 function Client:fetch(options, callback)
 	if self.torn_down then return false, "closed" end
+	self:scope_is_live()
 	if type(options) == "function" then callback, options = options, nil end
 	options = options or {}
-	local function finish(res) if not self.torn_down and type(callback) == "function" then pcall(callback, res) end; return res end
+	local function finish(res)
+		if not self.torn_down and type(callback) == "function" then
+			res.lineup = copy_lineup(res.lineup)
+			pcall(callback, res)
+		end
+	end
 	local cfg = self.config
 	if cfg.promotions_enabled ~= true then finish({ ok = false, from_cache = false, error = "promotions_disabled" }); return false, "promotions_disabled" end
 	if type(cfg.publishable_key) ~= "string" or cfg.publishable_key == "" then finish({ ok = false, from_cache = false, error = "invalid_credential" }); return false, "invalid_credential" end
-	local ws, app, env = cfg.workspace_key or cfg.workspace_id, cfg.app_key or cfg.app_id, cfg.environment_key or cfg.environment_id
+	local ws, app, env = scope_keys(cfg)
 	local store, ver = options.store or cfg.store, options.app_version or cfg.app_version
 	local url, url_err = M.build_url(cfg.app_url, ws, app, env, store, ver, options.placements ~= nil and options.placements or cfg.placements)
 	if not url then finish({ ok = false, from_cache = false, error = url_err }); return false, url_err end
-	local scope = M.build_scope(cfg.app_url, ws, app, env, store, cfg.publishable_key)
-	if self.scope ~= scope then self:reset_scope(); self.scope = scope end
+	local scope = scope_for(cfg, store)
+	if self.scope ~= scope then
+		self:reset_scope(self.scope ~= nil)
+		self.scope, self.fingerprint = scope, sha256(scope)
+		self.disk_scope = {workspace_id = ws, app_id = app}
+		self.snapshot = restore_lineup(self.disk_scope, self.fingerprint, store)
+	end
+	self.store_override = options.store
 	local now_ms = clock.unix_ms()
 	if self.paced_until_ms > now_ms then finish(serve_cached(not self.closed_scope and self.snapshot or nil, self.paced_error, now_ms)); return false, self.paced_error end
 	if not http or not http.request then finish(serve_cached(not self.closed_scope and self.snapshot or nil, "http_unavailable", now_ms)); return false, "http_unavailable" end
@@ -337,19 +420,23 @@ function Client:fetch(options, callback)
 	local headers = { ["Authorization"] = "Bearer " .. cfg.publishable_key, [sdk_header.NAME] = sdk_header.VALUE }
 	if sent and M.valid_etag(sent.etag) then headers["If-None-Match"] = sent.etag end
 	http.request(url, "GET", function(_, _, response)
-		if self.torn_down or self.scope ~= scope or self.scope_epoch ~= epoch or seq <= self.settled_seq then return end
+		if not self:scope_is_live() or self.scope ~= scope or self.scope_epoch ~= epoch or seq <= self.settled_seq then return end
 		local t = clock.unix_ms()
 		local live = self.snapshot
 		if type(response) == "table" and response.status == 304 and (not sent or not live or live.etag ~= sent.etag or live.body ~= sent.body) then live = nil end
 		local res, snap, auth, close_scope = M.apply(live, response, t, self.closed_scope, store)
-		if self.torn_down or self.scope ~= scope or self.scope_epoch ~= epoch or seq <= self.settled_seq then return end
+		if not self:scope_is_live() or self.scope ~= scope or self.scope_epoch ~= epoch or seq <= self.settled_seq then return end
 		if type(response) == "table" and (response.status == 429 or (response.status or 0) >= 500) then
 			local sec = retry_after.seconds(response)
 			if sec and sec > 0 and t + sec * 1000 > self.paced_until_ms then self.paced_until_ms, self.paced_error = t + sec * 1000, res.error end
 		end
 		if auth then
 			self.settled_seq = seq
-			if close_scope then self.closed_scope, self.snapshot = true, nil elseif snap then self.closed_scope, self.snapshot = false, snap end
+			self.closed_scope, self.snapshot = close_scope, snap
+			local record = snap and {scope = self.fingerprint, etag = snap.etag, body = snap.body, fetched_at_ms = snap.fetched_at_ms}
+			if not record or not storage.write_promotion_record(self.disk_scope, LINEUP_RECORD, record) then
+				storage.write_promotion_record(self.disk_scope, LINEUP_RECORD, false)
+			end
 		end
 		finish(res)
 	end, headers, nil, { timeout = cfg.http_timeout_seconds or 2 })
