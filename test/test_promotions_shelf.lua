@@ -63,6 +63,7 @@ end
 function selector:record(item, context)
 	if context.presentation_allowed and item.tag == snapshot.tag and item.scope == snapshot.scope then return item end
 end
+function selector:observe_child(child) self.child = child end
 
 local runtime = actions.new(selector, function() return true end, function(name, item)
 	if name == "promotion_shown" then assert(stage[item.promotion_key], "impression reported before render") end
@@ -94,7 +95,7 @@ snapshot.scope = "other"
 assert(not view:click(2, context) and #opened == 1 and not renderer.open, "scope change left a visible store action")
 assert(view:show("google_play", "shelf", context))
 context.child = true
-assert(not view:update(context) and not renderer.open and next(stage) == nil)
+assert(not view:update(context) and selector.child and not renderer.open and next(stage) == nil)
 local prior = #events
 context.presentation_allowed = false
 assert(not view:show("google_play", "shelf", context) and #events == prior)

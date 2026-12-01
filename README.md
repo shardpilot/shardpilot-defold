@@ -25,8 +25,8 @@ IDs attach only while their durable link is recorded; revocation removes it firs
   a local stack you run yourself. Which endpoints are available today is stated
   under Configuration below and in [`docs/configuration.md`](docs/configuration.md);
   read that before configuring a hosted deployment.
-- **Version `0.21.0`.** `game.project`, `shardpilot/version.lua`, and the top
-  [`CHANGELOG.md`](CHANGELOG.md) entry all report `v0.21.0`; the `v0.21.0` tag
+- **Version `0.22.0`.** `game.project`, `shardpilot/version.lua`, and the top
+  [`CHANGELOG.md`](CHANGELOG.md) entry all report `v0.22.0`; the `v0.22.0` tag
   is created by the owner after the version-bump merge (pending until then).
 
 ## What it does
@@ -89,6 +89,7 @@ IDs attach only while their durable link is recorded; revocation removes it firs
   [the events guide](docs/events.md#event-schema-version)); unknown names return `false` on older and
   newer SDKs alike, so integrations can gate new call shapes safely.
   `"analytics_non_objection"` identifies process-local ACK-based ordinary analytics.
+  `"promotions_shelf"` identifies the More Games shelf and Promotions data API.
   `"schema_revision_declaration"` returns `false`.
 - Samples basic runtime signals via `update(dt)`, `observe_ping_ms(ms)`, and
   `observe_disconnect(reason)`.
@@ -121,6 +122,9 @@ IDs attach only while their durable link is recorded; revocation removes it firs
   **Off by default** behind `experiments_enabled`, requires analytics consent
   `granted`, and fails closed (no variant served) until experiments are
   enabled server-side for your app. See [Experiments](#experiments).
+- Shows **Promotions** in an editable More Games shelf and provides verified
+  local cards for custom rendering. Enable it for an app with a
+  Promotions-enabled endpoint. See [Promotions](docs/configuration.md#promotions).
 
 Public `track()` refuses reserved names with `false, "reserved_event_name"` and
 empty or ASCII-whitespace-only names with `false, "event_name_required"`.
@@ -143,11 +147,11 @@ include_dirs = shardpilot
 
 The recommended path today is to vendor the `shardpilot/` directory into your
 project. Alternatively, pin the repo as a Defold library dependency to a
-published tag's source archive — after owner tagging, the latest tag is `v0.21.0`:
+published tag's source archive — after owner tagging, the latest tag is `v0.22.0`:
 
 ```ini
 [project]
-dependencies#0 = https://github.com/shardpilot/shardpilot-defold/archive/refs/tags/v0.21.0.zip
+dependencies#0 = https://github.com/shardpilot/shardpilot-defold/archive/refs/tags/v0.22.0.zip
 ```
 
 Note that no packaged release ZIP asset is attached to any GitHub Release yet —
@@ -660,8 +664,9 @@ initialization attempt. `new(config)` creates an independent client instance.
 | `remote_config_enabled` | `false` | Enables remote config; requires `app_url`. Setting an address alone does not enable fetches. Experiments have their own switch. |
 | `remote_config_attributes_enabled` | `false` (dark) | Opt-in: fetches carry the attributes stored via `set_remote_config_attributes` as query parameters — only while consent is **granted** (unknown/denied fetch without identity or attributes). Requires `app_url` — see [Remote config](#remote-config) |
 | `experiments_enabled` | `false` (off) | Opts into the experiment-assignment consumer. Requires **both** `app_url` and `publishable_key` — see [Experiments](#experiments) |
-| `promotions_enabled` | `false` | Enables the [More Games shelf](docs/configuration.md#more-games-shelf) on Android and iOS. Supply the app endpoint, publishable key and app version. |
+| `promotions_enabled` | `false` | Enables the [More Games shelf and custom cards](docs/configuration.md#promotions). Supply the app endpoint, publishable key and app version. |
 | `promotions_placements` | omitted | Optional distinct placement keys for the lineup request. Pass the chosen shelf placement to `show_more_games_shelf`. |
+| `promotions_store` | inferred from platform | Overrides the default store with `google_play` or `app_store`. |
 | `workspace_key` | — (required) | Tenant key |
 | `app_key` | — (required) | Product key |
 | `environment_key` | — (required) | Environment scope (e.g. `local` / `develop` / `stage` / `prod`); any non-empty string is accepted |
@@ -669,7 +674,7 @@ initialization attempt. `new(config)` creates an independent client instance.
 | `publishable_key` | — | **Mode A** (one of `token_provider`/`publishable_key` required): non-secret publishable `sp_ingest_…` key used directly as the `Bearer` |
 | `source` | `"client"` | One of `client`, `server`, `backend` |
 | `transport` | omitted | Optional string label on `network_summary`, such as `"websocket"`; non-strings return `invalid_transport`. This does not select the SDK HTTP transport. |
-| `app_version` | `nil` | Sent in the envelope |
+| `app_version` | `nil` | Sent in the event envelope and required for Promotions lineup requests. |
 | `app_build` | `nil` | Sent in the envelope |
 | `platform` | auto-detected | Analytics uses the detected or configured canonical value; missing or unknown values use `other`. See `docs/configuration.md`. |
 | `anonymous_id` | generated | UUIDv7 generated on first init if not provided Limited to 512 bytes before persistence. |

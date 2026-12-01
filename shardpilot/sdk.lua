@@ -1,5 +1,6 @@
 local facade = require "shardpilot.internal.facade"
 local client_mod = require "shardpilot.client"
+local promotions_methods = require("shardpilot.promotions_runtime").methods
 
 local M = {}
 local default_client = nil
@@ -43,6 +44,7 @@ local capabilities = {
 	-- consent_policy.prepare takes `age_ads_rules = true` and returns the
 	-- version 1 age and ads rules as decision.age_ads_rules.
 	consent_policy_age_ads_rules = true,
+	promotions_shelf = true,
 }
 
 function M.supports(capability)
@@ -81,7 +83,6 @@ local instance_methods = {
 	track_level_complete = 5,
 	track_level_fail = 5,
 	track_ad_impression_revenue = 8,
-	show_more_games_shelf = 4,
 	update = 1,
 	observe_ping_ms = 1,
 	observe_disconnect = 1,
@@ -96,7 +97,9 @@ local instance_methods = {
 function M.new(config)
 	local client, err = client_mod.new(config)
 	if not client then return nil, err end
-	return facade.new(client, instance_methods)
+	local public = facade.new(client, instance_methods)
+	for name, method in pairs(facade.new(client.promotions, promotions_methods)) do public[name] = method end
+	return public
 end
 
 
@@ -129,9 +132,18 @@ local function with_default(method, ...)
 	return client[method](client, ...)
 end
 
-function M.show_more_games_shelf(...)
-	local client = default()
-	if client then return client:show_more_games_shelf(...) end
+for name in pairs(promotions_methods) do
+	M[name] = function(...)
+		local client = default()
+		if client then return client.promotions[name](client.promotions, ...) end
+		if name == "promotion_lineup" then return {} end
+		if name == "show_more_games_shelf" then return nil end
+		local callback = ...
+		if name == "refresh_promotions" and type(callback) == "function" then
+			pcall(callback, {ok = false, from_cache = false, error = "not_initialized"})
+		end
+		return false, "not_initialized"
+	end
 end
 
 function M.identify(user_id)

@@ -545,6 +545,7 @@ local config_keys = {
 	remote_config_attributes_enabled = true,
 	promotions_enabled = true,
 	promotions_placements = true,
+	promotions_store = true,
 	app_url = true,
 	remote_config_enabled = true,
 	request_compression_enabled = true,
@@ -3067,7 +3068,9 @@ function Client:session_start(props)
 			return false, end_err
 		end
 	end
-	return self:start_session(props, nil)
+	local ok, err = self:start_session(props, nil)
+	if ok then self.promotions:start_session() end
+	return ok, err
 end
 
 -- `fact` is internal: the owed start after an end passes { retryable = true },
@@ -3251,6 +3254,7 @@ function Client:on_window_event(event)
 	local signal = window_signal(event, self.config.platform)
 	if signal == "background" then
 		self.backgrounded = true
+		self.promotions:pause()
 		if self.session ~= nil and (self.paused == nil or self.paused.session ~= self.session) then
 			self.paused = { session = self.session, wall_ms = clock.unix_ms(), frames = self.frame_seconds }
 		end
@@ -3259,8 +3263,10 @@ function Client:on_window_event(event)
 	if signal == "foreground" then
 		self.backgrounded = false
 		local deadline = self:session_deadline()
-		if deadline then return self:run_boundary(deadline) end
-		self.paused = nil
+		local ok, err = true, nil
+		if deadline then ok, err = self:run_boundary(deadline) else self.paused = nil end
+		self.promotions:resume()
+		return ok, err
 	end
 	return true
 end
@@ -3623,10 +3629,6 @@ function Client:_new_promotions_actions(selection, open_url)
 			{ activity = true, event_ts = clock.iso_utc(time_ms) })
 	end
 	return promotions_actions.new(selection, live, emit, open_url)
-end
-
-function Client:show_more_games_shelf(...)
-	return self.promotions:show_more_games_shelf(...)
 end
 
 -- `options` is the per-event options table; see envelope.track_options.
