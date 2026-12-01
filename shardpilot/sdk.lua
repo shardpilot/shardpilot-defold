@@ -81,6 +81,7 @@ local instance_methods = {
 	track_level_complete = 5,
 	track_level_fail = 5,
 	track_ad_impression_revenue = 8,
+	show_more_games_shelf = 4,
 	update = 1,
 	observe_ping_ms = 1,
 	observe_disconnect = 1,
@@ -126,6 +127,11 @@ local function with_default(method, ...)
 		return false, "not_initialized"
 	end
 	return client[method](client, ...)
+end
+
+function M.show_more_games_shelf(...)
+	local client = default()
+	if client then return client:show_more_games_shelf(...) end
 end
 
 function M.identify(user_id)

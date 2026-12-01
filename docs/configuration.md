@@ -384,6 +384,16 @@ the `publishable_key` authenticates only the remote-config fetch.
   keeps the fetch free of identity and attributes; see
   `docs/privacy.md`. Targeting is 100% server-evaluated.
 
+## More Games shelf
+
+Set `promotions_enabled = true` for an app with a Promotions-enabled HTTPS `app_url`. Supply its `publishable_key` and `app_version`.
+The native Android platform uses `google_play` and iOS uses `app_store`. Set `promotions_placements` to request up to 20 distinct keys.
+`update(dt)` refreshes the app-scoped lineup when due and prepares size- and SHA-256-verified icons from its HTTPS media bases.
+Add [the editable GUI](../shardpilot/samples/more-games/more_games.gui), bind `touch` and send `show_more_games` with `store`, `placement` and `context`.
+Set `context.presentation_allowed` from the player's eligibility and send `more_games_context` when that context changes.
+For a custom renderer, call `show_more_games_shelf(store, placement, context, renderer)`. Supply `max_cards` (1–20), `decode`, `set_open`, `add` and `remove`.
+A successful call returns a controller with `show`, `update`, `click` and `dismiss`. It returns `nil` when the shelf is unavailable.
+
 ## Experiments
 
 - **`experiments_enabled`** (default `false` = off, boolean). Opts into the

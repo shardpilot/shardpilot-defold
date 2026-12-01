@@ -11,6 +11,7 @@ local id = require "shardpilot.id"
 local random = require "shardpilot.random"
 local platform = require "shardpilot.platform"
 local promotions_actions = require "shardpilot.promotions_actions"
+local promotions_runtime = require "shardpilot.promotions_runtime"
 local queue = require "shardpilot.queue"
 local remote_config_mod = require "shardpilot.remote_config"
 local sampling = require "shardpilot.sampling"
@@ -543,6 +544,7 @@ local config_keys = {
 	rejection_capacity = true,
 	remote_config_attributes_enabled = true,
 	promotions_enabled = true,
+	promotions_placements = true,
 	app_url = true,
 	remote_config_enabled = true,
 	request_compression_enabled = true,
@@ -796,6 +798,8 @@ local function validate_config(config, diagnostics)
 		spool_max_events = spool_max_events,
 		spool_max_bytes = spool_max_bytes,
 	}
+	local promotions_err = promotions_runtime.configure(out, config)
+	if promotions_err then return nil, promotions_err end
 	return out
 end
 
@@ -1226,6 +1230,7 @@ local function construct(config, normalized)
 		frame_seconds = 0,
 		initialized = true,
 	}, Client)
+	client.promotions = promotions_runtime.new(client)
 	client:mirror_session()
 	-- The experiments subject id is loaded BEFORE any identity rewrite below:
 	-- persist_identity carries it forward, so a rewrite triggered by a
@@ -3620,6 +3625,10 @@ function Client:_new_promotions_actions(selection, open_url)
 	return promotions_actions.new(selection, live, emit, open_url)
 end
 
+function Client:show_more_games_shelf(...)
+	return self.promotions:show_more_games_shelf(...)
+end
+
 -- `options` is the per-event options table; see envelope.track_options.
 function Client:track(event_name, props, context, options)
 	return self:enqueue_event(event_name, props, context, nil, true, options)
@@ -3891,6 +3900,7 @@ function Client:update(dt)
 		-- granted and an assignment is cached.
 		self.experiments:tick(dt)
 	end
+	self.promotions:tick()
 	-- The full-queue trigger is suppressed while a RETAINED batch is inside
 	-- its own backoff. The retained batch is dispatched first, so the queue
 	-- behind it cannot drain, and start_publish_batch(automatic) refuses every
@@ -7364,6 +7374,7 @@ function Client:bounded_shutdown(timeout_seconds, callback)
 		callbacks = { callback },
 	}
 	self.closing = closing
+	self.promotions:close()
 	non_objection_recording.poll(self, "shutdown")
 	-- An experiment fetch still in flight is abandoned now: a non-adult age
 	-- declaration riding one ends unanswered, before the final drain.
@@ -7491,6 +7502,7 @@ end
 -- be made durable yet; bounded_shutdown retries it until its deadline and then
 -- tears down regardless.
 function Client:shutdown()
+	self.promotions:close()
 	self.non_objection_closing = true
 	non_objection_recording.poll(self, "shutdown")
 	non_objection_recording.discard_undurable(self)

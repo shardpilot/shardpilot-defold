@@ -280,6 +280,7 @@ run(function()
 	reply(200, golden.holdout)
 	c:close(); c = lineup.new(cfg()); reply(0)
 	assert(c:current().delivery == "holdout" and not c:needs_refresh())
+	assert(not c:shelf_identity("google_play", nil, true))
 	socket.now = socket.now + 1
 	assert(c:needs_refresh() and c:current().delivery == "holdout")
 	reply(401, golden.invalid_credential)
@@ -376,6 +377,8 @@ run(function()
 	assert(c:fetch())
 	local document, tag, scope = c:selection_snapshot("google_play", socket.now * 1000, false)
 	assert(document.delivery == "ready" and tag == golden.ready.headers.ETag and #scope == 64)
+	local shelf_tag, shelf_scope = c:shelf_identity("google_play")
+	assert(shelf_tag == tag and shelf_scope == scope)
 	for _, share in ipairs({"0", "null"}) do
 		local mixed, changed = other:gsub('"share_percent":70', '"share_percent":' .. share)
 		assert(changed == 1)
@@ -391,6 +394,40 @@ run(function()
 	assert(not c:selection_snapshot("google_play", socket.now * 1000, false))
 	assert(c:selection_snapshot("google_play", socket.now * 1000, true))
 	assert(not c:selection_snapshot("app_store", socket.now * 1000, true))
+	assert(not c:shelf_identity("google_play", nil, false))
+	assert(c:shelf_identity("google_play", nil, true) == tag)
+	assert(not c:shelf_identity("app_store", nil, true))
+	c:close()
+	assert(not c:shelf_identity("google_play", nil, true))
+end)
+run(function()
+	disk = {}
+	local sdk, sha256 = require "shardpilot.sdk", require "shardpilot.sha256"
+	assert(type(sdk.show_more_games_shelf) == "function", "the packaged GUI has no SDK shelf entry point")
+	local config = {ingest_url = "https://ingest.example.com", app_url = "https://app.example.com",
+		workspace_key = "studio", app_key = "host", environment_key = "live", app_version = "3.2",
+		platform = "android", publishable_key = "sp_pub_test_key", promotions_enabled = true, promotions_placements = {"more_games"}}
+	local icon = "\137PNG\13\10\26\10\0\0\0\13IHDR\0\0\0\128\0\0\0\128" .. string.rep("\0", 9)
+	local body = golden.ready.body:gsub('"bytes":632', '"bytes":' .. #icon):gsub(string.rep("a", 64), sha256(icon))
+	next_response = {status = 200, response = body, headers = {etag = '"g9-' .. sha256(body) .. '"'}}
+	hold_callbacks = true
+	assert(sdk.init(config))
+	sdk.update(0)
+	assert(#requests == 1 and requests[1].url:find("placement=more_games", 1, true))
+	held_callbacks[1]()
+	next_response = {status = 200, response = icon}
+	sdk.update(0)
+	assert(#requests == 2 and not requests[2].headers.Authorization)
+	held_callbacks[2]()
+	local visible = false
+	local view = {max_cards = 1, decode = function() return {width = 128, height = 128, buffer = "pixels"} end,
+		add = function(_, _, title) assert(title == "Puzzle Peak"); return true end,
+		set_open = function(_, on) visible = on end, remove = function() end}
+	local context = {presentation_allowed = true, age = 18}
+	local controller = assert(sdk.show_more_games_shelf("google_play", "more_games", context, view))
+	assert(visible and not controller.actions)
+	assert(sdk.shutdown())
+	assert(not controller:update(context) and not visible)
 end)
 os.remove = remove
 print(string.format("test_promotions_lineup: %d passed", passed))

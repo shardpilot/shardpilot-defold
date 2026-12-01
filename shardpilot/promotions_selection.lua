@@ -25,7 +25,7 @@ function Selection:start_session()
 	self.counters:start_session()
 end
 
-local function in_window(window, now, local_now)
+function M.in_window(window, now, local_now)
 	local current = window.basis == "utc" and clock.iso_utc(now) or local_now
 	return (type(window.start) ~= "string" or current >= window.start)
 		and (type(window["end"]) ~= "string" or current < window["end"])
@@ -87,7 +87,7 @@ function Selection:candidates(store, key, context, apply_caps)
 	end
 	if not placement then return cards end
 	for _, entry in ipairs(placement.entries) do
-		if age >= entry.minimum_age and in_window(entry.window, now, local_now) then
+		if age >= entry.minimum_age and M.in_window(entry.window, now, local_now) then
 			local preferred = languages(context.language, entry.default_language)
 			local text = find_text(entry.texts, preferred)
 			local version, rendition

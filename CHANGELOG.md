@@ -1,5 +1,9 @@
 # Changelog
 
+### Unreleased
+
+- Add an opt-in More Games shelf for Android and iOS. The SDK refreshes the lineup and prepares verified icons for the bundled GUI or a custom renderer.
+
 ## v0.21.0 — 2026-11-23
 
 - `consent_policy.prepare` takes `age_ads_rules = true` (off by default) to ask
