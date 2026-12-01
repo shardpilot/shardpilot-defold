@@ -660,6 +660,8 @@ initialization attempt. `new(config)` creates an independent client instance.
 | `remote_config_enabled` | `false` | Enables remote config; requires `app_url`. Setting an address alone does not enable fetches. Experiments have their own switch. |
 | `remote_config_attributes_enabled` | `false` (dark) | Opt-in: fetches carry the attributes stored via `set_remote_config_attributes` as query parameters — only while consent is **granted** (unknown/denied fetch without identity or attributes). Requires `app_url` — see [Remote config](#remote-config) |
 | `experiments_enabled` | `false` (off) | Opts into the experiment-assignment consumer. Requires **both** `app_url` and `publishable_key` — see [Experiments](#experiments) |
+| `promotions_enabled` | `false` | Enables the [More Games shelf](docs/configuration.md#more-games-shelf) on Android and iOS. Supply the app endpoint, publishable key and app version. |
+| `promotions_placements` | omitted | Optional distinct placement keys for the lineup request. Pass the chosen shelf placement to `show_more_games_shelf`. |
 | `workspace_key` | — (required) | Tenant key |
 | `app_key` | — (required) | Product key |
 | `environment_key` | — (required) | Environment scope (e.g. `local` / `develop` / `stage` / `prod`); any non-empty string is accepted |
