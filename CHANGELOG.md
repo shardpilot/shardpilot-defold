@@ -1,8 +1,15 @@
 # Changelog
 
-### Unreleased
+## v0.22.0
 
-- Add an opt-in More Games shelf for Android and iOS. The SDK refreshes the lineup and prepares verified icons for the bundled GUI or a custom renderer.
+- Promotions gives native Defold games a More Games shelf and a data API for
+  drawing their own cards. Turn on `promotions_enabled` with a
+  Promotions-enabled app endpoint. The SDK revalidates the lineup and
+  prepares verified local assets before display.
+- Device counters require a separate publisher-collected grant. Shown,
+  clicked, and closed events require explicit analytics consent and use the
+  existing event spool.
+- Device non-objection recording requires server-side enablement.
 
 ## v0.21.0 — 2026-11-23
 

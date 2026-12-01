@@ -1,7 +1,7 @@
 # Release
 
-The ShardPilot Defold SDK is published as the latest release git tag plus a
-GitHub Release (currently `v0.21.0` for both). This is an early alpha
+Each SDK version is published as the matching Git tag and GitHub Release. The in-tree version sets the intended tag and release
+(currently `v0.22.0` for both). The owner publishes them after the release checks. This is an early alpha
 pre-release: the API is unstable and may change before v1.
 
 **Tag lag is normal, and the version above leads the tag.** In-tree version
@@ -35,6 +35,13 @@ cd /tmp/tagcheck && ./scripts/check_public_surface.sh   # must exit 0
 
 This is a procedure, not a gate, and it is written down here because that is
 the honest description of it — the run before the push is the whole control.
+
+## v0.22.0 release notes
+
+Promotions requires an enabled application lineup endpoint. On a native test build,
+exercise lineup revalidation, creative prefetch, the More Games shelf and opening the store.
+See the [Promotions integration guide](configuration.md#promotions).
+Device non-objection recording also requires server-side enablement for the application.
 
 ## v0.17.0 release notes
 

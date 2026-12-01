@@ -6,8 +6,8 @@ local Selection = {}
 Selection.__index = Selection
 local TIERS = { "campaign", "normal" }
 
-function M.new(lineup, draw)
-	local scope, disk_scope = lineup:counter_scope()
+function M.new(lineup, draw, include_disabled)
+	local scope, disk_scope = lineup:counter_scope(include_disabled)
 	if not scope then return nil end
 	return setmetatable({ lineup = lineup, counters = counters.new(scope, disk_scope), draw = draw or math.random }, Selection)
 end
@@ -23,6 +23,10 @@ end
 
 function Selection:start_session()
 	self.counters:start_session()
+end
+
+function Selection:observe_child(child)
+	self.counters:observe_child(child)
 end
 
 function M.in_window(window, now, local_now)
@@ -70,7 +74,7 @@ function Selection:candidates(store, key, context, apply_caps)
 	local cards = {}
 	if type(context) ~= "table" or self.lineup:counter_scope() ~= self.counters.scope then return cards end
 	local child = context.child == true
-	self.counters:observe_child(child)
+	self:observe_child(child)
 	if context.presentation_allowed ~= true then return cards end
 	if context.age ~= nil and (type(context.age) ~= "number" or context.age < 0 or context.age % 1 ~= 0) then return cards end
 	local now = clock.unix_ms()

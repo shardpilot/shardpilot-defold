@@ -377,10 +377,10 @@ function Client:shelf_identity(store, now_ms, offline)
 	local snap = selection_source(self, store, now_ms, offline)
 	if snap and snap.lineup.delivery == "ready" then return snap.etag, self.fingerprint end
 end
-function Client:counter_scope()
+function Client:counter_scope(include_disabled)
 	local cfg = self.config
 	local ws, app, env = scope_keys(cfg)
-	if not self.torn_down and cfg.promotions_enabled == true and type(cfg.app_url) == "string"
+	if not self.torn_down and (include_disabled or cfg.promotions_enabled == true) and type(cfg.app_url) == "string"
 		and valid_base(trim_slash(cfg.app_url) .. "/") and valid_scope_key(ws) and valid_scope_key(app) and valid_scope_key(env) then
 		-- Caps follow the same host across its stores and credential rotations.
 		return sha256(M.build_scope(cfg.app_url, ws, app, env)), { workspace_id = ws, app_id = app }
@@ -438,6 +438,10 @@ function Client:fetch(options, callback)
 	end
 	self.store_override = options.store
 	local now_ms = clock.unix_ms()
+	if options.if_stale and not self:needs_refresh(now_ms) then
+		finish(serve_cached(self.snapshot, nil, now_ms))
+		return true
+	end
 	if self.paced_until_ms > now_ms then finish(serve_cached(not self.closed_scope and self.snapshot or nil, self.paced_error, now_ms)); return false, self.paced_error end
 	if not http or not http.request then finish(serve_cached(not self.closed_scope and self.snapshot or nil, "http_unavailable", now_ms)); return false, "http_unavailable" end
 	self.fetch_seq = self.fetch_seq + 1

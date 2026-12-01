@@ -81,7 +81,9 @@ end
 function Shelf:show(store, placement, context)
 	if self.store == store and self.placement == placement and self:update(context) then return true end
 	self:dismiss()
-	if not self.actions.live() or type(context) ~= "table" or context.presentation_allowed ~= true then return false end
+	if not self.actions.live() or type(context) ~= "table" then return false end
+	if context.child == true then self.selection:observe_child(true) end
+	if context.presentation_allowed ~= true then return false end
 	local cards = self.selection:promotion_lineup(store, placement, context)
 	local first = cards[1]
 	if not first or first.kind ~= "shelf" then return false end
@@ -110,6 +112,9 @@ end
 
 function Shelf:update(context)
 	if not self.store then return false end
+	if self.actions.live() and type(context) == "table" and context.child == true and not self.child then
+		self.selection:observe_child(true)
+	end
 	if not self.actions.live() or type(context) ~= "table" or context.presentation_allowed ~= true
 		or context.age ~= self.age or (context.child == true) ~= self.child or context.language ~= self.language then
 		self:dismiss()

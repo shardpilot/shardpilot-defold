@@ -341,8 +341,8 @@ endpoint authenticates with the publishable `publishable_key` only — a Mode B 
 JWT is scoped to event ingest and the remote-config endpoint rejects it. With
 `app_url` set, a `publishable_key` is therefore required even in Mode B
 (rejected with `remote_config_publishable_key_required` otherwise), and configuring
-both credentials becomes valid: the `token_provider` keeps the ingest Bearer,
-the `publishable_key` authenticates only the remote-config fetch.
+both credentials becomes valid. The `token_provider` supplies the ingest bearer.
+The `publishable_key` authenticates remote config, experiment assignments and enabled Promotions lineup requests.
 
 ## Remote config
 
@@ -384,15 +384,51 @@ the `publishable_key` authenticates only the remote-config fetch.
   keeps the fetch free of identity and attributes; see
   `docs/privacy.md`. Targeting is 100% server-evaluated.
 
-## More Games shelf
+## Promotions
 
 Set `promotions_enabled = true` for an app with a Promotions-enabled HTTPS `app_url`. Supply its `publishable_key` and `app_version`.
 The native Android platform uses `google_play` and iOS uses `app_store`. Set `promotions_placements` to request up to 20 distinct keys.
-`update(dt)` refreshes the app-scoped lineup when due and prepares size- and SHA-256-verified icons from its HTTPS media bases.
+To choose the store explicitly, set `promotions_store` to `google_play` or `app_store`.
+Check `supports("promotions_shelf")` before initialization to detect this API.
+
+Keep calling `update(dt)` and forward window events. The SDK revalidates the lineup after 300 seconds or when a holdout expires.
+Call `refresh_promotions(callback)` for an immediate freshness check. Its result includes `ok`, `from_cache`, and, when available,
+`delivery` (`ready`, `off`, or `holdout`), `etag`, `status`, and `error`. Off, holdout, and authorization refusals close presentation.
+While offline, pass `context.offline = true` to use the last verified lineup within its declared offline limit.
+The SDK fetches creative files from the lineup’s HTTPS media bases, verifies each file’s size and SHA-256 digest,
+and retains up to 30 MB using least-recently-used eviction. Only the lineup request carries the publishable bearer.
+
+### More Games shelf
+
 Add [the editable GUI](../shardpilot/samples/more-games/more_games.gui), bind `touch` and send `show_more_games` with `store`, `placement` and `context`.
 Set `context.presentation_allowed` from the player's eligibility and send `more_games_context` when that context changes.
+For example, a button can open the shelf on its GUI component after the host has determined eligibility.
+
+```lua
+msg.post("/menu#promotions", "show_more_games", {
+    store = "google_play", placement = "more_games", context = context,
+})
+```
+
 For a custom renderer, call `show_more_games_shelf(store, placement, context, renderer)`. Supply `max_cards` (1–20), `decode`, `set_open`, `add` and `remove`.
 A successful call returns a controller with `show`, `update`, `click` and `dismiss`. It returns `nil` when the shelf is unavailable.
+Forward context changes to the controller and dismiss it when removing the GUI component. The bundled sample displays up to four verified local icons.
+
+### Custom cards and counter consent
+
+Call `is_promotion_ready(store, placement, context)` before rendering. `promotion_lineup(store, placement, context)` returns card views
+with localized text, dimensions, content type, and verified `image_bytes`. Supply `orientation` (`portrait` or `landscape`) for image placements.
+Set `child = true` for a child context. Selection uses the lineup’s host minimum age when `age` is omitted.
+
+After rendering a card, call `report_promotion_shown(card, context)`. On a tap, `open_promotion_store(card, context)` checks eligibility,
+records the click and opens the store listing. If the host opens the listing itself, call `report_promotion_clicked(card, context)` for the tap.
+Pass the current context. Explicitly withdrawing presentation (`presentation_allowed = false`) refuses the click report.
+When dismissing the card, call `report_promotion_closed(card)`. Pass the original card handle to these methods and obtain new cards after shutdown.
+
+Persistent device counters require a separate grant. Call `set_promotions_counters_consent(true)` after that grant, and pass `false`
+on refusal or withdrawal to erase stored counters. Withdrawal also works with Promotions disabled when the app scope and `app_url` match.
+A child context clears counters. Without a grant, at most one interstitial is allowed per session. The shelf bypasses counters.
+Promotion events enter the SDK event spool only with explicit analytics consent.
 
 ## Experiments
 

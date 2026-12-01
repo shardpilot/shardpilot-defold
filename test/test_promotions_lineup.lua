@@ -429,5 +429,111 @@ run(function()
 	assert(sdk.shutdown())
 	assert(not controller:update(context) and not visible)
 end)
+run(function()
+	local sdk = require "shardpilot.sdk"
+	assert(sdk.supports("promotions_shelf"), "Promotions capability is missing before initialization")
+	local storage = require "shardpilot.storage"
+	local sha256 = require "shardpilot.sha256"
+	local cfg = {ingest_url = "https://ingest.example.com", app_url = "https://app.example.com",
+		workspace_key = "studio", app_key = "host", environment_key = "live", app_version = "3.2",
+		platform = "android", publishable_key = "sp_pub_test_key", promotions_placements = {"more_games", "ad"}}
+	local store, context = "google_play", {presentation_allowed = true, age = 18, orientation = "portrait"}
+	local scope = {workspace_id = "studio", app_id = "host"}
+	local result
+	local function respond(value) result = value end
+	disk = {}
+	assert(not sdk.refresh_promotions(respond) and result.error == "not_initialized")
+	assert(sdk.init(cfg))
+	sdk.update(0)
+	assert(#requests == 0 and not sdk.is_promotion_ready(store, "more_games", context))
+	assert(not sdk.refresh_promotions(respond) and result.error == "promotions_unavailable")
+	assert(#sdk.promotion_lineup(store, "more_games", context) == 0)
+	assert(sdk.shutdown())
+
+	cfg.promotions_enabled = true
+	local file = "\137PNG\13\10\26\10\0\0\0\13IHDR\0\0\0\128\0\0\0\128" .. string.rep("\0", 9)
+	local hash = sha256(file)
+	local body = golden.ready.body:gsub('"bytes":632', '"bytes":' .. #file):gsub(string.rep("a", 64), hash)
+	local prefix, placement = body:match('^(.-"placements":%[)(.*)%]%}$')
+	local ad = placement:gsub('"more_games"', '"ad"'):gsub('"shelf"', '"interstitial"')
+		:gsub('"kind":"icon"', '"kind":"image"'):gsub('"orientation":"any"', '"orientation":"portrait"')
+		:gsub('"share_percent":70', '"share_percent":100')
+	body = prefix .. placement .. "," .. ad .. "]}"
+	local tag = '"g9-' .. sha256(body) .. '"'
+	next_response = {status = 200, response = body, headers = {etag = tag}}
+	hold_callbacks = true
+	assert(sdk.init(cfg))
+	local other, err = sdk.new(cfg)
+	assert(not other and err == "storage_scope_in_use")
+	sdk.update(0)
+	assert(#requests == 1 and requests[1].method == "GET")
+	assert(requests[1].url:find("store=google_play&app_version=3.2&placement=more_games&placement=ad", 1, true))
+	assert(requests[1].headers.Authorization == "Bearer sp_pub_test_key" and not requests[1].headers.Cookie)
+	assert(requests[1].options.ignore_cache and not requests[1].body)
+	held_callbacks[1]()
+	assert(not sdk.is_promotion_ready(store, "more_games", context))
+	next_response = {status = 200, response = file}
+	sdk.update(0)
+	assert(#requests == 2 and requests[2].url:find(hash, 1, true))
+	assert(not requests[2].headers.Authorization and not requests[2].headers.Cookie)
+	held_callbacks[2]()
+	assert(sdk.refresh_promotions(respond) and result.delivery == "ready" and result.from_cache and not result.lineup)
+	assert(sdk.is_promotion_ready(store, "more_games", context))
+	local card = assert(sdk.promotion_lineup(store, "ad", context)[1])
+	assert(card.image_bytes == file and not card.rendition and not card.scope)
+	assert(not sdk.report_promotion_shown({title = card.title}, context))
+	assert(sdk.report_promotion_shown(card, context) and not sdk.is_promotion_ready(store, "ad", context))
+	assert(next(storage.load_promotion_record(scope, "counters")) == nil)
+
+	window = { WINDOW_EVENT_FOCUS_LOST = 1, WINDOW_EVENT_FOCUS_GAINED = 2 }
+	assert(sdk.on_window_event(1))
+	socket.now = socket.now + 30
+	assert(sdk.on_window_event(2) and sdk.is_promotion_ready(store, "ad", context))
+	assert(sdk.set_promotions_counters_consent(true))
+	assert(sdk.report_promotion_shown(assert(sdk.promotion_lineup(store, "ad", context)[1]), context))
+	assert(next(storage.load_promotion_record(scope, "counters")) ~= nil)
+
+	local visible, opened = false, nil
+	sys.open_url = function(url) opened = url; return true end
+	local renderer = {max_cards = 1, decode = function() return {width = 128, height = 128, buffer = "pixels"} end,
+		add = function(_, _, title) assert(title == "Puzzle Peak"); return true end,
+		set_open = function(_, value) visible = value end, remove = function() end}
+	local controller = assert(sdk.show_more_games_shelf(store, "more_games", context, renderer))
+	assert(visible and not controller.actions and controller:click(1, context))
+	assert(opened == "https://play.google.com/store/apps/details?id=com.example.peak")
+	assert(not controller:update({child = true, presentation_allowed = false}))
+	assert(next(storage.load_promotion_record(scope, "counters")) == nil, "child context retained owned counters")
+	assert(sdk.set_promotions_counters_consent(true))
+	assert(sdk.report_promotion_shown(assert(sdk.promotion_lineup(store, "ad", context)[1]), context))
+
+	socket.now = socket.now + 300
+	assert(sdk.on_window_event(1) and sdk.on_window_event(2))
+	assert(#requests == 3 and requests[3].headers["If-None-Match"] == tag)
+	assert(sdk.shutdown())
+	local newer = body:gsub('"lineup_version":8', '"lineup_version":9')
+	local new_tag = '"g10-' .. sha256(newer) .. '"'
+	hold_callbacks = false
+	next_response = {status = 200, response = newer, headers = {etag = new_tag}}
+	local handle = assert(sdk.new(cfg))
+	handle:update(0)
+	assert(#requests == 4 and storage.load_promotion_record(scope, "lineup").etag == new_tag)
+	held_callbacks[3]({status = 200, response = body, headers = {etag = tag}})
+	assert(storage.load_promotion_record(scope, "lineup").etag == new_tag, "late response overwrote the new owner's cache")
+	assert(not controller:update(context) and not visible and not sdk.report_promotion_shown(card, context))
+	assert(handle:shutdown())
+
+	cfg.promotions_enabled = false
+	handle = assert(sdk.new(cfg))
+	assert(handle:set_promotions_counters_consent(false), "disabled owner rejected counter withdrawal")
+	assert(next(storage.load_promotion_record(scope, "counters")) == nil)
+	assert(handle:shutdown())
+
+	cfg.promotions_enabled = true
+	handle = assert(sdk.new(cfg))
+	handle:update(0)
+	assert(#requests == 4 and handle:is_promotion_ready(store, "more_games", context), "fresh stored tag caused a network request")
+	assert(handle:shutdown())
+end)
+
 os.remove = remove
 print(string.format("test_promotions_lineup: %d passed", passed))

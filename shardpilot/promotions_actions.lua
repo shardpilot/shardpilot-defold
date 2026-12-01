@@ -28,12 +28,12 @@ function M.new(selection, live, emit, open_url)
 		handles = setmetatable({}, { __mode = "k" }) }, Actions)
 end
 
-function Actions:bind(card)
+function Actions:bind(card, media_bytes)
 	local file = card.rendition
 	local view = { placement_key = card.placement_key, promotion_key = card.promotion_key,
 		promoted_game_key = card.promoted_game_key, creative_version_id = card.creative_version_id,
 		store = card.store, title = card.title, line = card.line,
-		width_px = file.width_px, height_px = file.height_px, content_type = file.content_type }
+		width_px = file.width_px, height_px = file.height_px, content_type = file.content_type, image_bytes = media_bytes }
 	self.handles[view] = { card = card }
 	return view
 end
@@ -59,6 +59,7 @@ function Actions:report_promotion_clicked(handle, context)
 	if not state or not state.shown or type(context) ~= "table" then return false end
 	local occurred_at = clock.unix_ms()
 	self.selection:record(state.card, context, true)
+	if context.presentation_allowed == false then return false end
 	self.emit(CLICKED, state.card, occurred_at, false)
 	return true
 end
