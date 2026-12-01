@@ -59,6 +59,7 @@ function Actions:report_promotion_clicked(handle, context)
 	if not state or not state.shown or type(context) ~= "table" then return false end
 	local occurred_at = clock.unix_ms()
 	self.selection:record(state.card, context, true)
+	if context.presentation_allowed == false then return false end
 	self.emit(CLICKED, state.card, occurred_at, false)
 	return true
 end

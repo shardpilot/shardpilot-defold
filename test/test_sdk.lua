@@ -18880,6 +18880,9 @@ do
 	delay = false
 	assert_true(not actions:report_promotion_shown(handle, context))
 	assert_true(not actions:open_promotion_store(handle, { presentation_allowed = false }))
+	local queued = #client.queue.items
+	assert_true(not actions:report_promotion_clicked(handle, { presentation_allowed = false }), "withdrawn presentation accepted a click")
+	assert_equal(#client.queue.items, queued, "withdrawn presentation enqueued a click")
 	eligible = false
 	assert_true(not actions:open_promotion_store(handle, context))
 	assert_true(actions:report_promotion_clicked(handle, context))
@@ -18936,6 +18939,24 @@ do
 	assert_equal(addresses[2], "https://apps.apple.com/app/id123456789")
 	ios.store_id = "not-a-listing"
 	assert_true(not actions:open_promotion_store(apple, context))
+	local counts = client.promotions.selection.counters
+	local ad = { kind = "interstitial", place_count_key = "p", promo_count_key = "c",
+		placement_caps = {per_session = 1, per_day = 5, minimum_gap_minutes = 0},
+		caps = {per_day = 5, lifetime = 10, rest_after_click_days = 0} }
+	local function show_ad() return counts:record(ad, socket.now * 1000, 20261120, false) end
+	assert_true(client:session_start() and show_ad() and not show_ad())
+	assert_true(client:session_end() and client:track("level_started", {}))
+	assert_true(show_ad(), "new activity session retained the previous promotion cap")
+	assert_true(client:track("level_finished", {}) and not show_ad())
+	local previous_window = window
+	window = {WINDOW_EVENT_FOCUS_LOST = 1, WINDOW_EVENT_FOCUS_GAINED = 2}
+	assert_true(client:on_window_event(1))
+	socket.now = socket.now + client.config.session_timeout_seconds + 1
+	assert_true(client:on_window_event(2) and show_ad())
+	assert_true(client:track("level_started", {}) and not show_ad(), "resumed session reset promotion caps twice")
+	window = previous_window
+	assert_true(client:session_end() and actions.live() and show_ad(), "first promotion after session end retained the old cap")
+	assert_true(client:track("level_started", {}) and not show_ad(), "activity lost the new session's first impression")
 	client.config.promotions_enabled = false
 	assert_true(not actions:report_promotion_clicked(apple, context))
 	storage.reset()

@@ -104,16 +104,22 @@ function Runtime:pause()
 	self.paused_at = self.paused_at or clock.unix_ms()
 end
 
-function Runtime:resume()
+function Runtime:resume(boundary_ok)
 	if not self.paused_at then return end
 	local elapsed = clock.unix_ms() - self.paused_at
 	self.paused_at = nil
-	if elapsed >= self.host.config.session_timeout_seconds * 1000 then self:start_session() end
+	if boundary_ok and elapsed >= self.host.config.session_timeout_seconds * 1000 then
+		self:start_session()
+		self.reset_after = self.host.ended_session and self.host.ended_session.id
+	end
 	self:tick()
 end
 
-function Runtime:start_session()
-	if self.selection then self.selection:start_session() end
+function Runtime:start_session(previous)
+	-- A resume or the first promotion can precede the new session's first event.
+	local id = previous and previous.id
+	if self.selection and (not id or id ~= self.reset_after) then self.selection:start_session() end
+	self.reset_after = id
 end
 
 function Runtime:is_promotion_ready(store, placement, context)

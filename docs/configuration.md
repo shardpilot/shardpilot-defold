@@ -421,7 +421,8 @@ with localized text, dimensions, content type, and verified `image_bytes`. Suppl
 Set `child = true` for a child context. Selection uses the lineup’s host minimum age when `age` is omitted.
 
 After rendering a card, call `report_promotion_shown(card, context)`. On a tap, `open_promotion_store(card, context)` checks eligibility,
-records the click and opens the store listing. If the host opens the listing itself, use `report_promotion_clicked(card, context)` for the tap.
+records the click and opens the store listing. If the host opens the listing itself, call `report_promotion_clicked(card, context)` for the tap.
+Pass the current context. Explicitly withdrawing presentation (`presentation_allowed = false`) refuses the click report.
 When dismissing the card, call `report_promotion_closed(card)`. Pass the original card handle to these methods and obtain new cards after shutdown.
 
 Persistent device counters require a separate grant. Call `set_promotions_counters_consent(true)` after that grant, and pass `false`

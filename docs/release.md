@@ -40,8 +40,8 @@ the honest description of it — the run before the push is the whole control.
 
 Promotions requires an enabled application lineup endpoint. On a native test build,
 exercise lineup revalidation, creative prefetch, the More Games shelf and opening the store.
-See the
-[Promotions integration guide](configuration.md#promotions).
+See the [Promotions integration guide](configuration.md#promotions).
+Device non-objection recording also requires server-side enablement for the application.
 
 ## v0.17.0 release notes
 
@@ -71,10 +71,11 @@ a Granted-only anonymous-ID header. Unsafe configured or selected header
 identities receive a typed refusal. See the [changelog](../CHANGELOG.md) for
 the complete notes. The release archive remains pending until owner tagging.
 
-Merge the version-bump commit. It moves every in-tree version claim together,
-which `./scripts/check_versions.sh` enforces. When the release checks pass,
-tag that merge as `v<version>` and publish the GitHub Release from it.
-`./scripts/check_versions.sh --release` verifies the tag points at HEAD.
+Release ordering: merge the version-bump commit — it moves every in-tree
+version claim together, which `./scripts/check_versions.sh` enforces — then
+immediately tag that merge commit as `v<version>` and publish the GitHub
+Release from it (verify with `./scripts/check_versions.sh --release`, which
+asserts the tag exists and points at HEAD).
 
 `scripts/package_release.sh` prepares the reviewable ZIP of the Defold library
 project files for a tagged release. Pin the Defold library dependency to the

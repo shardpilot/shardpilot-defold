@@ -3068,9 +3068,7 @@ function Client:session_start(props)
 			return false, end_err
 		end
 	end
-	local ok, err = self:start_session(props, nil)
-	if ok then self.promotions:start_session() end
-	return ok, err
+	return self:start_session(props, nil)
 end
 
 -- `fact` is internal: the owed start after an end passes { retryable = true },
@@ -3114,6 +3112,7 @@ function Client:start_session(props, fact)
 	if first then
 		self:renew_sessionless_samplers()
 	end
+	self.promotions:start_session(self.ended_session)
 	self.session = fresh
 	self.ended_session = nil
 	self:mirror_session()
@@ -3265,7 +3264,7 @@ function Client:on_window_event(event)
 		local deadline = self:session_deadline()
 		local ok, err = true, nil
 		if deadline then ok, err = self:run_boundary(deadline) else self.paused = nil end
-		self.promotions:resume()
+		self.promotions:resume(ok)
 		return ok, err
 	end
 	return true
@@ -3621,7 +3620,9 @@ local reserved_event_names = {
 
 function Client:_new_promotions_actions(selection, open_url)
 	local function live()
-		return self.initialized and not self.closing and self.config.promotions_enabled == true and self.config.source == "client"
+		local enabled = self.initialized and not self.closing and self.config.promotions_enabled == true and self.config.source == "client"
+		if enabled and self.ended_session then self.promotions:start_session(self.ended_session) end
+		return enabled
 	end
 	local function emit(name, card, time_ms, preview)
 		if not live() or self.consent_state ~= "granted" then return end
