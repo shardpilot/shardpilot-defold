@@ -53,6 +53,7 @@ crash.init({
 | `app_key` | yes | App/project scope; must match the API key's app scope. A product slug such as `user_app` or `customer_portal` is fine; a value carrying real PII (an email, an IP, a token, a digit-bearing raw actor id) fails `crash.init` with `invalid_app_key`. |
 | `app_version`, `app_build` | no | Defaulted onto live reports and default native replay; opted-in native snapshots use captured values. |
 | `native_snapshot_enabled`, `native_snapshot_scope` | no | Default-off [capture-time context](#optional-capture-time-context); scope is required when enabled. |
+| `native_engine_debug_id` | no | Windows PDB GUID and age from the shipped engine, as 33–40 hexadecimal characters. Requires capture-time context. |
 | `platform` | no | One of `windows`, `macos`, `linux`, `android`, `ios`, `tvos`, `web`, `ps4`, `ps5`, `xbox`, `switch` or `other`. Auto-detected from `sys.get_sys_info`; an unrecognized system is `other`. A configured value is folded through the same table as analytics (`Mac` is `macos`, `html5` is `web`); one it cannot map is sent as `other` and reported once as `{ scope = "config", status = "ignored", code = "platform_unmapped" }`. A per-report `platform` is folded the same way and falls back to the configured one; a module's `platform` that cannot be mapped is omitted, so the module takes the crash's own. A crash client is never refused for its platform. |
 | `crash_component` | no | Component slug (see below); no fallback configuration alias. |
 | `crash_sample_every` | no | Every-Nth sampling for **non-fatal** reports (default 1, every report). Above 1, a deterministic per-process counter transmits calls N, 2N, 3N, … — the first N−1 non-fatals of a process are always dropped, so a process emitting fewer than N non-fatals in its lifetime reports none. Set `0` to disable non-fatal reports, including the custom sampler. Fatal reports are **never** sampled. |
@@ -268,6 +269,8 @@ inside a fatal native crash. The dump contains the last successfully submitted
 context, so a host that does not refresh it can leave stale identifiers. Existing
 live-report identity getters are independent and still need the host's consent gate.
 
+Supplying `native_engine_debug_id` also reserves field **26** for the exact Windows executable identity. It is saved when the scoped snapshot is written. On the next launch the SDK uses the captured value only for the identified engine executable. Leave field 26 available to the SDK on builds that enable this option. Without the option, the SDK does not write that slot.
+
 The SDK reserves engine user fields **27–31** (255 bytes each), clears before writing
 and commits its marker last. Reserve those slots exclusively; one opted-in client
 may own them per process. Disable and shutdown clear them; re-enable starts without
@@ -301,23 +304,9 @@ memory only, so native reports carry no identifiers; crash delivery is unchanged
   separate module list; frames carry an address but no module reference. The
   server resolves each address against the module map (recording
   `module_missing` where it cannot disambiguate).
-- **Engine-module symbol identity**: the engine module —
-  recognized across its platform name shapes (`dmengine`, `libdmengine.so`,
-  `dmengine.exe`, a pathed variant) — has its `debug_id` synthesized as
-  **`dmengine-<engine sha1>`**, read from the **dump's own
-  `crash.SYSFIELD_ENGINE_HASH`** (the CRASHED engine's build — after an
-  engine update between the crash and this launch, the current runtime's
-  sha1 would be the wrong identity), falling back to
-  `sys.get_engine_info().version_sha1` when the sysfield is absent —
-  collision-free across engine versions and matching
-  how Defold publishes per-release engine symbols keyed by sha1, so uploading
-  the published engine `.sym` under that same debug id makes engine frames
-  resolve through the standard symbol keying. When neither hash source is
-  available, the module falls back to the name key below.
-- **No debug IDs for other modules.** The engine's module list has a name and a
-  load address but no debug/build ID for anything but the engine identity
-  above, so a non-engine module's name is sent as the stable reference.
-  Symbolication quality depends on the server having matching symbol files.
+- **Engine identity.** The SDK recognizes the standard engine basenames. On Windows it also recognizes a uniquely identifiable bundled `.exe` when the dump lists no standard engine name. An ambiguous list of executables keeps their individual basenames. Module names and fallback debug IDs use only the last path component.
+- **Matching symbols.** A scoped snapshot can identify the Windows executable by its exact PDB GUID and age. Otherwise the engine uses `dmengine-<engine sha1>` from the dump, falling back to the engine info when the dump omits the hash. That hash identifies the Defold revision. Two native-extension builds from the same revision can have different symbols. Other modules use the basename fallback.
+- **Windows exception type.** Defold uses the same numeric placeholder for an explicitly requested dump and an unhandled exception. The SDK reports it as `native_crash`. The dump alone does not distinguish the cause.
 - **No breadcrumbs from the dead session.** Breadcrumbs recorded before a native
   crash are lost with the process; only the next session's breadcrumbs attach to
   manual reports.
@@ -326,6 +315,18 @@ memory only, so native reports carry no identifiers; crash delivery is unchanged
 - **Platform-dependent.** Capture depends on the native dump writer being
   available on the platform/build. Where it is not, manual `emit` / `emit_fatal`
   still work.
+
+### Publish matching Windows symbols from CI
+
+1. Build the release engine with its actual native extensions, architecture and compiler settings. When bundling with Bob, request `--with-symbols`. Retain the exact bundled executable and its matching `dmengine.pdb` as private CI artifacts. Exclude the PDB and symbol files from the game distribution.
+2. Generate a Breakpad `.sym` from that pair with your Windows symbol tool. Verify the executable references the same PDB GUID and age. The fourth field on the `.sym` file's `MODULE` line is its debug ID. Supply that value to `native_engine_debug_id` during crash client initialization, with `native_snapshot_enabled = true` and a stable `native_snapshot_scope`. If packaging runs again to embed this value, verify the final executable still matches the PDB.
+3. Set `SHARDPILOT_SYMBOLS_KEY` via your CI secret store and upload the verified symbol file:
+
+   ```sh
+   shardpilot symbols upload --platform windows --channel release ./out/game.sym
+   ```
+
+   The service reads the ID from the Breakpad header. A PDB upload on a service with PDB conversion enabled instead takes `--format pdb --debug-id "$PDB_DEBUG_ID"` and the matching PDB file. Verify the upload receipt against the build's ID. Keep the generated symbols private.
 
 ## Opt-in script-error auto-capture
 

@@ -29,7 +29,9 @@ local signal_names = {
 	[11] = "SIGSEGV",
 }
 
-local function signal_to_type(signum)
+local function signal_to_type(signum, windows)
+	-- The Windows writer uses the same placeholder for exceptions and explicit dumps.
+	if windows and signum == 0xDEAD then return "native_crash" end
 	if type(signum) ~= "number" then
 		return "native_crash"
 	end
@@ -79,26 +81,21 @@ end
 -- special-cased below.
 local ENGINE_MODULE_NAME = "dmengine"
 
--- is_engine_module_name normalizes a dump module name before the engine
--- match: Defold's symbol docs list the engine binary as
--- `[lib]dmengine[.exe|.so]` depending on platform (plus `.dylib` on macOS
--- builds), and the dump list may carry a path. The wire keeps the ORIGINAL
--- name; only the debug-id synthesis matches on the normalized basename
--- (an exact "dmengine" match missed `libdmengine.so`
--- and `dmengine.exe`, silently falling back to name keying).
+-- The host can supply a full image path, including a Windows path on a
+-- machine running another OS during tests. Only its last component is a name.
+local function module_basename(path)
+	if type(path) ~= "string" then return nil end
+	local base = path:match("([^/\\]+)$")
+	if not base then return nil end
+	base = base:gsub("^%a:", "")
+	if base == "" or base == "." or base == ".." then return nil end
+	return base
+end
+
 local function is_engine_module_name(name)
-	local base = name:match("([^/\\]+)$") or name
-	base = base:lower()
-	if base:sub(1, 3) == "lib" then
-		base = base:sub(4)
-	end
-	for _, suffix in ipairs({ ".exe", ".so", ".dylib" }) do
-		if base:sub(-#suffix) == suffix then
-			base = base:sub(1, #base - #suffix)
-			break
-		end
-	end
-	return base == ENGINE_MODULE_NAME
+	local base = name:lower():gsub("^lib", "")
+	return base == ENGINE_MODULE_NAME or base == "dmengine.exe"
+		or base == "dmengine.so" or base == "dmengine.dylib"
 end
 
 -- Read the engine build sha1 from sys.get_engine_info() (the stable Defold
@@ -139,43 +136,43 @@ local function engine_dump_sha1(crash_module, handle)
 	return engine_version_sha1()
 end
 
--- Build the modules[] from the dump's module list. Each module carries a name +
--- a base load address. Symbol identity: the ENGINE module's
--- debug_id is synthesized as `dmengine-<engine sha1>` from the CRASHED
--- process's own hash (engine_dump_sha1 above; current engine info is the
--- fallback) — collision-free across engine versions and matching
--- how Defold publishes per-release engine symbols keyed by sha1, so the
--- CLI/door uploads the published engine `.sym` under the SAME debug_id and
--- resolution rides the standard identity keying with no side-channel. The
--- engine exposes NO debug ids for any OTHER module in the dump list, so
--- non-engine modules remain NAME-keyed (the server requires debug_id OR
--- build_id and a load/base address) — an engine-limitation-constrained honest
--- fallback, stated in docs/crash.md. Modules without a usable address are
--- dropped.
-local function build_modules(crash_module, handle)
+-- The Windows bundler renames the engine to the project executable. Prefer an
+-- explicit engine name; infer a bundled executable only if it is unique.
+local function build_modules(crash_module, handle, windows, captured_id)
 	local ok, raw = pcall(crash_module.get_modules, handle)
-	if not ok or type(raw) ~= "table" then
-		return {}
-	end
-	local modules = {}
+	if not ok or type(raw) ~= "table" then return {} end
+	local modules, executable_count, named_count = {}, 0, 0
+	local executable, named_engine
 	for _, entry in ipairs(raw) do
 		if type(entry) == "table" then
 			local address = to_hex_address(entry.address)
-			local name = entry.name
-			if type(name) == "string" and name ~= "" and address then
-				local debug_id = name
+			local name = module_basename(entry.name)
+			if name and address then
+				local module = { name = name, debug_id = name, load_address = address }
+				modules[#modules + 1] = module
 				if is_engine_module_name(name) then
-					local sha1 = engine_dump_sha1(crash_module, handle)
-					if sha1 then
-						debug_id = ENGINE_MODULE_NAME .. "-" .. sha1
-					end
+					named_count = named_count + 1
+					named_engine = module
 				end
-				modules[#modules + 1] = {
-					name = name,
-					debug_id = debug_id,
-					load_address = address,
-				}
+				if windows and name:lower():match("%.exe$") then
+					executable_count = executable_count + 1
+					executable = module
+				end
 			end
+		end
+	end
+	local main_executable
+	if windows and named_count == 1 and named_engine.name:lower():match("%.exe$") then
+		main_executable = named_engine
+	elseif named_count == 0 and executable_count == 1 then
+		main_executable = executable
+	end
+	if named_count == 0 and not main_executable then return modules end
+	local hash = engine_dump_sha1(crash_module, handle)
+	local engine_id = hash and hash:match("^[A-Za-z0-9]+$") and (ENGINE_MODULE_NAME .. "-" .. hash)
+	for _, module in ipairs(modules) do
+		if is_engine_module_name(module.name) or module == main_executable then
+			module.debug_id = (module == main_executable and captured_id) or engine_id or module.name
 		end
 	end
 	return modules
@@ -212,8 +209,11 @@ end
 -- crash/event.lua prepares). Returns nil when the dump has no usable backtrace
 -- (an event with zero frames and no raw_text would fail validation, so there is
 -- nothing to forward).
-function M.event_from_handle(crash_module, handle)
-	local modules = build_modules(crash_module, handle)
+function M.event_from_handle(crash_module, handle, captured)
+	local os_name = read_sys_field(crash_module, handle, crash_module.SYSFIELD_SYSTEM_NAME)
+	local system = os_name and os_name:lower()
+	local windows = system == "windows" or system == "win32"
+	local modules = build_modules(crash_module, handle, windows, captured and captured.engine_debug_id)
 	local frames = build_frames(crash_module, handle)
 	-- A native address frame requires at least one module to resolve against; if
 	-- the dump carried a backtrace but no modules, there is nothing the server
@@ -228,12 +228,11 @@ function M.event_from_handle(crash_module, handle)
 		signum = sig
 	end
 
-	local os_name = read_sys_field(crash_module, handle, crash_module.SYSFIELD_SYSTEM_NAME)
 	local os_version = read_sys_field(crash_module, handle, crash_module.SYSFIELD_SYSTEM_VERSION)
 
 	return {
 		exception = {
-			type = signal_to_type(signum),
+			type = signal_to_type(signum, windows),
 			crashed_thread_id = "main",
 		},
 		os = {
@@ -265,8 +264,8 @@ function M.load_previous_event(crash_module, config, scope)
 	if not ok or handle == nil then
 		return nil
 	end
-	local built_ok, event = pcall(M.event_from_handle, crash_module, handle)
 	local captured = native_context.read(crash_module, handle, config, scope)
+	local built_ok, event = pcall(M.event_from_handle, crash_module, handle, captured)
 	if type(crash_module.release) == "function" then
 		pcall(crash_module.release, handle)
 	end

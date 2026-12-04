@@ -15,9 +15,17 @@ function M.marker(app, scope)
 	return "spn1:" .. #app .. ":" .. app .. ":" .. scope
 end
 
-local function clear(engine)
+-- Breakpad's Windows MODULE identifier is a PDB GUID followed by its hex age.
+function M.engine_debug_id(value)
+	if type(value) == "string" and #value >= 33 and #value <= 40 and value:match("^%x+$") then
+		return value:upper()
+	end
+end
+
+local function clear(engine, has_engine_id)
 	-- Invalidate first and commit last: a dump between writes has no snapshot.
 	for index = 27, 31 do engine.set_user_field(index, "") end
+	if has_engine_id then engine.set_user_field(26, "") end
 end
 
 local function bounded(value)
@@ -43,7 +51,7 @@ end
 function M.clear(client)
 	if owner[1] ~= client then return true end
 	unlink(client)
-	local ok = pcall(clear, client.native_engine)
+	local ok = pcall(clear, client.native_engine, client.config.native_engine_debug_id)
 	return ok, not ok and "native_snapshot_write_failed" or nil
 end
 
@@ -61,7 +69,8 @@ function M.write(client, context)
 	end
 	local ok = pcall(function()
 		local engine = client.native_engine
-		clear(engine)
+		local debug_id = client.config.native_engine_debug_id
+		clear(engine, debug_id)
 		if not client.enabled then return end
 		engine.set_user_field(28, bounded(sanitize.sanitize_version(client.config.app_version)))
 		engine.set_user_field(29, bounded(sanitize.sanitize_version(client.config.app_build)))
@@ -69,7 +78,12 @@ function M.write(client, context)
 			engine.set_user_field(30, bounded(event.normalize_actor_identifier(rawget(context, "anonymous_id"))))
 			engine.set_user_field(31, bounded(event.normalize_actor_identifier(rawget(context, "session_id"))))
 		end
-		engine.set_user_field(27, M.marker(client.config.app_id, client.config.native_snapshot_scope) .. (token and ":g:" .. token or ":n"))
+		local marker = M.marker(client.config.app_id, client.config.native_snapshot_scope)
+		if debug_id then
+			engine.set_user_field(26, debug_id)
+			marker = marker:gsub("^spn1:", "spn2:")
+		end
+		engine.set_user_field(27, marker .. (token and ":g:" .. token or ":n"))
 	end)
 	if not ok then return false, "native_snapshot_write_failed" end
 	return err == nil, err
@@ -94,6 +108,8 @@ function M.read(engine, handle, config, scope)
 	local ok, snapshot = pcall(function()
 		local marker = M.marker(config.app_id, config.native_snapshot_scope)
 		local stored = engine.get_user_field(handle, 27)
+		local has_engine_id = type(stored) == "string" and stored:sub(1, 5) == "spn2:"
+		if has_engine_id then marker = marker:gsub("^spn1:", "spn2:") end
 		local token = type(stored) == "string" and stored:sub(1, #marker + 3) == marker .. ":g:"
 			and stored:sub(#marker + 4):match("^%x+$")
 		if stored ~= marker .. ":n" and not token then return nil end
@@ -105,6 +121,7 @@ function M.read(engine, handle, config, scope)
 		end
 		for _, listed in ipairs(token and storage.load_native_links(scope, true) or {}) do linked = linked or listed == token end
 		return { app_version=values[28], app_build=values[29],
+			engine_debug_id=has_engine_id and M.engine_debug_id(engine.get_user_field(handle, 26)) or nil,
 			anonymous_id=linked and values[30] or "", session_id=linked and values[31] or "" }
 	end)
 	return ok and snapshot or nil
