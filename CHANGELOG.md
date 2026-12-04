@@ -1,6 +1,6 @@
 # Changelog
 
-## v0.22.0
+## v0.22.0 — 2026-12-04
 
 - Promotions gives native Defold games a More Games shelf and a data API for
   drawing their own cards. Turn on `promotions_enabled` with a
