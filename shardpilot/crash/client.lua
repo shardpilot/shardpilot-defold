@@ -130,6 +130,7 @@ local config_keys = {
 	app_key = true,
 	app_version = true,
 	native_snapshot_enabled = true,
+	native_engine_debug_id = true,
 	native_snapshot_scope = true,
 	previous_crash_capture_enabled = true,
 	crash_key = true,
@@ -165,6 +166,10 @@ local function validate_config(config)
 	end
 	if config.native_snapshot_enabled and not native_context.marker(config.app_key, config.native_snapshot_scope) then
 		return nil, "invalid_native_snapshot_scope"
+	end
+	if config.native_engine_debug_id ~= nil and (not config.native_snapshot_enabled
+		or not native_context.engine_debug_id(config.native_engine_debug_id)) then
+		return nil, "invalid_native_engine_debug_id"
 	end
 	local required = { "crash_url", "app_key" }
 	for _, key in ipairs(required) do
@@ -283,6 +288,7 @@ local function validate_config(config)
 		app_version = config.app_version,
 		app_build = config.app_build,
 		native_snapshot_enabled = config.native_snapshot_enabled == true,
+		native_engine_debug_id = native_context.engine_debug_id(config.native_engine_debug_id),
 		native_snapshot_scope = config.native_snapshot_scope,
 		crash_component = crash_component ~= "" and crash_component or nil,
 		platform = resolved_platform,

@@ -5663,9 +5663,9 @@ local function test_native_capture_context()
 	id.uuid_v7 = function() return "018d5f6a-7b8c-7abc-8123-123456789abc" end
 	clock.unix_ms = function() return 1700000000000 end
 	local golden = '{"app":{"build_id":"100","key":"app-example","version":"0.1.0"},"crash_id":"018d5f6a-7b8c-7abc-8123-123456789abc","exception":{"crashed_thread_id":"main","type":"SIGSEGV"},"fatal":true,"modules":[{"debug_id":"libgame.so","load_address":"0x1000","name":"libgame.so"}],"occurred_at":"2023-11-14T22:13:20Z","os":{"name":"Linux","version":"6"},"platform":"linux","threads":[{"crashed":true,"frames":[{"index":0,"instruction_addr":"0x1010"}],"id":"main"}]}'
-	local function engine()
+	local function engine(dump_options)
 		local fields, saved, writes, reads = {}, {}, 0, 0
-		local module = fake_crash_module({handle=7, signum=11, os_name="Linux", os_version="6",
+		local module = fake_crash_module(dump_options or {handle=7, signum=11, os_name="Linux", os_version="6",
 			modules={{name="libgame.so",address=0x1000}}, backtrace={{address=0x1010}}})
 		module.set_user_field = function(index, value)
 			assert_true(index >= 0 and index < 32 and #value <= 255, "engine field bounds")
@@ -5675,6 +5675,28 @@ local function test_native_capture_context()
 		module.get_user_field = function(_, index) reads=reads+1; return saved[index] end
 		_G.crash = module
 		return module, function() return writes + reads end, function() return saved end
+	end
+	do
+		reset()
+		local old_id, new_id = "112233445566778899aabbccddeeff001", "112233445566778899aabbccddeeff002"
+		local module = engine({handle=7, signum=57005, os_name="Windows",
+			modules={{name="C:\\Games\\Sample.exe",address=0x1000}}, backtrace={0x1010}})
+		local options = config({native_snapshot_enabled=true, native_snapshot_scope="release", native_engine_debug_id=old_id})
+		local original = assert(crash.new(options))
+		module.write_dump()
+		require("shardpilot.crash.native_context").release(original)
+		options.native_engine_debug_id = new_id
+		local restarted = assert(crash.new(options))
+		assert_true(restarted:capture_previous(module))
+		local payload = json.decode(requests[1].body)
+		assert_equal(payload.modules[1].name, "Sample.exe")
+		assert_equal(payload.modules[1].debug_id, old_id:upper(), "the exact ID survives wire sanitization and restart")
+		assert_equal(payload.exception.type, "native_crash")
+		assert_true(restarted:shutdown())
+		options.native_engine_debug_id = "not-a-pdb-id"
+		local invalid, err = crash.new(options)
+		assert_equal(invalid, nil)
+		assert_equal(err, "invalid_native_engine_debug_id")
 	end
 	-- Captured from the unmodified v0.17.1 client, with only clock/id frozen.
 	for _, options in ipairs({{}, {native_snapshot_enabled=false}}) do
