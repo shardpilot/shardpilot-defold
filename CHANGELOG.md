@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.22.1 — 2026-12-05
 
 - Native Windows dumps recognize the bundled executable, use module basenames, and can capture the build’s exact PDB identity for symbol lookup after restart. The Windows placeholder is reported as a generic native crash.
 
