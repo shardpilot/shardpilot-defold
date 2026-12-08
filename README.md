@@ -25,8 +25,8 @@ IDs attach only while their durable link is recorded; revocation removes it firs
   a local stack you run yourself. Which endpoints are available today is stated
   under Configuration below and in [`docs/configuration.md`](docs/configuration.md);
   read that before configuring a hosted deployment.
-- **Version `0.22.1`.** `game.project`, `shardpilot/version.lua`, and the top
-  [`CHANGELOG.md`](CHANGELOG.md) entry all report `v0.22.1`; the `v0.22.1` tag
+- **Version `0.22.2`.** `game.project`, `shardpilot/version.lua`, and the top
+  [`CHANGELOG.md`](CHANGELOG.md) entry all report `v0.22.2`; the `v0.22.2` tag
   is created by the owner after the version-bump merge (pending until then).
 
 ## What it does
@@ -147,11 +147,11 @@ include_dirs = shardpilot
 
 The recommended path today is to vendor the `shardpilot/` directory into your
 project. Alternatively, pin the repo as a Defold library dependency to a
-published tag's source archive — after owner tagging, the latest tag is `v0.22.1`:
+published tag's source archive — after owner tagging, the latest tag is `v0.22.2`:
 
 ```ini
 [project]
-dependencies#0 = https://github.com/shardpilot/shardpilot-defold/archive/refs/tags/v0.22.1.zip
+dependencies#0 = https://github.com/shardpilot/shardpilot-defold/archive/refs/tags/v0.22.2.zip
 ```
 
 Note that no packaged release ZIP asset is attached to any GitHub Release yet —
@@ -283,8 +283,11 @@ local revalidate_backoff = MIN_REVALIDATE_SECONDS
 local spawn_rate = 1.0
 ```
 
-One context, resolved on every trigger, because several copies is how they
-drift apart:
+Keep one policy context and resolve it on every trigger. The lookup uses
+`app_url` by default. If your deployment serves the consent policy lookup on
+the analytics origin, prefer `ingest_url` in that context. See the
+[configuration guide](docs/configuration.md) for native
+connection handling.
 
 <!-- doc-region: policy-context -->
 ```lua
@@ -791,10 +794,12 @@ per-app spool and re-sends them on a later launch. Enabled by default
 
 **What is spooled, and when.**
 
-- A batch whose publish failed for a **transient** reason — network
-  unreachable, timeout, `408`, `429`, or `5xx` (the same classification that already
-  retains a batch for in-process retry; a Mode B `401` is included since a
-  fresh token can be minted, a Mode A `401` is terminal and never spooled).
+- A batch whose publish failed for a **transient** reason such as an
+  unreachable network, timeout, HTTP `408`, `421`, `429`, `5xx`, or `404`
+  without a typed ingest error. In-process and spool retries preserve the
+  original event IDs and follow the existing delivery deadlines. A typed
+  HTTP `404` settles the batch as a refusal. A Mode B `401` can retry with a
+  fresh token. A Mode A `401` is terminal.
 - The **undelivered remnant at `shutdown()`** (queue, the batch on the wire,
   owed summaries). `shutdown()` writes it to the spool as soon as it starts,
   so a process that ends before the answer loses nothing, and its delivery
