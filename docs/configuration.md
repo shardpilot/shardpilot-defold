@@ -91,9 +91,8 @@ not select the SDK's HTTP transport. A non-string value returns
 }
 ```
 
-`ingest.shardpilot.com` is a planned public ingest domain and is not provisioned
-in this release. Use non-production endpoints for source evaluation until a later
-release explicitly publishes production infrastructure.
+For ShardPilot-hosted analytics, set `ingest_url` to `https://ingest.shardpilot.com`.
+Use your test environment's ingest URL for local development and evaluation.
 
 ### Session activity
 
