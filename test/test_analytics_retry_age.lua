@@ -3,6 +3,7 @@ package.path = "./?.lua;./?/init.lua;" .. package.path
 local now, disk, requests, response_status = 1700000000000, {}, {}, 202
 local save_hook, encode_hook, request_hook, pending_response, issues
 local response_body, response_documents, response_headers
+local sent_headers
 local function copy(value)
 	if type(value) ~= "table" then return value end
 	local out = {}
@@ -45,6 +46,7 @@ json = {
 http = { request = function(url, method, callback, headers, body)
 	if url:find("/v1/events:batch", 1, true) then
 		requests[#requests + 1] = body
+		sent_headers[#sent_headers + 1] = headers
 		if request_hook then request_hook(body) end
 		local complete = function() callback(nil, nil, { status = response_status, response = response_body or '{"accepted":1}', headers = response_headers }) end
 		if pending_response then pending_response = complete else complete() end
@@ -70,6 +72,7 @@ local function fresh(overrides)
 	save_hook, encode_hook, request_hook, pending_response, issues = nil, nil, nil, nil, {}
 	storage.reset()
 	response_body, response_documents, response_headers = nil, {}, nil
+	sent_headers = {}
 	local options = copy(config)
 	for k, v in pairs(overrides or {}) do options[k] = v end
 	local client = assert(clients.new(options))
@@ -419,6 +422,34 @@ local cases = {
 	{ "server_failure_keeps_ambiguity", function()
 		local client, id = durable_subject(); response_status = 503; client:flush()
 		eq(#requests, 1, "503 came from actual HTTP"); survives_restart(id, 16, false)
+	end },
+	{ "untyped_origin_errors_keep_and_retry_the_batch", function()
+		for _, status in ipairs({ 404, 421 }) do
+			local client, id = durable_subject()
+			response_status, response_body = status, "origin unavailable"
+			client:flush()
+			eq(client.stats.last_error, "transient_" .. status, "origin errors use transport backoff")
+			eq(#storage.load_spool(client.config), 1, "the first refusal keeps the durable event")
+			assert(client:publish_deferred(), "automatic retries are paced")
+			assert(spool_record().delivery_age[id].ambiguous_ms > 0, "the retry age stays bounded")
+			response_status, response_body = 202, nil
+			client:flush()
+			eq(requests[2], requests[1], "the retry preserves the original event IDs and bytes")
+			eq(sent_headers[1].Connection, nil, "an ordinary native send pools connections")
+			eq(sent_headers[2].Connection, "close", "a native retry asks the peer to retire its socket")
+			eq(#storage.load_spool(client.config), 0, "success settles the durable event")
+		end
+	end },
+	{ "application_404_is_terminal", function()
+		local client = durable_subject()
+		local refusal = { error = { code = "app_not_found", message = "synthetic refusal" } }
+		response_status, response_body = 404, encode(refusal)
+		response_documents[response_body] = refusal
+		client:flush()
+		eq(client.stats.last_error, "http_404:app_not_found", "a typed 404 is an application refusal")
+		eq(#storage.load_spool(client.config), 0, "terminal response settles the spool")
+		client:flush()
+		eq(#requests, 1, "the refused batch is never retried")
 	end },
 	{ "later_ambiguous_retry_keeps_first_clock", function()
 		local client, id = durable_subject(); response_status = 0; client:flush()

@@ -1,5 +1,6 @@
 local compression = require "shardpilot.compression"
 local experiment_facts = require "shardpilot.experiment_facts"
+local platform = require "shardpilot.platform"
 local sdk_header = require "shardpilot.sdk_header"
 local retry_after = require "shardpilot.retry_after"
 
@@ -11,7 +12,14 @@ end
 
 local retry_after_seconds = retry_after.seconds
 
-local function dispatch(config, token, route, payload, callback, compress, before_send)
+local function has_ingest_error(body)
+	local decoded, fields = experiment_facts.object(body)
+	local envelope = fields and fields.error
+	local err = decoded and decoded.error
+	return envelope and envelope.fields and type(err) == "table" and type(err.code) == "string" and err.code ~= ""
+end
+
+local function dispatch(config, token, route, payload, callback, compress, before_send, retire_connection)
 	if not http or not http.request then
 		callback(false, "http_unavailable", false, true, nil, nil, false, "unsent")
 		return false
@@ -21,8 +29,9 @@ local function dispatch(config, token, route, payload, callback, compress, befor
 		return false
 	end
 
+	local is_batch = route == "/v1/events:batch"
 	while true do
-		local encoder = route == "/v1/events:batch" and experiment_facts.encode_batch or json.encode
+		local encoder = is_batch and experiment_facts.encode_batch or json.encode
 		local ok, encoded = pcall(encoder, payload)
 		if not ok then
 			callback(false, "json_encode_failed", false, false, nil, nil, false, "unsent")
@@ -39,6 +48,9 @@ local function dispatch(config, token, route, payload, callback, compress, befor
 			["Authorization"] = "Bearer " .. token,
 			[sdk_header.NAME] = sdk_header.VALUE,
 		}
+		if retire_connection and platform.detect() ~= "web" then
+			headers.Connection = "close"
+		end
 		-- Request-body compression. The body is replaced with the compressed bytes
 		-- and the coding declared; `compressed` is reported back on EVERY callback
 		-- arm so the client knows whether an encoding refusal it is looking at
@@ -79,6 +91,12 @@ local function dispatch(config, token, route, payload, callback, compress, befor
 					callback(false, "http_0", false, true, response, nil, compressed)
 					return
 				end
+				if is_batch and (status == 421 or (status == 404 and not has_ingest_error(response.response))) then
+					-- A proxy reply cannot settle the batch. Keep its delivery clock
+					-- and retry with the same event identities under normal backoff.
+					callback(false, "transient_" .. status, false, true, response, nil, compressed)
+					return
+				end
 				-- The server did not receive the whole request: nothing was
 				-- processed, and the same request is retried like a 429.
 				if status == 408 then
@@ -106,8 +124,8 @@ local function dispatch(config, token, route, payload, callback, compress, befor
 	end
 end
 
-function M.publish(config, token, payload, callback, compress, before_send)
-	return dispatch(config, token, "/v1/events:batch", payload, callback, compress, before_send)
+function M.publish(config, token, payload, callback, compress, before_send, retire_connection)
+	return dispatch(config, token, "/v1/events:batch", payload, callback, compress, before_send, retire_connection)
 end
 
 function M.send_consent(config, token, payload, callback, before_send)

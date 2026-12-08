@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Retain analytics batches after HTTP `421` or a `404` without a typed ingest error. Retries keep the original event IDs and delivery age limits. An application `404` still settles the batch as a refusal.
+- `consent_policy.prepare` accepts `ingest_url` when the deployment serves the policy lookup on that origin. Native lookups on the app origin ask the peer to close the connection before analytics starts.
+
 ## v0.22.1 — 2026-12-05
 
 - Native Windows dumps recognize the bundled executable, use module basenames, and can capture the build’s exact PDB identity for symbol lookup after restart. The Windows placeholder is reported as a generic native crash.
