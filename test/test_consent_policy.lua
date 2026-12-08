@@ -909,6 +909,50 @@ local function test_an_invalid_endpoint_is_an_invalid_request()
 	end
 end
 
+local function test_the_configured_ingest_origin_is_used_alone()
+	reset()
+	next_response_body = plan()
+	local ingest = "https://ingest.example/"
+	local decision, calls = prepare(context({ ingest_url = ingest }))
+	assert_unsigned(decision, "the consent plan follows the configured ingest origin")
+	assert_equal(calls, 1)
+	assert_equal(#requests, 1)
+	assert_equal(requests[1].url, "https://ingest.example/api/cp/v1/consent/policy")
+	assert_equal(requests[1].headers.Connection, nil, "the single origin can keep its connection")
+	assert_true(not requests[1].body:find("ingest_url", 1, true), "the origin is local configuration")
+
+	reset()
+	next_status = 404
+	next_response_body = "origin unavailable"
+	decision, calls = prepare(context({ ingest_url = ingest, app_url = "__nil__" }))
+	assert_equal(calls, 1)
+	assert_equal(#requests, 1, "a refusal makes no second-origin request")
+	assert_equal(requests[1].url, "https://ingest.example/api/cp/v1/consent/policy")
+	assert_equal(decision.analytics_choice_default, consent_policy.CHOICE_DEFAULT_OFF)
+
+	reset()
+	decision = prepare(context({ ingest_url = "http://ingest.example" }))
+	assert_equal(decision.reason, "invalid_request")
+	assert_equal(#requests, 0, "an invalid preferred origin cannot fall back silently")
+end
+
+local function test_native_app_policy_retires_its_connection()
+	reset()
+	next_response_body = plan()
+	assert_unsigned(prepare(), "the default app origin remains available")
+	assert_equal(requests[1].url, "https://policy.example/api/cp/v1/consent/policy")
+	assert_equal(requests[1].headers.Connection, "close")
+
+	reset()
+	next_response_body = plan()
+	local engine_info = sys.get_sys_info
+	sys.get_sys_info = function() return { system_name = "HTML5" } end
+	local decision = prepare()
+	sys.get_sys_info = engine_info
+	assert_unsigned(decision, "a browser still resolves on the normal path")
+	assert_equal(requests[1].headers.Connection, nil, "the browser owns its connection pool")
+end
+
 -- ⚠ THE URL PREDICATE IS A COPY, AND A COPY THAT DRIFTS IS WORSE THAN NO
 -- SHARING AT ALL. consent_policy cannot require shardpilot.client — that would
 -- pull in storage and id, creating the persisted scope record and minting an
@@ -3158,6 +3202,8 @@ local tests = {
 	test_an_invalidated_request_cannot_answer,
 	test_a_json_object_is_not_an_empty_list,
 	test_an_invalid_endpoint_is_an_invalid_request,
+	test_the_configured_ingest_origin_is_used_alone,
+	test_native_app_policy_retires_its_connection,
 	test_an_empty_signature_is_still_a_signature,
 	test_the_url_predicate_is_a_verbatim_copy,
 	test_a_signal_must_state_its_availability_as_a_boolean,

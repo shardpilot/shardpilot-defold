@@ -6744,6 +6744,9 @@ function Client:start_publish_batch(automatic)
 			self:prune_fact_key_history()
 			return
 		end
+		if err == "transient_404" or err == "transient_421" then
+			events.retire_connection = true
+		end
 		-- The ingest deployment cannot read this request's content coding.
 		-- Stop compressing for the rest of the session and KEEP the batch: an
 		-- encoding refusal arrives as an ordinary 400 — terminal by default,
@@ -6958,7 +6961,7 @@ function Client:start_publish_batch(automatic)
 		-- A dropped batch, or withdrawn facts filtered out of a retained one,
 		-- no longer holds its fact-key history keys either.
 		self:prune_fact_key_history()
-	end, compress, before_send)
+	end, compress, before_send, events.retire_connection)
 	if not dispatched and self.publish_in_flight then
 		self.publish_in_flight = false
 	end

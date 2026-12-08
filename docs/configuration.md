@@ -13,6 +13,14 @@ complete matrix version as read-only reference data for the host. It is not
 cryptographic plan authority: `plan_used` remains false and strict defaults remain.
 The SDK never applies or caches the advisory. Invalid or late responses carry none.
 
+The consent-policy context normally takes `app_url`. If your deployment serves
+`POST /api/cp/v1/consent/policy` on the analytics ingest origin, pass that
+origin as `ingest_url` in the context. This selects one origin for the request,
+including when both URLs are supplied. The selected URL follows the same HTTPS
+and loopback rules as the app URL. A failed lookup keeps the existing strict
+fallback. Native requests on the app origin ask it to close the connection at
+the end of the reply so analytics can start on its own connection.
+
 ShardPilot Defold SDK v0 is configured with a Lua table. Unsupported keys,
 including misspellings, return `unknown_config_key`: `new()` returns `nil, code`
 and `init()` returns `false, code`. Validation happens before storage, token
@@ -746,6 +754,12 @@ from the first potentially delivered HTTP attempt. Neither is configurable or
 renewed by retry. Missing, invalid or future stored clocks expire conservatively;
 older spool records without clocks are dropped. See [delivery age](../README.md#offline-durability-event-spool)
 for HTTP outcomes, persistence failures and the one-live-client-per-app contract.
+
+An analytics batch that receives `421` or a `404` without the typed ingest error
+body uses the same backoff and delivery clocks as a connection failure. The
+retry keeps the original events and uses the same ingest origin. A native retry
+asks the peer to close the connection after its reply so the HTTP pool can retire
+it. A `404` with a typed ingest error still settles the batch as a refusal.
 
 Three knobs control the durable offline event spool (full behavior in the
 README's "Offline durability" section and [`docs/events.md`](events.md)):

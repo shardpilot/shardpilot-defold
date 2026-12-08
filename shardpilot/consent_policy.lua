@@ -37,6 +37,7 @@
 local M = {}
 local version_ok = require "shardpilot.consent_version"
 local envelope_platform = require "shardpilot.envelope_platform"
+local platform = require "shardpilot.platform"
 local sdk_header = require "shardpilot.sdk_header"
 
 M.STRICT_OPT_IN = "STRICT_OPT_IN"
@@ -896,6 +897,11 @@ local function trim_slash(value)
 	return (value:gsub("/+$", ""))
 end
 
+local function policy_origin(context)
+	if context.ingest_url ~= nil then return context.ingest_url, "ingest_url" end
+	return context.app_url, "app_url"
+end
+
 -- Freeze the validated request so caller mutation cannot change its scope.
 local function copy_value(value, depth)
 	if type(value) ~= "table" then
@@ -931,7 +937,7 @@ local function context_key(context)
 	field(context.locale)
 	field(context.platform)
 	field(context.store)
-	field(context.app_url)
+	field(policy_origin(context))
 	field(context.age_band and context.age_band.vocabulary)
 	field(context.age_band and context.age_band.band)
 	return table.concat(parts, "|")
@@ -1004,6 +1010,7 @@ end
 -- band at all, so the request goes out claiming this player has none.
 local CONTEXT_KEYS = {
 	app_url = true,
+	ingest_url = true,
 	workspace_key = true,
 	app_key = true,
 	environment_key = true,
@@ -1039,16 +1046,17 @@ function M.validate_context(context)
 	-- of prepare rather than taking the strict path: the single callback this
 	-- module promises was never invoked at all, leaving the caller with no
 	-- decision to fail closed on.
-	if not bounded_string(context.app_url, MAX_ENDPOINT) then
-		return false, "app_url is missing or over its bound"
+	local origin, origin_field = policy_origin(context)
+	if not bounded_string(origin, MAX_ENDPOINT) then
+		return false, origin_field .. " is missing or over its bound"
 	end
 	-- ⚠ AND PLAIN http OFF LOOPBACK IS REFUSED, by the SDK's own predicate
 	-- rather than by a second opinion. A consent-regime request carries this
 	-- app's scope and this player's locale and age band; sending that in the
 	-- clear to a remote host is the kind of exception nobody revisits. An
 	-- earlier cut here accepted any `^https?://`, which is exactly that hole.
-	if not valid_ingest_url(context.app_url) then
-		return false, "app_url must be https, or http only for a loopback host"
+	if not valid_ingest_url(origin) then
+		return false, origin_field .. " must be https, or http only for a loopback host"
 	end
 	if context.store ~= nil and not STORES[context.store] then
 		return false, "store is not one of the permitted kinds"
@@ -1556,7 +1564,13 @@ function M.prepare(context, callback)
 		callback(decision)
 	end
 
-	http.request(trim_slash(context.app_url) .. ROUTE, "POST", function(_, _, response)
+	local origin, origin_field = policy_origin(context)
+	local headers = { ["Content-Type"] = "application/json", [sdk_header.NAME] = sdk_header.VALUE }
+	if origin_field == "app_url" and platform.detect() ~= "web" then
+		-- Avoid leaving the native pool an app connection when ingest starts.
+		headers.Connection = "close"
+	end
+	http.request(trim_slash(origin) .. ROUTE, "POST", function(_, _, response)
 		local arrived = now_seconds()
 		if not arrived then
 			settle(fallback("clock_unavailable", "no clock is available to evaluate the plan's expiry"))
@@ -1672,7 +1686,7 @@ function M.prepare(context, callback)
 			decision.age_ads_rules.schema_version = nil
 		end
 		settle(decision)
-	end, { ["Content-Type"] = "application/json", [sdk_header.NAME] = sdk_header.VALUE, }, encoded, { timeout = DEADLINE_SECONDS })
+	end, headers, encoded, { timeout = DEADLINE_SECONDS })
 end
 
 return M
