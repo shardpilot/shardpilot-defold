@@ -98,9 +98,9 @@ working-tree ZIP as a real library dependency, compiles it, and bundles an
 x86-64 Linux release executable. The engine then fetches Remote Config from
 the loopback fixture and verifies the expected fresh value through the SDK.
 
-For the same local check, use x86-64 Linux with the build tools and native
-runtime dependencies listed in the [Bob harness instructions](../test/bob-harness/README.md).
-Run this command from the repository root.
+For the same local check, use x86-64 Linux with OpenJDK 25, Python 3, `curl`,
+`zip`, `unzip`, and `sha256sum`. The runtime needs Xvfb, `xauth`, OpenAL, and
+OpenGL with software rendering. Run this command from the repository root.
 
 ```bash
 LIBGL_ALWAYS_SOFTWARE=1 ALSOFT_DRIVERS=null xvfb-run -a ./scripts/ci_bob_build.sh
