@@ -92,10 +92,16 @@ Bob is distributed by Defold through GitHub Releases under `bob/bob.jar` and
 through the `d.defold.com` archive addressed by engine sha1. Defold 1.12.0 and
 newer require OpenJDK 25.
 
-CI now runs this same resolve+build proof on every PR and push to `main`: the
-`bob-build` job calls `scripts/ci_bob_build.sh`, which pins the Defold version,
-engine sha1, and `bob.jar` sha256 (bump all three together, deliberately),
-packages the working tree with `scripts/package_release.sh`, serves the ZIP
-over localhost, and builds `test/bob-harness/` against it as a real library
-dependency. That is a build-time proof only — it does not start the engine or
-check runtime behavior.
+The `bob-build` job runs on pull requests and pushes to `main`. It pins the
+Defold version, engine SHA-1, and `bob.jar` SHA-256 together. Bob resolves the
+working-tree ZIP as a real library dependency, compiles it, and bundles an
+x86-64 Linux release executable. The engine then fetches Remote Config from
+the loopback fixture and verifies the expected fresh value through the SDK.
+
+For the same local check, use x86-64 Linux with OpenJDK 25, Python 3, `curl`,
+`zip`, `unzip`, and `sha256sum`. The runtime needs Xvfb, `xauth`, OpenAL, and
+OpenGL with software rendering. Run this command from the repository root.
+
+```bash
+LIBGL_ALWAYS_SOFTWARE=1 ALSOFT_DRIVERS=null xvfb-run -a ./scripts/ci_bob_build.sh
+```

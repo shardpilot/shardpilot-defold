@@ -1,8 +1,6 @@
 -- Engine-real build harness: bob must resolve these modules from the
--- shardpilot-defold library dependency (the packaged working tree served
--- over localhost by scripts/ci_bob_build.sh) and compile them. CI never
--- executes this script — the bob-build lane proves dependency resolution
--- and build-time compilation only, not runtime-in-engine behavior.
+-- library dependency and compile them. The native bundle then fetches a
+-- fresh Remote Config value from the job's loopback fixture.
 local shardpilot = require "shardpilot.sdk"
 local shardpilot_crash = require "shardpilot.crash"
 local shardpilot_remote_config = require "shardpilot.remote_config"
@@ -17,4 +15,18 @@ function init(self)
 		and shardpilot_experiments ~= nil
 		and shardpilot_consent_policy ~= nil
 		and shardpilot_promotions_lineup ~= nil
+	assert(self.ok)
+	local base_url = assert(sys.get_config_string("project.smoke_url"))
+	local client = assert(shardpilot.new({
+		app_url = base_url, ingest_url = base_url, remote_config_enabled = true,
+		workspace_key = "smoke", app_key = "smoke", environment_key = "smoke",
+		publishable_key = "fixture-only", http_timeout_seconds = 5,
+	}))
+	client:fetch_remote_config(function(result)
+		local passed = result.ok and not result.from_cache
+			and client:remote_config_boolean("native_smoke", false)
+		-- The release engine can suppress print output. The driver requires
+		-- this explicit success code rather than accepting an early exit.
+		msg.post("@system:", "exit", { code = passed and 42 or 1 })
+	end)
 end
