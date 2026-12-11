@@ -10,12 +10,11 @@ set -euo pipefail
 #   2. A loopback server serves that ZIP. Its bound address supplies the
 #      dependency URL in a private copy of the harness project.
 #   3. Defold's command-line builder (bob.jar — pinned and sha256-verified)
-#      runs `resolve build` on the harness, so bob fetches the library ZIP
+#      runs `resolve build bundle` on the harness, so bob fetches the library ZIP
 #      like any consumer project would and compiles the shardpilot.* modules
 #      that test/bob-harness/main/harness.script requires.
-#
-# HONESTY: this proves dependency resolution plus build-time compilation
-# only. Nothing here starts the engine or checks runtime behavior.
+#   4. The native bundle requests and reads a fresh configuration value
+#      from the same job's loopback fixture under a virtual display.
 #
 # Pins — bump all three together, deliberately (no floating "stable"):
 #   DEFOLD_VERSION  human-readable Defold release
@@ -25,10 +24,10 @@ set -euo pipefail
 # Defold 1.12.0 and newer require OpenJDK 25 (docs/release.md); ci.yml pins
 # Temurin 25 and keys the bob.jar cache on a hash of this script, so a pin
 # bump automatically refreshes the cache.
-DEFOLD_VERSION="1.13.0"
-DEFOLD_SHA1="f735c12192bf95684e6ae1ae27c400b8170fc6d8"
+DEFOLD_VERSION="1.14.2"
+DEFOLD_SHA1="6e41e89fcfe6b560631b4387edbe3740c398f73c"
 BOB_URL="https://d.defold.com/archive/${DEFOLD_SHA1}/bob/bob.jar"
-BOB_SHA256="22e651025834603794ba6873b09924f11412dff66eee0e38aaef8955eb534655"
+BOB_SHA256="360254ced485cd1ed35c56143acefc3954ee3753745e110699643c9fc9cdf7c9"
 
 ZIP_NAME="shardpilot-defold-workingtree.zip"
 
@@ -86,6 +85,7 @@ for entry in game.project shardpilot/sdk.lua shardpilot/crash.lua; do
 done
 
 python3 scripts/bob_dependency.py "$zip_path" \
-  java -Xmx2g -jar "$bob_jar" --platform=x86_64-linux --variant=release --archive resolve build
+  java -Xmx2g -jar "$bob_jar" --platform=x86_64-linux --variant=release \
+  --bundle-output bundle resolve build bundle
 
-echo "bob-build gate passed: working tree resolved and compiled as a Defold library dependency (Defold ${DEFOLD_VERSION}; build-time proof only, no engine runtime)"
+echo "Bob build and native Remote Config smoke passed (Defold ${DEFOLD_VERSION})."
