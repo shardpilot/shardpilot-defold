@@ -16,6 +16,7 @@ local promotions_actions = require "shardpilot.promotions_actions"
 local promotions_runtime = require "shardpilot.promotions_runtime"
 local queue = require "shardpilot.queue"
 local remote_config_mod = require "shardpilot.remote_config"
+local purchase = require "shardpilot.purchase_reference"
 local sampling = require "shardpilot.sampling"
 local storage = require "shardpilot.storage"
 local transport = require "shardpilot.transport"
@@ -568,6 +569,7 @@ local config_keys = {
 	rejection_capacity = true,
 	remote_config_attributes_enabled = true,
 	promotions_enabled = true,
+	purchase_reference_enabled = true,
 	promotions_placements = true,
 	promotions_store = true,
 	app_url = true,
@@ -664,6 +666,9 @@ local function validate_config(config, diagnostics)
 	end
 	if config.promotions_enabled ~= nil and type(config.promotions_enabled) ~= "boolean" then
 		return nil, "invalid_promotions_enabled"
+	end
+	if config.purchase_reference_enabled ~= nil and type(config.purchase_reference_enabled) ~= "boolean" then
+		return nil, "invalid_purchase_reference_enabled"
 	end
 	local promotions_enabled = config.promotions_enabled == true
 	if promotions_enabled and not has_app_url then
@@ -810,6 +815,7 @@ local function validate_config(config, diagnostics)
 		experiments_enabled = experiments_enabled,
 		remote_config_attributes_enabled = remote_config_attributes_enabled,
 		promotions_enabled = promotions_enabled,
+		purchase_reference_enabled = config.purchase_reference_enabled == true,
 		diagnostics = diagnostics,
 		rejection_capacity = rejection_capacity,
 		batch_size = batch_size,
@@ -2313,6 +2319,7 @@ function Client:identify(user_id)
 		and self:user_events_pending_for_other(user_id) then
 		return false, "events_pending"
 	end
+	if identity_changed then purchase.invalidate(self) end
 	self.user_id = user_id
 	if identity_changed and self.config.token_provider then
 		-- A cached Mode B JWT vouches for the session it was minted in — the
@@ -2461,6 +2468,7 @@ function Client:set_anonymous_id(anonymous_id)
 		self.consent_superseded_unreadable_by = nil
 		self.consent_superseded_unreadable_seq = 0
 	end
+	if self.anonymous_id ~= anonymous_id then purchase.invalidate(self) end
 	self.anonymous_id = anonymous_id
 	self:persist_identity()
 	if rotating then
@@ -2483,6 +2491,9 @@ end
 function Client:get_anonymous_id()
 	return self.anonymous_id
 end
+
+Client.get_purchase_reference = purchase.get
+Client.fetch_purchase_reference = purchase.fetch
 
 function Client:record_non_objection(record, callback)
 	return non_objection_recording.record(self, record, callback)
@@ -2845,6 +2856,7 @@ function Client:set_consent(decision, notice)
 		return false, "consent_outbox_full"
 	end
 	if not granted then self.delivery_epoch = self.delivery_epoch + 1 end
+	purchase.invalidate(self)
 	self.consent_state = next_state
 	if state_changed and self.experiments then
 		-- Every consent TRANSITION opens a new consent epoch: responses
@@ -3897,6 +3909,7 @@ function Client:enqueue_event(event_name, props, context, fact, host_event, opti
 end
 
 function Client:update(dt)
+	purchase.poll(self)
 	non_objection_recording.poll(self)
 	if not self.initialized then
 		return
@@ -5509,6 +5522,7 @@ function Client:try_send_consent_outbox()
 				and self.consent_state == "granted"
 				and not self.consent_unreadable_imposed and not self.consent_outbox_unreadable
 				and is_anonymous_grant_refusal(response and response.response) then
+				purchase.invalidate(self)
 				local attempt = payload.grant_retry_attempt or 0
 				local seconds = math.min(3600, 60 * (2 ^ attempt) * (1 + random.unit()))
 				local hint = retry_after.seconds(response) or 0
@@ -7479,6 +7493,7 @@ function Client:bounded_shutdown(timeout_seconds, callback)
 		callbacks = { callback },
 	}
 	self.closing = closing
+	purchase.poll(self)
 	self.promotions:close()
 	non_objection_recording.poll(self, "shutdown")
 	-- An experiment fetch still in flight is abandoned now: a non-adult age
@@ -7609,6 +7624,7 @@ end
 function Client:shutdown()
 	self.promotions:close()
 	self.non_objection_closing = true
+	purchase.poll(self)
 	non_objection_recording.poll(self, "shutdown")
 	non_objection_recording.discard_undurable(self)
 	-- Shutdown always uses app_final; caller reasons belong to session_end().
@@ -7852,6 +7868,8 @@ end
 -- events were delivered, refused, or left to the spool by the final flush.
 function Client:finish_teardown()
 	self.non_objection_closing = true
+	purchase.invalidate(self)
+	purchase.poll(self)
 	non_objection_recording.poll(self, "shutdown", true)
 	if self.remote_config then
 		self.remote_config:teardown()

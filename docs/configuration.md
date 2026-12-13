@@ -52,6 +52,7 @@ not select the SDK's HTTP transport. A non-string value returns
   -- endpoint; requires publishable_key — see "Remote config" below).
   -- app_url = "https://config.shardpilot.com",
   -- remote_config_enabled = true, -- explicit opt-in; default false
+  -- purchase_reference_enabled = true, -- explicit checkout fetches, default false
   -- Optional: enables experiments (default false = off). Requires BOTH
   -- app_url and publishable_key — see "Experiments" below.
   -- experiments_enabled = true,
@@ -352,7 +353,29 @@ JWT is scoped to event ingest and the remote-config endpoint rejects it. With
 `app_url` set, a `publishable_key` is therefore required even in Mode B
 (rejected with `remote_config_publishable_key_required` otherwise), and configuring
 both credentials becomes valid. The `token_provider` supplies the ingest bearer.
-The `publishable_key` authenticates remote config, experiment assignments and enabled Promotions lineup requests.
+The `publishable_key` authenticates remote config, experiment assignments, enabled Promotions lineup requests and purchase reference requests.
+
+## Purchase references
+
+Set `purchase_reference_enabled = true` for a client with a publishable key.
+After granting analytics consent for this anonymous installation, call
+`sdk.fetch_purchase_reference(callback)` before checkout. The return value
+is `true` if the request starts or joins a pending request, or `false, reason`
+on refusal. The callback may run immediately. It receives a table with
+`ok` and either `reference` or `error`. Keep calling `sdk.update(dt)`.
+
+On success, pass the UUID unchanged as App Store `appAccountToken` or
+Google Play `obfuscatedAccountId`. Clear any previous store value before
+another checkout. A reference cannot prove payment.
+
+`sdk.get_purchase_reference()` returns the current in-memory value or `nil`.
+An `offline` failure preserves it. Other failures, an identity change, a
+new consent decision or shutdown clear it. The SDK never retries checkout
+requests automatically. For `consent_required`, check that the grant was
+recorded before trying again. The consent queue may retain a refused grant.
+Other failures include `not_initialized`, `disabled` and `unavailable`.
+Token-only clients cannot request references. On an independent instance,
+use `client:fetch_purchase_reference(callback)` and `client:get_purchase_reference()`.
 
 ## Remote config
 

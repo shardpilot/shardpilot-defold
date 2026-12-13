@@ -18991,6 +18991,7 @@ local function test_anonymous_grant_403_recovery()
 		local _, restore_fs = install_stub_sys_storage()
 		with_async_http(function(answer)
 			local cfg = config_mode_a({ flush_interval_seconds = 3600, consent_kind_emission_enabled = emit_kind })
+			cfg.purchase_reference_enabled = true
 			local c1 = assert(sdk.new(cfg))
 			assert_true(c1:set_consent(true, notice))
 			assert_equal(#requests, 1)
@@ -19001,6 +19002,8 @@ local function test_anonymous_grant_403_recovery()
 			assert_true(c1.consent_outbox[1].grant_retry_at_ms >= earliest_ms)
 			assert_equal(c1.consent_outbox[1].grant_retry_attempt, 1)
 			assert_equal(c1.consent_outbox[1].grant_emitted_kind, emit_kind)
+			local fetch, reason = c1:fetch_purchase_reference()
+			assert(not fetch and reason == "consent_required")
 			-- Same start holds even past deadline and gates analytics without spinning update().
 			socket.now = socket.now + 10000
 			assert_true(c1:track("held_1") and c1:track("held_2"))
@@ -19013,8 +19016,11 @@ local function test_anonymous_grant_403_recovery()
 			storage.reset()
 			socket.now = 1790000000 + 3600
 			local cfg_flip = config_mode_a({ flush_interval_seconds = 3600, consent_kind_emission_enabled = not emit_kind })
+			cfg_flip.purchase_reference_enabled = true
 			local c2 = assert(sdk.new(cfg_flip))
 			assert_equal(c2.consent_state, "granted")
+			fetch, reason = c2:fetch_purchase_reference()
+			assert(not fetch and reason == "consent_required")
 			assert_equal(#requests, 1, "early restart must respect Retry-After")
 			socket.now = 1790000000 + 7205
 			c2:update(1)
@@ -19172,3 +19178,142 @@ local function test_anonymous_grant_403_recovery()
 end
 test_anonymous_grant_403_recovery()
 end
+
+;(function()
+	local public = require "shardpilot.sdk"
+	assert(type(public.fetch_purchase_reference) == "function", "explicit checkout fetch")
+	assert(type(public.get_purchase_reference) == "function", "checkout getter")
+	assert(public.supports("purchase_reference"))
+	local id = "aabbccdd-0000-7000-8abc-123456789abc"
+	local body = '{"purchase_reference":"' .. id .. '"}'
+	local answers = {}
+	local function done(r) answers[#answers + 1] = r end
+	local function expect(reason)
+		assert_equal(answers[#answers].error, reason)
+		assert_equal(answers[#answers].reference, nil)
+	end
+	storage.reset(); reset()
+	assert(not public.fetch_purchase_reference(done))
+	expect("not_initialized")
+	assert(sdk.init(config_mode_a()))
+	assert(not public.fetch_purchase_reference(done))
+	expect("disabled")
+	public.shutdown()
+	storage.reset(); reset()
+	local cfg = config_mode_a({ purchase_reference_enabled = true, flush_interval_seconds = 3600 })
+	local client = assert(public.new(cfg))
+	assert(not client:fetch_purchase_reference(done))
+	expect("consent_required")
+	assert_equal(#requests, 0)
+	assert(client:identify("player"))
+	assert(client:set_consent(true))
+	reset()
+	local held, release = hold_http_requests()
+	local function reply(i, status, raw)
+		held[i](nil, nil, { status = status, response = raw })
+	end
+	assert(client:fetch_purchase_reference(function() error("caller failed") end))
+	assert(client:fetch_purchase_reference(done))
+	assert_equal(#requests, 1)
+	local req = requests[1]
+	assert_equal(req.method, "POST")
+	assert_equal(req.url, cfg.ingest_url .. "/v1/purchase-references")
+	assert_equal(req.headers.Authorization, "Bearer " .. cfg.publishable_key)
+	local wire = json.decode(req.body)
+	assert_equal(wire.actor_identifier, client:get_anonymous_id())
+	assert_equal(wire.workspace_key, cfg.workspace_key)
+	assert_equal(wire.app_key, cfg.app_key)
+	assert_equal(wire.environment_key, cfg.environment_key)
+	assert(not req.body:find("player", 1, true))
+	reply(1, 200, body)
+	assert_equal(answers[#answers].reference, id)
+	assert_equal(client:get_purchase_reference(), id)
+	for _, row in ipairs({
+		{ 0, "", "offline" },
+		{ 403, '{"error":"consent_required"}', "consent_required" },
+		{ 403, '{"error":"forbidden"}', "unavailable" },
+		{ 503, '{"error":"purchase_reference_disabled"}', "disabled" },
+		{ 200, '{"purchase_reference":"' .. id:upper() .. '"}', "unavailable" },
+		{ 200, '{"purchase_reference":"00000000-0000-0000-0000-000000000000"}', "unavailable" },
+		{ 200, body .. "x", "unavailable" },
+		{ 403, '{"error":"purchase_reference_disabled"}', "unavailable" },
+		{ 429, body, "unavailable" },
+		{ 200, '{"purchase_reference":"x",' .. body:sub(2), "unavailable" },
+		{ 302, body, "unavailable" },
+	}) do
+		local n = #answers
+		assert(client:fetch_purchase_reference(done))
+		reply(#held, row[1], row[2])
+		assert_equal(#answers, n + 1)
+		expect(row[3])
+		assert_equal(client:get_purchase_reference(), row[1] == 0 and id or nil)
+	end
+	assert(client:fetch_purchase_reference(done))
+	local actor = client:get_anonymous_id()
+	assert(client:set_anonymous_id("another")); assert(client:set_anonymous_id(actor))
+	reply(#held, 200, body)
+	expect("consent_required")
+	assert(client:fetch_purchase_reference(done))
+	local last = #held
+	socket.now = socket.now + 10
+	client:update(0)
+	expect("offline")
+	local n = #answers
+	reply(last, 200, body)
+	assert_equal(#answers, n)
+	assert_equal(client:get_purchase_reference(), nil)
+	assert(client:fetch_purchase_reference(function() client:set_consent(false) end))
+	assert(client:fetch_purchase_reference(done))
+	reply(#held, 200, body)
+	expect("consent_required")
+	assert_equal(client:get_purchase_reference(), nil)
+	assert(requests[#held].url:match("/v1/consent$"))
+	reply(#held, 202, "{}")
+	release()
+	client:shutdown()
+	storage.reset(); reset()
+	assert(sdk.init(cfg))
+	assert(public.set_consent(true))
+	next_status, next_response_body = 200, body
+	assert(public.fetch_purchase_reference(done))
+	assert_equal(public.get_purchase_reference(), id)
+	local pending, resume = hold_http_requests()
+	assert(public.fetch_purchase_reference(done))
+	resume()
+	public.shutdown()
+	expect("not_initialized")
+	local closed = #answers
+	pending[1](nil, nil, { status = 200, response = body })
+	assert_equal(#answers, closed)
+	assert_equal(public.get_purchase_reference(), nil)
+	storage.reset(); reset()
+	local jwt = assert(public.new(config({ purchase_reference_enabled = true })))
+	assert(not jwt:fetch_purchase_reference(done))
+	expect("unavailable")
+	assert_equal(#requests, 0)
+	jwt:shutdown()
+	storage.reset(); reset()
+	local web = assert(public.new(cfg))
+	assert(web:set_consent(true))
+	local old_sys, old_html = sys.get_sys_info, html5
+	sys.get_sys_info = function() return { system_name = "HTML5" } end
+	local launch
+	html5 = { run = function(script)
+		if script:find("fetch(input.url", 1, true) then
+			launch = script
+			return "started"
+		end
+		return json.encode({ status = 200, response = body })
+	end }
+	local before = #answers
+	assert(web:fetch_purchase_reference(done))
+	assert_contains(launch, 'redirect: "error"')
+	assert_equal(#answers, before)
+	web:update(0)
+	assert_equal(#answers, before + 1)
+	assert_equal(web:get_purchase_reference(), id)
+	sys.get_sys_info, html5 = old_sys, old_html
+	web:shutdown()
+	storage.reset(); reset()
+	print("Purchase references passed")
+end)()
