@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Request an optional purchase reference for App Store or Google Play checkout with a consented anonymous installation.
+
 - A server that temporarily requires verified credentials for anonymous consent grants can now accept the original pending receipt on a later SDK start. Retries respect backoff and yield to a newer denial.
 
 ## v0.22.2 — 2026-12-07

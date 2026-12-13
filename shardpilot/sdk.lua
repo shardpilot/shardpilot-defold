@@ -1,5 +1,6 @@
 local facade = require "shardpilot.internal.facade"
 local client_mod = require "shardpilot.client"
+local purchase = require "shardpilot.purchase_reference"
 local promotions_methods = require("shardpilot.promotions_runtime").methods
 
 local M = {}
@@ -45,6 +46,7 @@ local capabilities = {
 	-- version 1 age and ads rules as decision.age_ads_rules.
 	consent_policy_age_ads_rules = true,
 	promotions_shelf = true,
+	purchase_reference = true,
 }
 
 function M.supports(capability)
@@ -56,6 +58,8 @@ local instance_methods = {
 	set_anonymous_id = 1,
 	get_session_id = 0,
 	get_anonymous_id = 0,
+	get_purchase_reference = 0,
+	fetch_purchase_reference = 1,
 	get_consent_state = 0,
 	set_consent = 2,
 	record_non_objection = 2,
@@ -175,6 +179,14 @@ end
 
 function M.get_anonymous_id()
 	return value_from_default("get_anonymous_id")
+end
+
+function M.get_purchase_reference()
+	return purchase.get(default())
+end
+
+function M.fetch_purchase_reference(callback)
+	return purchase.fetch(default(), callback)
 end
 
 function M.get_consent_state()
