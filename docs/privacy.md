@@ -153,7 +153,7 @@ binds as its subject, so a current-anon grant stays deliverable in the
 dual `token_provider` + `publishable_key` configuration — and under the
 publishable `publishable_key` only when the token cannot vouch for it: a
 HISTORIC-anon receipt (the key is the one credential that can still carry
-it; a historic-anon pure grant takes the documented terminal `403`), and
+it, and a refused historical grant is ineligible for deferred retry), and
 every anon receipt in pure Mode A. `user_verified` receipts go only under
 the minted Mode B token, never a publishable fallback.
 `shutdown` tears the client down over pending receipts at once when they
@@ -171,21 +171,14 @@ consent traffic with no event payload. An install with no explicit decision
 (an empty outbox) sends no receipts. Explicit identifier-free remote-config
 fetches and separately configured crash reporting follow their own rules.
 
-**What the server accepts from a publishable key (Mode A).** The ingest
-service records **denial** receipts — `set_consent(false)` and the
-forced-minor `reason`-bearing denial alike — for the key's own
-workspace/app/environment scope. A **grant** receipt (`set_consent(true)`)
-posted with the publishable `publishable_key` is rejected `403` with the distinct
-detail code `consent_grant_requires_verified_credential` and, like every
-non-transient rejection, is terminally dropped from the outbox: a public
-key can safely deny its own actor's analytics but cannot vouch for a
-grant, so grants are recorded server-side only through a trusted backend
-credential. Consequence to plan for: once a denial is recorded
-server-side, a later SDK grant re-opens the **local** pipeline, but the
-server keeps suppressing that actor's events (`suppressed_no_consent`)
-until a trusted-path grant lands. Client-key consent writes also consume
-ingest budget whether accepted or rejected (deliberate anti-flood on a
-public credential).
+**Publishable-key receipts.** Denials, including forced-minor denials, apply
+within the key's scope. The service can also accept anonymous grants when
+enabled. If verification is required, a qualifying HTTP 403 with detail
+`consent_grant_requires_verified_credential` can leave the original durable
+grant in the [consent queue](configuration.md) for a later launch. A newer
+decision supersedes it. Client-key consent writes consume ingest budget
+whether accepted or rejected. A local grant alone cannot establish server
+consent or authorize a purchase reference.
 
 **Crash reporting is separate from analytics consent.** It is ON by default
 (no first-run decision needed) with a persisted per-app opt-out:

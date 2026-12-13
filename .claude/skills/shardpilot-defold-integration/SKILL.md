@@ -53,7 +53,7 @@ the deeper reference.
 
 ## Install
 
-Version pin (CI-checked): this skill matches shardpilot-defold `v0.22.2`.
+Version pin (CI-checked): this skill matches shardpilot-defold `v0.23.0`.
 
 This version includes request compression, a 15-second flush default, independent retry pacing, typed progression/ad verbs, and terminal rejection history; these were absent from `v0.10.1`.
 
@@ -68,10 +68,10 @@ Two supported paths:
 
 ```ini
 [project]
-dependencies#0 = https://github.com/shardpilot/shardpilot-defold/archive/refs/tags/v0.22.2.zip
+dependencies#0 = https://github.com/shardpilot/shardpilot-defold/archive/refs/tags/v0.23.0.zip
 ```
 
-`v0.22.2` is the version this skill matches, and it is the same pin the
+`v0.23.0` is the version this skill matches, and it is the same pin the
 README's Installation section carries.
 
 The earlier off-main `v0.10.1` tag still declares `0.10.0`; see the [changelog](../../../CHANGELOG.md).
@@ -109,12 +109,10 @@ Two analytics auth modes; configure **exactly one** (plus one exception below):
   `token_provider = function(callback) callback(token, expires_at_unix_ms, err) end`.
   The SDK handles refresh lead, expiry, and 401-remint.
 
-Rules enforced at `init`: both configured → `auth_mode_conflict`; neither →
-`auth_required`. **Exception**: remote config authenticates with the
-publishable `publishable_key` only (a Mode B ingest JWT is scoped to event ingest and
-is rejected there), so with `app_url` set you must supply `publishable_key`
-even in Mode B (`remote_config_publishable_key_required` otherwise) — the one valid
-both-credentials configuration.
+With neither credential, init returns `auth_required`. Supply both only for
+`app_url` or client purchase references to avoid `auth_mode_conflict`.
+Setting `app_url` requires `publishable_key` even in Mode B
+(`remote_config_publishable_key_required`).
 
 Crash reporting uses a separate **`crash:write` API key** (`crash_key`),
 used directly as the `Bearer` on the crash endpoint.
@@ -905,18 +903,12 @@ bugs.
   delivery is consent-plane traffic — it stays permitted while analytics
   consent is denied or unknown, because the receipt documents the decision
   itself.
-- **Grants need a trusted credential (platform rule).** The ingest service
-  records **denial** receipts — `set_consent(false)` and the forced-minor
-  denial alike — from the publishable Mode A key, but a **grant** receipt
-  posted with a publishable key is rejected `403` (detail code
-  `consent_grant_requires_verified_credential`) and, like every non-transient
-  rejection, terminally dropped from the outbox: a public key cannot vouch
-  for a grant. Grants are recorded server-side only through a trusted
-  backend credential (the Mode B path, or your backend's own service-side
-  consent write). `set_consent(true)` still opens the **local** pipeline in
-  Mode A, but on a workspace that enforces server-side consent the server
-  keeps answering that actor's events with per-event `suppressed_no_consent`
-  until a trusted-path grant lands — plan your grant recording accordingly.
+- **Confirm the installation's analytics grant.** With a publishable key,
+  a qualifying `403 consent_grant_requires_verified_credential` can defer a
+  durable anonymous grant until a later launch. A newer decision supersedes it.
+  For checkout, enable `purchase_reference_enabled` and call
+  `sdk.fetch_purchase_reference(callback)` explicitly. On success pass the
+  UUID unchanged to the store. The SDK keeps the value in memory only.
 - **Receipts before batches.** On each flush cycle, retained receipts are
   handed to the transport strictly **before** that cycle's event batch —
   sequencing (handoff order) only; the batch never waits for the receipt's
