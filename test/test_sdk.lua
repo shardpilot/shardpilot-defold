@@ -19293,25 +19293,39 @@ end
 	assert_equal(#requests, 0)
 	jwt:shutdown()
 	storage.reset(); reset()
+	cfg.token_provider = config().token_provider
 	local web = assert(public.new(cfg))
 	assert(web:set_consent(true))
 	local old_sys, old_html = sys.get_sys_info, html5
 	sys.get_sys_info = function() return { system_name = "HTML5" } end
-	local launch
+	local launch, web_response
 	html5 = { run = function(script)
 		if script:find("fetch(input.url", 1, true) then
 			launch = script
 			return "started"
 		end
-		return json.encode({ status = 200, response = body })
+		return json.encode(web_response)
 	end }
-	local before = #answers
-	assert(web:fetch_purchase_reference(done))
-	assert_contains(launch, 'redirect: "error"')
-	assert_equal(#answers, before)
-	web:update(0)
-	assert_equal(#answers, before + 1)
-	assert_equal(web:get_purchase_reference(), id)
+	local function answer(response)
+		web_response = response
+		local before = #answers
+		assert(web:fetch_purchase_reference(done))
+		assert_contains(launch, 'redirect: "error"')
+		assert_contains(launch, "received_status")
+		assert_contains(launch, "Bearer " .. cfg.publishable_key)
+		assert_equal(#answers, before)
+		web:update(0)
+		assert_equal(#answers, before + 1)
+	end
+	for _, status in ipairs({ 403, 200 }) do
+		answer({ status = 200, response = body })
+		answer({ status = 0 })
+		expect("offline")
+		assert_equal(web:get_purchase_reference(), id)
+		answer({ status = 0, received_status = status })
+		expect("unavailable")
+		assert_equal(web:get_purchase_reference(), nil)
+	end
 	sys.get_sys_info, html5 = old_sys, old_html
 	web:shutdown()
 	storage.reset(); reset()

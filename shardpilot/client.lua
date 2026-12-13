@@ -681,15 +681,7 @@ local function validate_config(config, diagnostics)
 	-- `token_provider` yields the ingest Bearer (Mode B); otherwise the
 	-- `publishable_key` is the ingest Bearer (Mode A).
 	--
-	-- Remote config is the one exception to "configure exactly one". The
-	-- remote-config endpoint authenticates with the publishable_key
-	-- only — a Mode B ingest token is scoped to event ingest and the
-	-- remote-config endpoint rejects it. So with app_url set, a
-	-- publishable_key is required even in Mode B, and configuring both credentials
-	-- becomes valid: the token_provider keeps the ingest Bearer, the
-	-- publishable_key authenticates only the remote-config fetch. Without remote
-	-- config, configuring both stays rejected so the ingest auth source is
-	-- never ambiguous.
+	-- A configured app URL or explicit client checkout can use a separate publishable key.
 	if config.token_provider ~= nil and type(config.token_provider) ~= "function" then
 		return nil, "invalid_token_provider"
 	end
@@ -698,7 +690,8 @@ local function validate_config(config, diagnostics)
 	end
 	local has_token_provider = type(config.token_provider) == "function"
 	local has_publishable_key = type(config.publishable_key) == "string" and config.publishable_key ~= ""
-	if has_token_provider and has_publishable_key and not has_app_url then
+	local checkout = config.purchase_reference_enabled and (config.source or "client") == "client"
+	if has_token_provider and has_publishable_key and not has_app_url and not checkout then
 		return nil, "auth_mode_conflict"
 	end
 	if not has_token_provider and not has_publishable_key then

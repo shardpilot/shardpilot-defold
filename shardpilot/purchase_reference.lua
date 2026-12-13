@@ -35,6 +35,7 @@ end
 local function classify(response)
 	if response ~= nil and type(response) ~= "table" then return nil, "unavailable" end
 	local status = response and response.status
+	if status == 0 and response.received_status then return nil, "unavailable" end
 	if not response or status == 0 then return nil, "offline" end
 	local obj = facts.object(response.response)
 	if obj and not response.truncated then

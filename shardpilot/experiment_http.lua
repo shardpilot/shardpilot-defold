@@ -17,6 +17,7 @@ local launch = [=[
     body: input.body || undefined, redirect: "error", credentials: "omit",
     cache: "no-store", signal: job.controller.signal
   }).then(async function(response) {
+    job.received_status = response.status;
     var text = "", bytes = 0, reader = response.body && response.body.getReader();
     var decoder = new TextDecoder("utf-8", { fatal: true });
     if (reader) {
@@ -32,7 +33,7 @@ local launch = [=[
     job.result = { status: response.status, response: text,
       headers: { "retry-after": response.headers.get("Retry-After") } };
   }).catch(function() {
-    job.result = { status: 0, response: "" };
+    job.result = { status: 0, response: "", received_status: job.received_status };
   }).finally(function() { clearTimeout(timer); });
   return "started";
 })(]=]
