@@ -32,6 +32,7 @@ local function is_anonymous_grant_refusal(body)
 	end
 	local details_node = err_node.fields.details
 	if type(details_node) ~= "table" or details_node.fields ~= nil
+		or details_node.count ~= 1
 		or type(details_node.raw) ~= "string" or details_node.raw:sub(1, 1) ~= "[" then
 		return false
 	end
@@ -4894,6 +4895,7 @@ function Client:consent_outbox_anon_pending()
 	end
 	for i = 1, #self.consent_outbox do
 		if self.consent_outbox[i].kind ~= "user_verified"
+			and not self.consent_outbox[i].superseded
 			and (not self.consent_outbox[i].admission_basis or not self:receipt_parked(self.consent_outbox[i])) then
 			return true
 		end
@@ -5010,8 +5012,9 @@ end
 
 function Client:receipt_parked(receipt)
 	if receipt.admission_basis then return not non_objection_recording.active(self, receipt) end
+	if receipt.superseded then return true end
 	if receipt.grant_retry_at_ms ~= nil
-		and (receipt.superseded or receipt.actor_identifier ~= self.anonymous_id
+		and (receipt.actor_identifier ~= self.anonymous_id
 			or not self:receipt_uses_publishable_key(receipt)) then
 		return true
 	end

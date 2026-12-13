@@ -19050,9 +19050,12 @@ local function test_anonymous_grant_403_recovery()
 		answer(2, 200, "{}")
 		storage.reset()
 		socket.now = socket.now + 10000
-		local c2 = assert(sdk.new(cfg))
+		local c2 = assert(sdk.new(config({ flush_interval_seconds = 3600 })))
 		assert_equal(c2.consent_state, "denied")
+		c2:update(1); c2:update(1); c2:update(1)
 		assert_equal(#requests, 2, "superseded deferred grant must never retry")
+		local ok_rot, err_rot = c2:set_anonymous_id("anon-rotated-after-supersede")
+		assert_true(ok_rot, "superseded grant must not block rotation: " .. tostring(err_rot))
 	end)
 	restore_fs(); storage.reset()
 
@@ -19062,6 +19065,8 @@ local function test_anonymous_grant_403_recovery()
 		refusal:gsub('"forbidden"', '"unauthorized"'),
 		refusal:gsub('"categories"', '"categories","field":"categories"'),
 		refusal:gsub('"categories"', '"categories"},{"field":"categories"'),
+		refusal:gsub("%]}", ",null]}"),
+		refusal:gsub("%[{", "[null,{"),
 		'{"error":{"code":"consent_grant_requires_verified_credential"}}',
 	}
 	for _, body in ipairs(bad_bodies) do

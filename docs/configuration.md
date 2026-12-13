@@ -869,7 +869,15 @@ the retained trail unaccounted; a normal retry cannot overwrite that evidence.
   kind is still chosen at decision time, persisted with the receipt, and
   used to select the dispatch credential (anon-keyed receipts under the
   publishable `publishable_key` where configured; `user_verified` receipts only
-  under the minted Mode B token).
+  under the minted Mode B token). When a durable anonymous publishable-key
+  analytics grant receives HTTP `403` with `error.code = "forbidden"` and a
+  single `details` entry
+  `{field = "categories", code = "consent_grant_requires_verified_credential"}`,
+  the SDK retains the receipt for a later launch with bounded backoff
+  (honouring `Retry-After` up to 24h), keeps analytics batches gated on
+  `consent_receipt_pending`, replays the original wire body preserving its
+  recorded `consent_kind_emission_enabled` setting across configuration
+  changes, and lets any newer consent decision bypass and retire it immediately.
 
 Per-event rejections are retained without opting into diagnostics. Set
 `rejection_capacity` to a finite positive integer (default `64`); invalid values return

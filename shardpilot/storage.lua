@@ -1201,7 +1201,7 @@ local valid_receipt_kinds = { anon = true, user_verified = true }
 -- perfectly), so the count never conflates policy with corruption.
 local function valid_grant_retry(entry, basis)
 	if entry.grant_retry_at_ms == nil and entry.grant_retry_attempt == nil and entry.grant_emitted_kind == nil then
-		return true
+		return entry.superseded ~= true
 	end
 	if basis or entry.kind ~= "anon" or type(entry.categories) ~= "table"
 		or entry.categories.analytics ~= true then
@@ -1633,15 +1633,10 @@ function M.append_consent_receipt(scope, receipt)
 	if #one ~= 1 then
 		return false, "consent_outbox_invalid"
 	end
-	local kept = copy_outbox_entries(r.receipts)
-	if not one[1].admission_basis then
-		for i = 1, #kept do
-			if kept[i].grant_retry_at_ms ~= nil and not kept[i].superseded then
-				local copy = {}
-				for k, v in pairs(kept[i]) do copy[k] = v end
-				copy.superseded = true
-				kept[i] = copy
-			end
+	local kept = {}
+	for i = 1, #r.receipts do
+		if one[1].admission_basis or r.receipts[i].grant_retry_at_ms == nil then
+			kept[#kept + 1] = r.receipts[i]
 		end
 	end
 	kept[#kept + 1] = one[1]
