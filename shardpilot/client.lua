@@ -5539,6 +5539,17 @@ function Client:try_send_consent_outbox()
 				-- retry sequence, and this receipt will not retry until
 				-- a session vouches for its actor again; a fresh head
 				-- behind it must not inherit the window.
+				local still_retained = false
+				for i = 1, #self.consent_outbox do
+					if self.consent_outbox[i].idempotency_key == payload.idempotency_key then
+						still_retained = true
+						break
+					end
+				end
+				if not still_retained then
+					self:try_send_consent_outbox()
+					return
+				end
 				if self:receipt_parked(payload) then
 					return
 				end
