@@ -25,8 +25,8 @@ IDs attach only while their durable link is recorded; revocation removes it firs
   a local stack you run yourself. Which endpoints are available today is stated
   under Configuration below and in [`docs/configuration.md`](docs/configuration.md);
   read that before configuring a hosted deployment.
-- **Version `0.22.2`.** `game.project`, `shardpilot/version.lua`, and the top
-  [`CHANGELOG.md`](CHANGELOG.md) entry all report `v0.22.2`; the `v0.22.2` tag
+- **Version `0.23.0`.** `game.project`, `shardpilot/version.lua`, and the top
+  [`CHANGELOG.md`](CHANGELOG.md) entry all report `v0.23.0`; the `v0.23.0` tag
   is created by the owner after the version-bump merge (pending until then).
 
 ## What it does
@@ -147,11 +147,11 @@ include_dirs = shardpilot
 
 The recommended path today is to vendor the `shardpilot/` directory into your
 project. Alternatively, pin the repo as a Defold library dependency to a
-published tag's source archive — after owner tagging, the latest tag is `v0.22.2`:
+published tag's source archive — after owner tagging, the latest tag is `v0.23.0`:
 
 ```ini
 [project]
-dependencies#0 = https://github.com/shardpilot/shardpilot-defold/archive/refs/tags/v0.22.2.zip
+dependencies#0 = https://github.com/shardpilot/shardpilot-defold/archive/refs/tags/v0.23.0.zip
 ```
 
 Note that no packaged release ZIP asset is attached to any GitHub Release yet —
@@ -741,19 +741,18 @@ The ingest endpoint accepts two credential kinds; configure **exactly one**:
 - **Mode A — `publishable_key`**: the non-secret publishable `sp_ingest_…` key, used directly as
   the `Bearer`. Safe to embed client-side, never expires, no token round-trip.
 
-Mode is selected by presence: a configured `token_provider` is used (Mode B); otherwise
-`publishable_key` is the standing `Bearer` (Mode A). Configuring both is rejected
-(`auth_mode_conflict`); configuring neither is rejected (`auth_required`). `anonymous_id`
-is always sent on the wire in both modes.
+Set `token_provider` for token-based ingest (Mode B) or `publishable_key` for
+Mode A. Without either credential, initialization returns `auth_required`.
+Both modes send the anonymous ID. You can supply both credentials with
+`app_url` or client purchase references. Otherwise initialization returns
+`auth_mode_conflict`. Setting `app_url` requires the publishable key even
+in Mode B (`remote_config_publishable_key_required`).
 
-> **Remote config is the exception.** The remote-config endpoint authenticates
-> with the publishable `sp_ingest_…` `publishable_key` only — a Mode B ingest JWT is
-> scoped to event ingest and the remote-config endpoint rejects it. So with
-> `app_url` set, `publishable_key` is required even in Mode B
-> (`remote_config_publishable_key_required` otherwise), and that is the **one**
-> configuration where both credentials are valid together: the
-> `token_provider` keeps the ingest `Bearer`, the `publishable_key` authenticates only
-> the remote-config fetch.
+For [purchase references](docs/configuration.md#purchase-references), set
+`purchase_reference_enabled = true` and call `sdk.fetch_purchase_reference(callback)`
+before checkout. The SDK uses the publishable key for this request. Check
+that the installation's analytics grant was recorded. A qualifying grant
+refusal can leave a durable receipt pending until a later launch.
 
 ## Wire contract
 

@@ -1,7 +1,7 @@
 # Release
 
 Each SDK version is published as the matching Git tag and GitHub Release. The in-tree version sets the intended tag and release
-(currently `v0.22.2` for both). The owner publishes them after the release checks. This is an early alpha
+(currently `v0.23.0` for both). The owner publishes them after the release checks. This is an early alpha
 pre-release: the API is unstable and may change before v1.
 
 **Tag lag is normal, and the version above leads the tag.** In-tree version
@@ -35,6 +35,17 @@ cd /tmp/tagcheck && ./scripts/check_public_surface.sh   # must exit 0
 
 This is a procedure, not a gate, and it is written down here because that is
 the honest description of it — the run before the push is the whole control.
+
+## v0.23.0 release notes
+
+Enable anonymous analytics grants on the service before testing a publishable-key grant.
+If verification is required, confirm a qualifying HTTP 403 keeps the original durable
+grant for a later launch and a new denial supersedes it.
+
+Enable purchase reference issuance and follow the [checkout guide](configuration.md#purchase-references).
+Check that a recorded grant permits the explicit fetch, that a missing grant yields
+`consent_required` and that a withdrawal clears the cached UUID. Use test purchases.
+Device non-objection recording still requires server-side enablement for the application.
 
 ## v0.22.0 release notes
 
