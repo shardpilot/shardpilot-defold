@@ -5160,6 +5160,24 @@ local OUTBOX_REFUSALS = {
 
 function Client:record_outbox_op(ok, reason, evicted)
 	self.consent_outbox = storage.consent_outbox_receipts(self.config)
+	if self.consent_deferral_armed_key ~= nil then
+		local armed_live = false
+		for i = 1, #self.consent_outbox do
+			local retained = self.consent_outbox[i]
+			if retained.idempotency_key == self.consent_deferral_armed_key
+				and not self:receipt_parked(retained) then
+				armed_live = true
+				break
+			end
+		end
+		if not armed_live then
+			self.consent_retry_after_ms = nil
+			self.consent_backoff_attempt = 0
+			self.consent_deferral_armed_key = nil
+			self.consent_auth_retried_key = nil
+			self.consent_zero_retried_key = nil
+		end
+	end
 	-- EVICTIONS ARE REPORTED ON BOTH PATHS. An append over capacity whose
 	-- durable write failed has ALREADY evicted in memory, and a later flush
 	-- commits that permanently -- so counting it only on success loses the one

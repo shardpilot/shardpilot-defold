@@ -19059,6 +19059,26 @@ local function test_anonymous_grant_403_recovery()
 	end)
 	restore_fs(); storage.reset()
 
+	-- 2b. Superseding a deferred grant whose replay armed a 24h Retry-After clears pacing so denial sends immediately.
+	reset(); storage.reset(); socket.now = 1790000000
+	local _, restore_429 = install_stub_sys_storage()
+	with_async_http(function(answer)
+		local cfg = config_mode_a({ flush_interval_seconds = 3600 })
+		local c1 = assert(sdk.new(cfg))
+		assert_true(c1:set_consent(true, notice)); answer(1, 403, refusal)
+		storage.reset(); socket.now = socket.now + 10000
+		local c2 = assert(sdk.new(cfg))
+		assert_equal(#requests, 2, "deferred grant replays after restart")
+		answer(2, 429, "{}", { ["Retry-After"] = "86400" })
+		assert_true(c2:consent_send_deferred(), "429 Retry-After armed consent deferral")
+		assert_true(c2:set_consent(false))
+		assert_equal(#requests, 3, "superseding denial must bypass superseded grant's 429 Retry-After")
+		assert_contains(requests[3].body, '"analytics":false')
+		answer(3, 200, "{}")
+		assert_equal(#c2.consent_outbox, 0)
+	end)
+	restore_429(); storage.reset()
+
 	-- 3. Non-qualifying 403s stay terminal (malformed/ambiguous bodies, non-durable, JWT, denial).
 	local bad_bodies = {
 		refusal:gsub('"categories"', '"kind"'),
