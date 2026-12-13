@@ -1199,6 +1199,20 @@ local valid_receipt_kinds = { anon = true, user_verified = true }
 -- it cannot read may be a denial. The could-never-send drop is deliberately
 -- NOT here (it lives in the client, on a receipt this store understood
 -- perfectly), so the count never conflates policy with corruption.
+local function valid_grant_retry(entry, basis)
+	if entry.grant_retry_at_ms == nil and entry.grant_retry_attempt == nil and entry.grant_emitted_kind == nil then
+		return entry.superseded ~= true
+	end
+	if basis or entry.kind ~= "anon" or type(entry.categories) ~= "table"
+		or entry.categories.analytics ~= true then
+		return false
+	end
+	local at, attempt = entry.grant_retry_at_ms, entry.grant_retry_attempt
+	return type(at) == "number" and at > 0 and at == at and at ~= math.huge and at % 1 == 0
+		and type(attempt) == "number" and attempt >= 1 and attempt <= 6 and attempt % 1 == 0
+		and type(entry.grant_emitted_kind) == "boolean"
+end
+
 local function sanitize_outbox_entries(entries)
 	local out = {}
 	if entries == nil then
@@ -1239,7 +1253,9 @@ local function sanitize_outbox_entries(entries)
 				or (not basis and type(entry.categories) == "table"
 					and type(entry.categories.analytics) == "boolean"
 					and (entry.reason == nil or valid_receipt_field(entry.reason))))
-			and valid_receipt_identifier(entry.anonymous_id) then
+			and valid_receipt_identifier(entry.anonymous_id)
+			and (entry.superseded == nil or type(entry.superseded) == "boolean")
+			and valid_grant_retry(entry, basis) then
 			out[#out + 1] = {
 				idempotency_key = entry.idempotency_key,
 				workspace_id = entry.workspace_id,
@@ -1260,6 +1276,10 @@ local function sanitize_outbox_entries(entries)
 				notice_locale = notice and notice.notice_locale,
 				policy_version = notice and notice.policy_version,
 				anonymous_id = entry.anonymous_id,
+				superseded = entry.superseded == true or nil,
+				grant_retry_at_ms = entry.grant_retry_at_ms,
+				grant_retry_attempt = entry.grant_retry_attempt,
+				grant_emitted_kind = entry.grant_emitted_kind,
 			}
 			if basis then
 				local copy = out[#out]
@@ -1613,7 +1633,12 @@ function M.append_consent_receipt(scope, receipt)
 	if #one ~= 1 then
 		return false, "consent_outbox_invalid"
 	end
-	local kept = copy_outbox_entries(r.receipts)
+	local kept = {}
+	for i = 1, #r.receipts do
+		if one[1].admission_basis or r.receipts[i].grant_retry_at_ms == nil then
+			kept[#kept + 1] = r.receipts[i]
+		end
+	end
 	kept[#kept + 1] = one[1]
 	local evicted = 0
 	while #kept > max_consent_outbox_entries do
@@ -1660,6 +1685,45 @@ end
 -- storage is told, rather than inferring from a list it was handed.
 -- Keys that are not present are not an error -- the caller asking twice, or
 -- asking about a receipt another path already removed, is not a failure.
+-- Defer the current anonymous grant receipt until a later start and deadline.
+function M.defer_consent_grant(scope, idempotency_key, retry_at_ms, retry_attempt, emitted_kind)
+	if not M.consent_outbox_is_durable(scope) then
+		return false, "not_eligible"
+	end
+	local ns = spool_namespace(scope)
+	local r = resolution_for(ns, scope)
+	if outbox_unaccounted(r) then
+		return false, "not_eligible"
+	end
+	local latest_index = nil
+	for i = #r.receipts, 1, -1 do
+		if not r.receipts[i].admission_basis then
+			latest_index = i
+			break
+		end
+	end
+	if not latest_index then return false, "not_eligible" end
+	local current = r.receipts[latest_index]
+	if current.idempotency_key ~= idempotency_key or current.superseded
+		or current.kind ~= "anon" or type(current.categories) ~= "table"
+		or current.categories.analytics ~= true or not receipt_is_non_denial(current) then
+		return false, "not_eligible"
+	end
+	local updated = {}
+	for k, v in pairs(current) do updated[k] = v end
+	updated.grant_retry_at_ms = retry_at_ms
+	updated.grant_retry_attempt = retry_attempt
+	updated.grant_emitted_kind = emitted_kind == true
+	local validated = sanitize_outbox_entries({ updated })
+	if #validated ~= 1 then return false, "consent_outbox_invalid" end
+	local kept = copy_outbox_entries(r.receipts)
+	kept[latest_index] = validated[1]
+	if not outbox_write(ns, scope, kept, false) then
+		return false, "consent_outbox_write_failed"
+	end
+	return true
+end
+
 function M.drop_consent_receipts(scope, keys)
 	local ns = spool_namespace(scope)
 	local r = resolution_for(ns, scope)

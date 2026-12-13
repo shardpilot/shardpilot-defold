@@ -4,7 +4,9 @@ local envelope_platform = require "shardpilot.envelope_platform"
 local clock = require "shardpilot.clock"
 local compression = require "shardpilot.compression"
 local consent_notice = require "shardpilot.consent_notice"
+local experiment_facts = require "shardpilot.experiment_facts"
 local non_objection_recording = require "shardpilot.non_objection_recording"
+local retry_after = require "shardpilot.retry_after"
 local experiments_mod = require "shardpilot.experiments"
 local header_identity = require "shardpilot.header_identity"
 local id = require "shardpilot.id"
@@ -20,6 +22,28 @@ local transport = require "shardpilot.transport"
 local utf8 = require "shardpilot.utf8"
 
 local M = {}
+
+local function is_anonymous_grant_refusal(body)
+	local decoded, fields = experiment_facts.object(body)
+	local err_node = fields and fields.error
+	local err = decoded and decoded.error
+	if not (err_node and err_node.fields and type(err) == "table" and err.code == "forbidden") then
+		return false
+	end
+	local details_node = err_node.fields.details
+	if type(details_node) ~= "table" or details_node.fields ~= nil
+		or details_node.count ~= 1
+		or type(details_node.raw) ~= "string" or details_node.raw:sub(1, 1) ~= "[" then
+		return false
+	end
+	local details = err.details
+	if type(details) ~= "table" or #details ~= 1 or next(details, 1) ~= nil then
+		return false
+	end
+	local item = details[1]
+	return type(item) == "table" and item.field == "categories"
+		and item.code == "consent_grant_requires_verified_credential"
+end
 
 local function trim_slash(value)
 	return (value:gsub("/+$", ""))
@@ -1143,6 +1167,7 @@ local function construct(config, normalized)
 		-- head — the grant-dispatch gate releases by key identity).
 		consent_outbox = {},
 		consent_outbox_dirty = false,
+		consent_held_grants = {},
 		consent_send_in_flight = false,
 		consent_in_flight_key = nil,
 		consent_retry_after_ms = nil,
@@ -3938,7 +3963,8 @@ function Client:update(dt)
 	-- such guard, and does not need one while it asks only about the window.
 	local publish_work_deferred =
 		(self:has_pending_publish_work() and self:publish_deferred())
-		or (self:grant_receipt_pending_dispatch() and self:consent_dispatch_blocked())
+		or (self:grant_receipt_pending_dispatch()
+			and (self:consent_dispatch_blocked() or self:next_dispatchable_receipt() == nil))
 	if (queue.size(self.queue) >= self.config.batch_size and not publish_work_deferred)
 		or self.flush_elapsed_seconds >= self.config.flush_interval_seconds then
 		self.flush_elapsed_seconds = 0
@@ -4720,7 +4746,8 @@ function Client:publish_retry_due()
 	-- lasts a whole request round trip. Not suppressed when the outbox can
 	-- actually dispatch — then this wake is what pumps it, and the grant goes
 	-- out on the very flush this predicate triggers.
-	if self:grant_receipt_pending_dispatch() and self:consent_dispatch_blocked() then
+	if self:grant_receipt_pending_dispatch()
+		and (self:consent_dispatch_blocked() or self:next_dispatchable_receipt() == nil) then
 		return false
 	end
 	-- Spool chunks count. A batch restored from a previous launch sits in
@@ -4794,14 +4821,14 @@ end
 -- becomes dispatchable later (the actor signs back in) then finds an already
 -- expired window and goes at once.
 function Client:consent_retry_due()
-	if self.consent_retry_after_ms == nil or self.consent_send_in_flight then
-		return false
-	end
-	if self:consent_send_deferred() then
+	if self.consent_send_in_flight or self:consent_send_deferred() then
 		return false
 	end
 	local receipt = self:next_dispatchable_receipt()
 	if receipt == nil then
+		return false
+	end
+	if self.consent_retry_after_ms == nil and receipt.grant_retry_at_ms == nil then
 		return false
 	end
 	-- A mint in flight blocks this receipt only if THIS receipt is the kind
@@ -4868,6 +4895,7 @@ function Client:consent_outbox_anon_pending()
 	end
 	for i = 1, #self.consent_outbox do
 		if self.consent_outbox[i].kind ~= "user_verified"
+			and not self.consent_outbox[i].superseded
 			and (not self.consent_outbox[i].admission_basis or not self:receipt_parked(self.consent_outbox[i])) then
 			return true
 		end
@@ -4975,13 +5003,40 @@ end
 -- deliberately deferred pending godot-package ratification; until it
 -- lands, a parked receipt's only exits are a vouching Mode B session or
 -- cap eviction.
+function Client:receipt_uses_publishable_key(receipt)
+	local vouched_by_token = self.config.token_provider ~= nil
+		and (receipt.kind == "user_verified"
+			or receipt.actor_identifier == self.anonymous_id)
+	return not vouched_by_token and self.config.publishable_key ~= nil
+end
+
 function Client:receipt_parked(receipt)
 	if receipt.admission_basis then return not non_objection_recording.active(self, receipt) end
+	if receipt.superseded then return true end
+	if receipt.grant_retry_at_ms ~= nil
+		and (receipt.actor_identifier ~= self.anonymous_id
+			or not self:receipt_uses_publishable_key(receipt)) then
+		return true
+	end
 	if receipt.kind ~= "user_verified" then
 		return false
 	end
 	return not (self.config.token_provider
 		and self.user_id == receipt.actor_identifier)
+end
+
+function Client:skip_consent_for_this_start(receipt)
+	if self:receipt_parked(receipt) then return true end
+	if receipt.grant_retry_at_ms == nil then return false end
+	return self.consent_held_grants[receipt.idempotency_key] == true
+		or self.consent_state ~= "granted"
+		or self.consent_unreadable_imposed
+		or self.consent_outbox_unreadable
+end
+
+function Client:skip_consent_dispatch(receipt)
+	if self:skip_consent_for_this_start(receipt) then return true end
+	return receipt.grant_retry_at_ms ~= nil and receipt.grant_retry_at_ms > clock.unix_ms()
 end
 
 -- True when some configured credential can lawfully carry this receipt's
@@ -5012,7 +5067,7 @@ end
 function Client:next_dispatchable_receipt()
 	for i = 1, #self.consent_outbox do
 		local receipt = self.consent_outbox[i]
-		if not self:receipt_parked(receipt)
+		if not self:skip_consent_dispatch(receipt)
 			and self:receipt_credential_available(receipt) then
 			return receipt
 		end
@@ -5105,6 +5160,24 @@ local OUTBOX_REFUSALS = {
 
 function Client:record_outbox_op(ok, reason, evicted)
 	self.consent_outbox = storage.consent_outbox_receipts(self.config)
+	if self.consent_deferral_armed_key ~= nil then
+		local armed_live = false
+		for i = 1, #self.consent_outbox do
+			local retained = self.consent_outbox[i]
+			if retained.idempotency_key == self.consent_deferral_armed_key
+				and not self:receipt_parked(retained) then
+				armed_live = true
+				break
+			end
+		end
+		if not armed_live then
+			self.consent_retry_after_ms = nil
+			self.consent_backoff_attempt = 0
+			self.consent_deferral_armed_key = nil
+			self.consent_auth_retried_key = nil
+			self.consent_zero_retried_key = nil
+		end
+	end
 	-- EVICTIONS ARE REPORTED ON BOTH PATHS. An append over capacity whose
 	-- durable write failed has ALREADY evicted in memory, and a later flush
 	-- commits that permanently -- so counting it only on success loses the one
@@ -5353,10 +5426,7 @@ function Client:try_send_consent_outbox()
 	-- historic-anon pure grant takes the documented terminal grant 403;
 	-- the one-way anon-scope outcome) — and every anon receipt in pure
 	-- Mode A, where no token exists.
-	local vouched_by_token = self.config.token_provider ~= nil
-		and (payload.kind == "user_verified"
-			or payload.actor_identifier == self.anonymous_id)
-	local used_publishable_key = not vouched_by_token and self.config.publishable_key ~= nil
+	local used_publishable_key = self:receipt_uses_publishable_key(payload)
 	if used_publishable_key then
 		credential = self.config.publishable_key
 	else
@@ -5365,18 +5435,14 @@ function Client:try_send_consent_outbox()
 		end
 		credential = self.token
 	end
-	-- The stored entry carries retention metadata (the decision-time
-	-- anonymous_id snapshot read by the Mode B identity check at load); the
-	-- wire payload is the receipt's contract fields only. `kind` rides the
-	-- body by default; consent_kind_emission_enabled = false suppresses the
-	-- field for deployments whose ingest still strict-decodes the
-	-- pre-amendment schema (see validate_config).
+	local emit_kind = payload.grant_retry_at_ms ~= nil and payload.grant_emitted_kind
+		or (payload.grant_retry_at_ms == nil and self.config.consent_kind_emission_enabled)
 	local wire = {
 		workspace_key = payload.workspace_id,
 		app_key = payload.app_id,
 		environment_key = payload.environment_id,
 		actor_identifier = payload.actor_identifier,
-		kind = self.config.consent_kind_emission_enabled and payload.kind or nil,
+		kind = emit_kind and payload.kind or nil,
 		categories = payload.categories,
 		decided_at = payload.decided_at,
 		idempotency_key = payload.idempotency_key,
@@ -5388,7 +5454,7 @@ function Client:try_send_consent_outbox()
 	self.consent_send_in_flight = true
 	self.consent_in_flight_key = payload.idempotency_key
 	local dispatched = transport.send_consent(self.config, credential, wire,
-		function(ok, err, unauthorized, retryable, _, retry_after)
+		function(ok, err, unauthorized, retryable, response, retry_after_hint)
 			self.consent_send_in_flight = false
 			self.consent_in_flight_key = nil
 			if ok then
@@ -5436,6 +5502,28 @@ function Client:try_send_consent_outbox()
 				self.token = nil
 				self.token_expires_at_ms = nil
 			end
+			if err == "http_403" and used_publishable_key and not payload.admission_basis
+				and payload.kind == "anon" and payload.actor_identifier == self.anonymous_id
+				and type(payload.categories) == "table" and payload.categories.analytics == true
+				and storage.receipt_is_non_denial(payload)
+				and self.consent_state == "granted"
+				and not self.consent_unreadable_imposed and not self.consent_outbox_unreadable
+				and is_anonymous_grant_refusal(response and response.response) then
+				local attempt = payload.grant_retry_attempt or 0
+				local seconds = math.min(3600, 60 * (2 ^ attempt) * (1 + random.unit()))
+				local hint = retry_after.seconds(response) or 0
+				if hint > seconds then seconds = math.min(86400, hint) end
+				local deadline = clock.unix_ms() + math.floor(seconds * 1000)
+				local ok_defer, defer_reason = storage.defer_consent_grant(
+					self.config, payload.idempotency_key, deadline, math.min(6, attempt + 1), emit_kind)
+				if ok_defer or defer_reason == "consent_outbox_write_failed" then
+					self:record_outbox_op(ok_defer, defer_reason)
+					self.consent_held_grants[payload.idempotency_key] = true
+					self.consent_backoff_attempt = 0
+					self:try_send_consent_outbox()
+					return
+				end
+			end
 			if is_retryable_publish_failure(err, unauthorized, retryable,
 				not used_publishable_key and self.config.token_provider ~= nil) then
 				-- The receipt stays retained in the durable outbox for the
@@ -5451,6 +5539,17 @@ function Client:try_send_consent_outbox()
 				-- retry sequence, and this receipt will not retry until
 				-- a session vouches for its actor again; a fresh head
 				-- behind it must not inherit the window.
+				local still_retained = false
+				for i = 1, #self.consent_outbox do
+					if self.consent_outbox[i].idempotency_key == payload.idempotency_key then
+						still_retained = true
+						break
+					end
+				end
+				if not still_retained then
+					self:try_send_consent_outbox()
+					return
+				end
 				if self:receipt_parked(payload) then
 					return
 				end
@@ -5476,7 +5575,7 @@ function Client:try_send_consent_outbox()
 						self.consent_auth_retried_key = payload.idempotency_key
 						self:wake_pending_publish_work()
 					end
-				elseif retry_after and retry_after == 0 then
+				elseif retry_after_hint and retry_after_hint == 0 then
 					-- An explicit "retry now" from the server. Falling through
 					-- to the backoff turned the server's own zero into a
 					-- one-second wait.
@@ -5497,8 +5596,8 @@ function Client:try_send_consent_outbox()
 						self.consent_zero_retried_key = payload.idempotency_key
 						self:wake_pending_publish_work()
 					end
-				elseif retry_after and retry_after > 0 then
-					self:defer_consent(retry_after)
+				elseif retry_after_hint and retry_after_hint > 0 then
+					self:defer_consent(retry_after_hint)
 					self.consent_deferral_armed_key = payload.idempotency_key
 				else
 					self:defer_consent_backoff()

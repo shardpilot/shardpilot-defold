@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- A server that temporarily requires verified credentials for anonymous consent grants can now accept the original pending receipt on a later SDK start. Retries respect backoff and yield to a newer denial.
+
 ## v0.22.2 — 2026-12-07
 
 - Retain analytics batches after HTTP `421` or a `404` without a typed ingest error. Retries keep the original event IDs and delivery age limits. An application `404` still settles the batch as a refusal.

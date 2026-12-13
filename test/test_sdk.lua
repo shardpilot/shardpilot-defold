@@ -18963,4 +18963,212 @@ do
 	restore()
 	print("Promotions actions and wire: passed")
 end)()
+
+local function test_anonymous_grant_403_recovery()
+	local refusal = '{"error":{"code":"forbidden","details":[{"field":"categories","code":"consent_grant_requires_verified_credential"}]}}'
+	local notice = { notice_version = "v1", notice_locale = "en", policy_version = "2026-10" }
+	local original_request = http.request
+
+	local function with_async_http(fn)
+		local pending = {}
+		http.request = function(url, method, callback, headers, body, options)
+			requests[#requests + 1] = { url = url, method = method, headers = headers, body = body, options = options }
+			pending[#requests] = callback
+		end
+		local function answer(idx, status, body, headers)
+			local cb = assert(pending[idx], "missing request #" .. tostring(idx))
+			pending[idx] = nil
+			cb(nil, nil, { status = status, response = body or "", headers = headers or {} })
+		end
+		local ok, err = pcall(fn, answer)
+		http.request = original_request
+		assert(ok, err)
+	end
+
+	-- 1. Qualifying 403 defers across restart, honours Retry-After, wakes early, preserves kind, escalates backoff, settles on 200.
+	for _, emit_kind in ipairs({ true, false }) do
+		reset(); storage.reset(); socket.now = 1790000000
+		local _, restore_fs = install_stub_sys_storage()
+		with_async_http(function(answer)
+			local cfg = config_mode_a({ flush_interval_seconds = 3600, consent_kind_emission_enabled = emit_kind })
+			local c1 = assert(sdk.new(cfg))
+			assert_true(c1:set_consent(true, notice))
+			assert_equal(#requests, 1)
+			local original_body = requests[1].body
+			local earliest_ms = (socket.now + 7200) * 1000
+			answer(1, 403, refusal, { ["Retry-After"] = "7200" })
+			assert_equal(#c1.consent_outbox, 1)
+			assert_true(c1.consent_outbox[1].grant_retry_at_ms >= earliest_ms)
+			assert_equal(c1.consent_outbox[1].grant_retry_attempt, 1)
+			assert_equal(c1.consent_outbox[1].grant_emitted_kind, emit_kind)
+			-- Same start holds even past deadline and gates analytics without spinning update().
+			socket.now = socket.now + 10000
+			assert_true(c1:track("held_1") and c1:track("held_2"))
+			c1:update(1)
+			assert_equal(#requests, 1, "same start must not retry deferred grant or spin")
+			local flushed, reason = c1:flush()
+			assert_equal(flushed, false); assert_equal(reason, "consent_receipt_pending")
+			assert_equal(#requests, 1)
+			-- Early restart respects Retry-After, then wakes when deadline elapses before 1h flush_interval.
+			storage.reset()
+			socket.now = 1790000000 + 3600
+			local cfg_flip = config_mode_a({ flush_interval_seconds = 3600, consent_kind_emission_enabled = not emit_kind })
+			local c2 = assert(sdk.new(cfg_flip))
+			assert_equal(c2.consent_state, "granted")
+			assert_equal(#requests, 1, "early restart must respect Retry-After")
+			socket.now = 1790000000 + 7205
+			c2:update(1)
+			assert_equal(#requests, 2, "early restart must wake when restored deadline elapses")
+			assert_equal(requests[2].body, original_body, "replay must preserve wire body and kind emission")
+			local second_floor = (socket.now + 120) * 1000
+			answer(2, 403, refusal)
+			assert_true(c2.consent_outbox[1].grant_retry_at_ms >= second_floor)
+			assert_equal(c2.consent_outbox[1].grant_retry_attempt, 2)
+			-- Third start settles on 200.
+			storage.reset()
+			socket.now = socket.now + 4000
+			local c3 = assert(sdk.new(cfg_flip))
+			assert_equal(#requests, 3)
+			assert_equal(requests[3].body, original_body)
+			answer(3, 200, "{}")
+			assert_equal(#c3.consent_outbox, 0)
+		end)
+		restore_fs(); storage.reset()
+	end
+
+	-- 2. Subsequent denial bypasses deferred grant immediately and supersedes it across restart.
+	reset(); storage.reset(); socket.now = 1790000000
+	local _, restore_fs = install_stub_sys_storage()
+	with_async_http(function(answer)
+		local cfg = config_mode_a({ flush_interval_seconds = 3600 })
+		local c1 = assert(sdk.new(cfg))
+		assert_true(c1:set_consent(true, notice))
+		answer(1, 403, refusal)
+		assert_true(c1:set_consent(false))
+		assert_equal(#requests, 2)
+		assert_contains(requests[2].body, '"analytics":false')
+		answer(2, 200, "{}")
+		storage.reset()
+		socket.now = socket.now + 10000
+		local c2 = assert(sdk.new(config({ flush_interval_seconds = 3600 })))
+		assert_equal(c2.consent_state, "denied")
+		c2:update(1); c2:update(1); c2:update(1)
+		assert_equal(#requests, 2, "superseded deferred grant must never retry")
+		local ok_rot, err_rot = c2:set_anonymous_id("anon-rotated-after-supersede")
+		assert_true(ok_rot, "superseded grant must not block rotation: " .. tostring(err_rot))
+	end)
+	restore_fs(); storage.reset()
+
+	-- 2b. Superseding a deferred grant whose replay armed a 24h Retry-After clears pacing so denial sends immediately.
+	reset(); storage.reset(); socket.now = 1790000000
+	local _, restore_429 = install_stub_sys_storage()
+	with_async_http(function(answer)
+		local cfg = config_mode_a({ flush_interval_seconds = 3600 })
+		local c1 = assert(sdk.new(cfg))
+		assert_true(c1:set_consent(true, notice)); answer(1, 403, refusal)
+		storage.reset(); socket.now = socket.now + 10000
+		local c2 = assert(sdk.new(cfg))
+		assert_equal(#requests, 2, "deferred grant replays after restart")
+		answer(2, 429, "{}", { ["Retry-After"] = "86400" })
+		assert_true(c2:consent_send_deferred(), "429 Retry-After armed consent deferral")
+		assert_true(c2:set_consent(false))
+		assert_equal(#requests, 3, "superseding denial must bypass superseded grant's 429 Retry-After")
+		assert_contains(requests[3].body, '"analytics":false')
+		answer(3, 200, "{}")
+		assert_equal(#c2.consent_outbox, 0)
+		-- Opposite ordering: supersede while deferred grant replay is still in flight, then replay answers 429 Retry-After:86400.
+		assert_true(c2:set_consent(true, notice)); answer(4, 403, refusal)
+		storage.reset(); socket.now = socket.now + 10000
+		local c3 = assert(sdk.new(cfg))
+		assert_equal(#requests, 5, "in-flight deferred grant replay")
+		assert_true(c3:set_consent(false))
+		assert_equal(#requests, 5, "denial waits while old grant is in flight")
+		answer(5, 429, "{}", { ["Retry-After"] = "86400" })
+		assert_true(not c3:consent_send_deferred(), "removed in-flight grant must not arm deferral")
+		assert_equal(#requests, 6, "denial dispatches immediately after removed grant settles")
+		assert_contains(requests[6].body, '"analytics":false')
+		answer(6, 200, "{}")
+		assert_equal(#c3.consent_outbox, 0)
+	end)
+	restore_429(); storage.reset()
+
+	-- 3. Non-qualifying 403s stay terminal (malformed/ambiguous bodies, non-durable, JWT, denial).
+	local bad_bodies = {
+		refusal:gsub('"categories"', '"kind"'),
+		refusal:gsub('"forbidden"', '"unauthorized"'),
+		refusal:gsub('"categories"', '"categories","field":"categories"'),
+		refusal:gsub('"categories"', '"categories"},{"field":"categories"'),
+		refusal:gsub("%]}", ",null]}"),
+		refusal:gsub("%[{", "[null,{"),
+		'{"error":{"code":"consent_grant_requires_verified_credential"}}',
+	}
+	for _, body in ipairs(bad_bodies) do
+		reset(); storage.reset(); socket.now = 1790000000
+		local _, restore_bad = install_stub_sys_storage()
+		with_async_http(function(answer)
+			local c = assert(sdk.new(config_mode_a({ flush_interval_seconds = 3600 })))
+			assert_true(c:set_consent(true, notice))
+			answer(1, 403, body)
+			assert_equal(#c.consent_outbox, 0, "non-qualifying 403 must drop: " .. body)
+		end)
+		restore_bad(); storage.reset()
+	end
+	reset(); storage.reset()
+	with_async_http(function(answer)
+		local cnd = assert(sdk.new(config_mode_a({ flush_interval_seconds = 3600 })))
+		assert_true(cnd:set_consent(true, notice)); answer(1, 403, refusal)
+		assert_equal(#cnd.consent_outbox, 0)
+	end)
+	reset(); storage.reset()
+	local _, restore_m = install_stub_sys_storage()
+	with_async_http(function(answer)
+		local cjwt = assert(sdk.new(config({ flush_interval_seconds = 3600 })))
+		assert_true(cjwt:set_consent(true, notice)); answer(1, 403, refusal)
+		assert_equal(#cjwt.consent_outbox, 0)
+		local cd = assert(sdk.new(config_mode_a({ workspace_key = "ws-d", flush_interval_seconds = 3600 })))
+		assert_true(cd:set_consent(false)); answer(2, 403, refusal)
+		assert_equal(#cd.consent_outbox, 0)
+	end)
+	restore_m(); storage.reset()
+
+	-- 4. Changed actor parks deferred grant; corrupt metadata fails closed; empty outbox never synthesizes.
+	reset(); storage.reset(); socket.now = 1790000000
+	local disk, restore_a = install_stub_sys_storage()
+	with_async_http(function(answer)
+		local cfg = config_mode_a({ flush_interval_seconds = 3600 })
+		local c1 = assert(sdk.new(cfg))
+		assert_true(c1:set_consent(true, notice)); answer(1, 403, refusal)
+		for p, rec in pairs(disk) do
+			if p:sub(-9) == "-identity" then rec.anonymous_id = "anon-other" end
+		end
+		storage.reset()
+		socket.now = socket.now + 10000
+		local c2 = assert(sdk.new(cfg))
+		assert_equal(#requests, 1, "different actor must not replay deferred grant")
+		for p, rec in pairs(disk) do
+			if p:find("consent-outbox", 1, true) and rec.receipts and rec.receipts[1] then
+				rec.receipts[1].grant_retry_attempt = 99
+			end
+		end
+		storage.reset()
+		local c3 = assert(sdk.new(cfg))
+		assert_true(c3.consent_outbox_unreadable == true, "corrupt retry metadata must fail closed")
+		assert_equal(#requests, 1)
+	end)
+	restore_a(); storage.reset()
+	reset(); storage.reset(); socket.now = 1790000000
+	local _, restore_ns = install_stub_sys_storage()
+	with_async_http(function(answer)
+		local cfg = config_mode_a({ flush_interval_seconds = 3600 })
+		local c1 = assert(sdk.new(cfg))
+		assert_true(c1:set_consent(true, notice)); answer(1, 403, '{"error":{"code":"forbidden"}}')
+		assert_equal(#c1.consent_outbox, 0)
+		storage.reset()
+		local c2 = assert(sdk.new(cfg))
+		assert_equal(c2.consent_state, "granted"); assert_equal(#requests, 1)
+	end)
+	restore_ns(); storage.reset()
+	print("Anonymous grant 403 recovery: passed")
+end
+test_anonymous_grant_403_recovery()
 end

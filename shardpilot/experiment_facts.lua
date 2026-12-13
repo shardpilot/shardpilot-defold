@@ -37,6 +37,7 @@ function M.object(body)
 			local object = char == "{"
 			local closing = object and "}" or "]"
 			node.fields = object and {} or nil
+			node.count = not object and 0 or nil
 			pos = pos + 1
 			whitespace()
 			if body:sub(pos, pos) ~= closing then
@@ -50,7 +51,7 @@ function M.object(body)
 						pos = pos + 1
 					end
 					local child = value(depth + 1)
-					if object then node.fields[key] = child end
+					if object then node.fields[key] = child else node.count = node.count + 1 end
 					whitespace()
 					char = body:sub(pos, pos)
 					if char == closing then break end
