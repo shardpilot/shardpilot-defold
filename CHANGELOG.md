@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Count the optional consent policy age-band fields in Unicode code points and reject blank values before sending a request.
+
 - Recover a malformed Promotions media index using bounded storage slots and keep incomplete files unreadable.
 - Use a private random stream for Promotions selection so it does not affect game draws.
 - Keep shown and closed reports retryable when the queue fills. Repeating the report on its original handle does not double-count the impression. Keep event timestamps in session order.

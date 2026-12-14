@@ -35,6 +35,7 @@
 -- Nothing from an unauthenticated response is cached or retained as a policy.
 
 local M = {}
+local utf8 = require "shardpilot.utf8"
 local version_ok = require "shardpilot.consent_version"
 local envelope_platform = require "shardpilot.envelope_platform"
 local platform = require "shardpilot.platform"
@@ -1002,6 +1003,24 @@ local function bounded_string(value, limit)
 	return type(value) == "string" and #value > 0 and #value <= limit
 end
 
+-- The two request fields count Unicode code points. Lua 5.1 has no
+-- utf8.len, so use the SDK's existing scalar scan and reject any repair.
+local function valid_age_member(value)
+	if type(value) ~= "string" or #value == 0 or #value > MAX_BAND * 4 then
+		return false
+	end
+	local original, count = utf8.repair(value)
+	if original ~= value or count > MAX_BAND then
+		return false
+	end
+	-- Test Unicode White_Space without changing the value sent to the host.
+	local content = value:gsub("[\009-\013 ]", "")
+		:gsub("\194[\133\160]", ""):gsub("\225\154\128", "")
+		:gsub("\226\128[\128-\138\168\169\175]", "")
+		:gsub("\226\129\159", ""):gsub("\227\128\128", "")
+	return content ~= ""
+end
+
 -- Validates the CALLER's context before anything is sent. A value outside the
 -- closed vocabulary never reaches the wire.
 -- ⚠ THE CALLER'S FIELD NAMES ARE A CLOSED SET FOR THE SAME REASON THE PLAN'S
@@ -1093,8 +1112,8 @@ function M.validate_context(context)
 	end
 	if context.age_band ~= nil then
 		local band = context.age_band
-		if type(band) ~= "table" or not bounded_string(band.vocabulary, MAX_BAND)
-			or not bounded_string(band.band, MAX_BAND) then
+		if type(band) ~= "table" or not valid_age_member(band.vocabulary)
+			or not valid_age_member(band.band) then
 			return false, "age_band is malformed or over its bound"
 		end
 		-- ⚠ THE SAME CLOSED KEY SET THE RESPONSE'S age_band GETS. It was closed
