@@ -147,7 +147,8 @@ end
 
 for _, name in ipairs({"report_promotion_shown", "report_promotion_clicked", "report_promotion_closed", "open_promotion_store"}) do
 	Runtime[name] = function(self, ...)
-		return not self.closed and self.actions[name](self.actions, ...)
+		if self.closed then return false end
+		return self.actions[name](self.actions, ...)
 	end
 end
 

@@ -1,4 +1,5 @@
 local clock = require "shardpilot.clock"
+local random = require "shardpilot.random"
 local counters = require "shardpilot.promotions_counters"
 
 local M = {}
@@ -6,10 +7,14 @@ local Selection = {}
 Selection.__index = Selection
 local TIERS = { "campaign", "normal" }
 
+local function draw_slot(count)
+	return 1 + math.floor(random.unit() * count)
+end
+
 function M.new(lineup, draw, include_disabled)
 	local scope, disk_scope = lineup:counter_scope(include_disabled)
 	if not scope then return nil end
-	return setmetatable({ lineup = lineup, counters = counters.new(scope, disk_scope), draw = draw or math.random }, Selection)
+	return setmetatable({ lineup = lineup, counters = counters.new(scope, disk_scope), draw = draw or draw_slot }, Selection)
 end
 
 function Selection:set_promotions_counters_consent(granted, child)

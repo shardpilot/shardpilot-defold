@@ -40,18 +40,30 @@ end
 
 function Actions:active(handle)
 	local state = self.live() and self.handles[handle]
-	if state and not state.closed then return state end
+	if state and not state.closed and not state.retry then return state end
+end
+
+-- A full queue leaves one repeatable report on the caller's handle. Retrying
+-- it only attempts delivery. The local impression and cap are already recorded.
+local function report(self, state, name, occurred_at)
+	local retry = state.retry
+	if retry and retry.name ~= name then return false end
+	local _, err, pending = self.emit(name, state.card, occurred_at, false, retry)
+	state.retry = pending
+	if pending then return false, "queue_full" end
+	if err == "stale" then state.closed = true; return false end
+	return true
 end
 
 function Actions:report_promotion_shown(handle, context)
-	local state = self:active(handle)
+	local state = self.live() and self.handles[handle]
+	if state and state.retry then return report(self, state, SHOWN, state.retry.time_ms) end
 	if not state or state.shown then return false end
 	local occurred_at = clock.unix_ms()
 	local current = self.selection:record(state.card, context, false)
 	if not current then return false end
 	state.card, state.shown = current, true
-	self.emit(SHOWN, current, occurred_at, false)
-	return true
+	return report(self, state, SHOWN, occurred_at)
 end
 
 function Actions:report_promotion_clicked(handle, context)
@@ -65,11 +77,11 @@ function Actions:report_promotion_clicked(handle, context)
 end
 
 function Actions:report_promotion_closed(handle)
-	local state = self:active(handle)
-	if not state or not state.shown then return false end
+	local state = self.live() and self.handles[handle]
+	if state and state.retry then return report(self, state, CLOSED, state.retry.time_ms) end
+	if not state or state.closed or not state.shown then return false end
 	state.closed = true
-	self.emit(CLOSED, state.card, clock.unix_ms(), false)
-	return true
+	return report(self, state, CLOSED, clock.unix_ms())
 end
 
 local function store_address(store, listing)

@@ -418,6 +418,10 @@ Call `refresh_promotions(callback)` for an immediate freshness check. Its result
 While offline, pass `context.offline = true` to use the last verified lineup within its declared offline limit.
 The SDK fetches creative files from the lineup’s HTTPS media bases, verifies each file’s size and SHA-256 digest,
 and retains up to 30 MB using least-recently-used eviction. Only the lineup request carries the publishable bearer.
+Creative payloads share 256 fixed storage slots. The SDK reserves space for the lineup and can evict a file early
+when the remaining slots are too small for the next download. If the media index is malformed, the next verified
+download can rebuild the cache. Pending writes and files that fail verification stay unavailable.
+Weighted selection uses the SDK's private random stream and leaves game draws unchanged.
 
 ### More Games shelf
 
@@ -445,6 +449,15 @@ After rendering a card, call `report_promotion_shown(card, context)`. On a tap, 
 records the click and opens the store listing. If the host opens the listing itself, call `report_promotion_clicked(card, context)` for the tap.
 Pass the current context. Explicitly withdrawing presentation (`presentation_allowed = false`) refuses the click report.
 When dismissing the card, call `report_promotion_closed(card)`. Pass the original card handle to these methods and obtain new cards after shutdown.
+
+With analytics consent, a full event queue can defer a shown or closed report to the next flush.
+The SDK shares up to eight pending snapshots with performance and network summaries.
+If the report cannot be queued or deferred, the method returns `false, "queue_full"`.
+After the queue drains, repeat that same call with the original handle. Retry a shown report before
+clicking or closing. The retry does not add another impression to the cap. A change of identity or
+withdrawal of analytics consent invalidates the pending handle retry. Reports made without a grant
+are never queued for later delivery. Event timestamps respect the session's time ordering even if
+the device clock moves backwards.
 
 Persistent device counters require a separate grant. Call `set_promotions_counters_consent(true)` after that grant, and pass `false`
 on refusal or withdrawal to erase stored counters. Withdrawal also works with Promotions disabled when the app scope and `app_url` match.

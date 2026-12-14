@@ -176,4 +176,17 @@ for _, child in ipairs({false, true}) do
 	assert(pick:record(card, context, false) and writes == prior_writes, "disabled grant affected re-enabled Promotions")
 end
 
-print("test_promotions_selection: 7 passed")
+do
+	local _, context, lineup = fixture({placement("main", "native", {entry("one"), entry("two")})})
+	local pick = assert(selection.new(lineup))
+	math.randomseed(512)
+	local expected = math.random()
+	math.randomseed(512)
+	for _ = 1, 100 do
+		local chosen = assert(pick:promotion_lineup(store, "main", context)[1])
+		assert(chosen.promotion_key == "one" or chosen.promotion_key == "two")
+	end
+	assert(math.random() == expected, "selection changed the game's random stream")
+end
+
+print("test_promotions_selection: 8 passed")

@@ -4,7 +4,15 @@ local storage = require "shardpilot.storage"
 local M = {}
 local INDEX = "media-index"
 local MEDIA_BYTES = 30000000 - 65536 -- Reserve space for the lineup body.
-local MAX_FILES, MAX_FILE_BYTES, CHUNK_BYTES = 256, 2097152, 262144
+local MAX_FILE_BYTES = 2097152
+-- Save files cannot be enumerated on every host. A fixed set of bounded
+-- slots keeps even orphaned chunks inside the budget if the index is lost.
+local SLOTS = 256
+local CHUNK_BYTES = math.floor(MEDIA_BYTES / SLOTS)
+
+local function chunk_name(slot)
+	return string.format("media-slot-%d", slot)
+end
 
 local function valid_file(file)
 	return type(file) == "table" and type(file.sha256) == "string" and #file.sha256 == 64
@@ -19,31 +27,34 @@ end
 local function load_index()
 	local record = storage.load_promotion_record(nil, INDEX)
 	if not record then return nil end
-	if next(record) == nil then return {}, 0 end
-	local files, seen, total = record.files, {}, 0
-	if type(files) ~= "table" or #files > MAX_FILES then return nil end
+	if next(record) == nil then return {}, {} end
+	local files, seen, used = record.files, {}, {}
+	if type(files) ~= "table" or #files > SLOTS then return nil end
 	for i, file in pairs(files) do
 		if type(i) ~= "number" or i % 1 ~= 0 or i < 1 or i > #files or not valid_file(file)
 			or seen[file.sha256] or (file.pending ~= nil and type(file.pending) ~= "boolean") then return nil end
 		seen[file.sha256] = true
-		total = total + file.bytes
+		local parts = math.ceil(file.bytes / CHUNK_BYTES)
+		if type(file.slots) ~= "table" or #file.slots ~= parts then return nil end
+		for part = 1, parts do
+			local slot = file.slots[part]
+			if type(slot) ~= "number" or slot % 1 ~= 0 or slot < 1 or slot > SLOTS or used[slot] then return nil end
+			used[slot] = true
+		end
 	end
 	for i = 1, #files do if files[i] == nil then return nil end end
-	if total <= MEDIA_BYTES then return files, total end
-end
-
-local function chunk_name(file, part)
-	return file.sha256 .. "-" .. part
+	return files, used
 end
 
 local function save_index(files)
 	return storage.write_promotion_record(nil, INDEX, { files = files })
 end
 
-local function remove_file(files, i)
+local function remove_file(files, i, used)
 	local file = files[i]
-	for part = 1, math.ceil(file.bytes / CHUNK_BYTES) do
-		if not storage.write_promotion_record(nil, chunk_name(file, part), false) then return false end
+	for _, slot in ipairs(file.slots) do
+		if not storage.write_promotion_record(nil, chunk_name(slot), false) then return false end
+		used[slot] = nil
 	end
 	table.remove(files, i)
 	return true
@@ -56,7 +67,7 @@ function M.get(file)
 		if entry.sha256 == file.sha256 and entry.bytes == file.bytes and not entry.pending then
 			local pieces = {}
 			for part = 1, math.ceil(file.bytes / CHUNK_BYTES) do
-				local record = storage.load_promotion_record(nil, chunk_name(file, part))
+				local record = storage.load_promotion_record(nil, chunk_name(entry.slots[part]))
 				local expected = math.min(CHUNK_BYTES, file.bytes - (part - 1) * CHUNK_BYTES)
 				if not record or type(record.body) ~= "string" or #record.body ~= expected then return nil end
 				pieces[part] = record.body
@@ -73,29 +84,41 @@ function M.get(file)
 end
 
 local function store(file, body)
-	local files, total = load_index()
-	if not files then return end
+	local files, used = load_index()
+	if not files then
+		-- Never follow slot references from a malformed record.
+		for slot = 1, SLOTS do
+			if not storage.write_promotion_record(nil, chunk_name(slot), false) then return end
+		end
+		files, used = {}, {}
+	end
 	for i = #files, 1, -1 do
 		local entry = files[i]
 		if entry.pending or entry.sha256 == file.sha256 then
-			if not remove_file(files, i) then return end
-			total = total - entry.bytes
+			if not remove_file(files, i, used) then return end
 		end
 	end
-	while total + file.bytes > MEDIA_BYTES or #files >= MAX_FILES do
-		local bytes = files[1].bytes
-		if not remove_file(files, 1) then return end
-		total = total - bytes
+	local parts = math.ceil(file.bytes / CHUNK_BYTES)
+	local slots = {}
+	while #slots < parts do
+		for slot = 1, SLOTS do
+			if not used[slot] then
+				slots[#slots + 1] = slot
+				used[slot] = true
+				if #slots == parts then break end
+			end
+		end
+		if #slots < parts and not remove_file(files, 1, used) then return end
 	end
 	-- Reserve the bytes before writing any chunks. A restart can reclaim an
 	-- unfinished reservation without ever making those chunks readable.
-	local entry = { sha256 = file.sha256, bytes = file.bytes, pending = true }
+	local entry = { sha256 = file.sha256, bytes = file.bytes, slots = slots, pending = true }
 	files[#files + 1] = entry
 	if not save_index(files) then return end
-	for part = 1, math.ceil(file.bytes / CHUNK_BYTES) do
+	for part, slot in ipairs(slots) do
 		local offset = (part - 1) * CHUNK_BYTES
 		local record = { body = body:sub(offset + 1, offset + CHUNK_BYTES) }
-		if not storage.write_promotion_record(nil, chunk_name(file, part), record) then return end
+		if not storage.write_promotion_record(nil, chunk_name(slot), record) then return end
 	end
 	entry.pending = nil
 	save_index(files)

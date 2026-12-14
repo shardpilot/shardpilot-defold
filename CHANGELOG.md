@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Recover a malformed Promotions media index using bounded storage slots and keep incomplete files unreadable.
+- Use a private random stream for Promotions selection so it does not affect game draws.
+- Keep shown and closed reports retryable when the queue fills. Repeating the report on its original handle does not double-count the impression. Keep event timestamps in session order.
+
 ## v0.23.0 — 2026-12-13
 
 - Request an optional purchase reference for App Store or Google Play checkout with a consented anonymous installation.

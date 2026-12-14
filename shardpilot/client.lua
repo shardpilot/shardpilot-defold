@@ -833,6 +833,7 @@ Client.__index = Client
 -- Summary builders consume their samples on every attempt, but keep a
 -- stamped snapshot when the queue alone refuses it.
 local queue_only_refusals = { queue_full = true }
+local MAX_OWED_SUMMARIES = 8
 
 -- ⚠ THE SESSION IS ONE VALUE: its id, its sequence and its perf and network
 -- samplers. A renewal makes a new value and swaps it in whole; nothing of a
@@ -2312,7 +2313,10 @@ function Client:identify(user_id)
 		and self:user_events_pending_for_other(user_id) then
 		return false, "events_pending"
 	end
-	if identity_changed then purchase.invalidate(self) end
+	if identity_changed then
+		self.promotion_epoch = {}
+		purchase.invalidate(self)
+	end
 	self.user_id = user_id
 	if identity_changed and self.config.token_provider then
 		-- A cached Mode B JWT vouches for the session it was minted in — the
@@ -2461,7 +2465,10 @@ function Client:set_anonymous_id(anonymous_id)
 		self.consent_superseded_unreadable_by = nil
 		self.consent_superseded_unreadable_seq = 0
 	end
-	if self.anonymous_id ~= anonymous_id then purchase.invalidate(self) end
+	if self.anonymous_id ~= anonymous_id then
+		self.promotion_epoch = {}
+		purchase.invalidate(self)
+	end
 	self.anonymous_id = anonymous_id
 	self:persist_identity()
 	if rotating then
@@ -2848,7 +2855,10 @@ function Client:set_consent(decision, notice)
 	if granted and self:consent_outbox_denial_full() then
 		return false, "consent_outbox_full"
 	end
-	if not granted then self.delivery_epoch = self.delivery_epoch + 1 end
+	if not granted then
+		self.promotion_epoch = {}
+		self.delivery_epoch = self.delivery_epoch + 1
+	end
 	purchase.invalidate(self)
 	self.consent_state = next_state
 	if state_changed and self.experiments then
@@ -3654,10 +3664,24 @@ function Client:_new_promotions_actions(selection, open_url)
 		if enabled and self.ended_session then self.promotions:start_session(self.ended_session) end
 		return enabled
 	end
-	local function emit(name, card, time_ms, preview)
+	local function emit(name, card, time_ms, preview, retry)
+		if retry and retry.epoch ~= self.promotion_epoch then return false, "stale" end
 		if not live() or self.consent_state ~= "granted" then return end
-		return self:enqueue_event(name, promotions_actions.properties(card, preview), nil,
-			{ activity = true, event_ts = clock.iso_utc(time_ms) })
+		local terminal = name == "promotion_shown" or name == "promotion_closed"
+		local ok, err, event, stream = self:enqueue_event(name, promotions_actions.properties(card, preview), nil,
+			{ activity = true, promotion_ms = time_ms, retryable = terminal, retained_errors = queue_only_refusals })
+		if terminal and err == "queue_full" then
+			-- Only reserve a fully built occurrence on a committed session.
+			-- Share the bounded snapshot drain without evicting other work.
+			if event and stream == self.session and #self.owed_summaries < MAX_OWED_SUMMARIES then
+				self:owe_summary(name, event, stream)
+				stream.last_event_ms = session_boundary_ms(stream, time_ms)
+				self:record_activity(clock.unix_ms())
+				return true
+			end
+			return false, err, retry or { name = name, time_ms = time_ms, epoch = self.promotion_epoch }
+		end
+		return ok, err
 	end
 	return promotions_actions.new(selection, live, emit, open_url)
 end
@@ -3838,6 +3862,9 @@ function Client:enqueue_event(event_name, props, context, fact, host_event, opti
 	local own = fact ~= nil and fact.session_table or nil
 	local stream = own or prepared_session or self:sequence_stream()
 	local now_ms = ts_override == nil and (event_ms or clock.unix_ms()) or nil
+	-- Keep the original occurrence distinct from the admission clock. The
+	-- wire timestamp cannot precede a prior event on this session stream.
+	if fact and fact.promotion_ms then now_ms = session_boundary_ms(stream, fact.promotion_ms) end
 	local event = {
 		event_id = event_id or id.uuid(),
 		event_name = utf8.repair(event_name),
@@ -3895,7 +3922,7 @@ function Client:enqueue_event(event_name, props, context, fact, host_event, opti
 	end
 	if active_event and self.session == stream and not (opens_lazy or opens_owed) then
 		-- An event's explicit occurrence stamp does not supply the activity clock.
-		self:record_activity(now_ms or event_ms or clock.unix_ms())
+		self:record_activity(event_ms or now_ms or clock.unix_ms())
 	end
 	self:mirror_session()
 	return true
@@ -4154,8 +4181,6 @@ end
 -- entry leaves by delivery, which also removes its record. Entries kept this
 -- way are bounded by the spool's own caps: a record the spool evicts makes its
 -- entry droppable again.
-local MAX_OWED_SUMMARIES = 8
-
 function Client:owe_summary(event_name, event, stream)
 	if stream and event.session_sequence > stream.sequence then
 		stream.sequence = event.session_sequence
