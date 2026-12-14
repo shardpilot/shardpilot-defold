@@ -325,13 +325,37 @@ run(function()
 	assert(requests[2].url == "https://first.example.com/" .. file.sha256 and requests[3].url == "https://second.example.com/" .. file.sha256)
 	assert(requests[2].options.ignore_cache == true and requests[3].options.ignore_cache == true, "creative request omitted native cache bypass")
 	assert(c:cached_media(file) == bytes)
-	for name, record in pairs(disk) do
-		if name:find(file.sha256, 1, true) then record.body = "bad!" end
+	local damaged = false
+	for _, record in pairs(disk) do
+		if record.body == bytes then record.body, damaged = "bad!", true end
 	end
+	assert(damaged, "missing creative to corrupt")
 	assert(c:cached_media(file) == nil)
 	result = nil
 	assert(c:prefetch(file, function(value) result = value end) and result == bytes and c:cached_media(file) == bytes)
 	http.request = original_request
+end)
+
+run(function()
+	disk = {}
+	local media, sha256 = require "shardpilot.promotions_media", require "shardpilot.sha256"
+	local function download(body)
+		local file = {sha256 = sha256(body), bytes = #body}
+		next_response = {status = 200, response = body}
+		local received
+		assert(media.fetch({"https://media.example.com/"}, file, 2, function() return true end, function(data) received = data end))
+		assert(received == body)
+		return file
+	end
+	local first = download("old creative")
+	assert(media.get(first) == "old creative")
+	assert(require("shardpilot.storage").write_promotion_record(nil, "media-index", { files = "broken" }))
+	local fresh = download("new creative")
+	package.loaded["shardpilot.promotions_media"] = nil
+	local restarted = require "shardpilot.promotions_media"
+	assert(restarted.get(fresh) == "new creative", "verified bytes lost after index recovery")
+	assert(not restarted.get(first))
+	for _, record in pairs(disk) do assert(record.body ~= "old creative", "abandoned creative bytes") end
 end)
 
 run(function()
@@ -346,22 +370,45 @@ run(function()
 	local a, b = prefetch("aaa"), prefetch("bbb")
 	local files
 	for _, entry in pairs(disk) do if entry.files then files = entry.files end end
-	local remaining = 30000000 - 65536 - a.bytes - b.bytes
-	while remaining > 0 do
-		local size = math.min(remaining, 2097152)
-		files[#files + 1] = {sha256 = string.format("%064x", #files), bytes = size}
-		remaining = remaining - size
+	-- Fill the remaining slots in the saved fixture without hashing a full
+	-- cache on every interpreter. Only a, b and the new downloads are read.
+	local slot_bytes = math.floor((30000000 - 65536) / 256)
+	local payload = string.rep("z", slot_bytes)
+	for slot = 3, 256 do
+		files[#files + 1] = {sha256 = string.format("%064x", slot), bytes = slot_bytes, slots = {slot}}
+		assert(require("shardpilot.storage").write_promotion_record(nil, "media-slot-" .. slot, {body = payload}))
 	end
+	local function cache_bytes()
+		local total = 0
+		for _, record in pairs(disk) do total = total + #(record.body or "") end
+		return total
+	end
+	local full = cache_bytes()
+	assert(full > 29000000 and full + 65536 <= 30000000)
 	assert(media.get(a) == "aaa")
 	local c = prefetch("ccc")
 	assert(media.get(b) == nil and media.get(a) == "aaa" and media.get(c) == "ccc", "incorrect LRU eviction")
+	package.loaded["shardpilot.promotions_media"] = nil
+	media = require "shardpilot.promotions_media"
+	assert(cache_bytes() == full and media.get(c) == "ccc", "cache grew or lost the replacement across restart")
+	assert(require("shardpilot.storage").write_promotion_record(nil, "media-index", {files = {{slots = {1, 1}}}}))
+	local recovered = prefetch("recovered")
+	assert(media.get(recovered) == "recovered" and cache_bytes() == #"recovered", "damaged index left orphan chunks")
 	local save = sys.save
-	sys.save = function(path, record) if record.body then return false end; return save(path, record) end
-	local d = prefetch("ddd")
+	local chunks = 0
+	sys.save = function(path, record)
+		if record.body then chunks = chunks + 1; if chunks == 2 then return false end end
+		return save(path, record)
+	end
+	local partial = payload .. "!"
+	local d = prefetch(partial)
+	assert(chunks == 2)
+	package.loaded["shardpilot.promotions_media"] = nil
+	media = require "shardpilot.promotions_media"
 	assert(media.get(d) == nil, "incomplete creative write was readable")
 	sys.save = save
-	prefetch("ddd")
-	assert(media.get(d) == "ddd", "unfinished reservation prevented a retry")
+	prefetch(partial)
+	assert(media.get(d) == partial, "unfinished reservation prevented a retry")
 end)
 
 run(function()

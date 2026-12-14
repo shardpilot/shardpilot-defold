@@ -18827,6 +18827,263 @@ end)()
 	print(string.format("non-objection recording total: %d pass, %d fail", passed, #failures))
 	assert_equal(#failures, 0, table.concat(failures, "; "))
 end)()
+-- Promotions keep only one retryable transition on the original handle.
+do
+(function()
+	local old_clock = socket.gettime
+	socket.gettime = function() return socket.now end
+	local function scene(mode)
+		storage.reset()
+		reset()
+		socket.now = 1795185600
+		local client = assert(sdk.new(config_mode_a({ platform = "android", source = "client",
+			promotions_enabled = true, app_url = "https://app.example.com", buffer_size = 4,
+			foreground_idle_timeout_seconds = 30, session_timeout_seconds = 30, spool_enabled = false })))
+		local granted = mode ~= "unknown"
+		if granted then assert_true(client:set_consent(true)) end
+		local shown = 0
+		local actions = client:_new_promotions_actions({record = function(_, card)
+			shown = shown + 1
+			if mode == "idle" or mode == "ordinary" then socket.now = socket.now + 3 end
+			return card
+		end})
+		local source_card = { placement_key = "home", promotion_key = "game", promoted_game_key = "example",
+			creative_version_id = "creative", store = "google_play", rendition = {} }
+		local handle = actions:bind(source_card)
+		client.promotions.actions = actions
+		local function fill()
+			while #client.queue.items < 4 do assert_true(client:track("playing", {})) end
+		end
+		local function drain() require("shardpilot.queue").drain(client.queue) end
+		if mode == "unknown" then
+			assert_true(actions:report_promotion_shown(handle, {}))
+			assert_true(actions:report_promotion_closed(handle))
+			assert_true(client:set_consent(true))
+			assert_true(not actions:report_promotion_shown(handle, {}))
+			assert_true(not actions:report_promotion_closed(handle))
+			assert_equal(#client.queue.items, 0)
+			return
+		end
+		assert_true(client:session_start())
+		if mode == "owed" then
+			assert_true(client:track("playing", {}))
+			assert_true(client:session_end())
+			local ok, err = actions:report_promotion_shown(handle, {})
+			assert_true(not ok and err == "queue_full")
+			assert_equal(#client.owed_summaries, 0)
+			assert_equal(#client.queue.items, 3)
+			drain()
+			socket.now = socket.now + 2
+			assert_true(actions:report_promotion_shown(handle, {}))
+			local start, event = client.queue.items[1], client.queue.items[2]
+			assert_equal(start.event_name, "app.session_started")
+			assert_equal(event.session_id, start.session_id)
+			assert_true(event.event_ts >= start.event_ts)
+			assert_equal(shown, 1)
+			return
+		end
+		if mode == "idle" or mode == "ordinary" or mode == "rollback" then
+			local original = client.queue.items[1]
+			socket.now = socket.now + (mode == "idle" and 29 or mode == "rollback" and -5 or 2)
+			local occurred = require("shardpilot.clock").iso_utc(socket.now * 1000)
+			assert_true(actions:report_promotion_shown(handle, {}))
+			local items = client.queue.items
+			local start, event = items[#items-1], items[#items]
+			assert_equal(start.event_name, "app.session_started")
+			assert_equal(event.session_id, start.session_id)
+			assert_equal(event.event_name, "promotion_shown")
+			if mode == "idle" then assert_not_equal(start.session_id, original.session_id) end
+			assert_true(event.event_ts >= start.event_ts, mode .. " promotion preceded session start")
+			if mode == "ordinary" then
+				assert_equal(event.event_ts, occurred)
+				assert_equal(client.session.activity_ms, socket.now * 1000)
+			end
+			return
+		end
+		fill()
+		local drops = client.stats.dropped
+		-- Four visible cards can close before the next flush. Reserve their
+		-- exact reports and reject duplicate local transitions.
+		for i = 1, 4 do
+			local card = actions:bind(source_card)
+			assert_true(actions:report_promotion_shown(card, {}), "full queue lost shown report")
+			assert_true(not actions:report_promotion_shown(card, {}))
+			assert_true(actions:report_promotion_closed(card), "full queue lost close report")
+			assert_true(not actions:report_promotion_closed(card))
+			assert_equal(#client.owed_summaries, 2 * i)
+		end
+		for _ = 1, 256 do
+			local ok, err = client.promotions:report_promotion_shown(handle, {})
+			assert_true(not ok and err == "queue_full", "shown must be retryable")
+		end
+		assert_equal(shown, 5)
+		assert_equal(#client.owed_summaries, 8)
+		assert_equal(#client.queue.items, 4)
+		if mode == "withdraw" then
+			assert_true(client:set_consent(false))
+			assert_true(client:set_consent(true))
+			actions:report_promotion_shown(handle, {})
+			assert_equal(#client.queue.items, 0, "withdrawn impression replayed")
+			assert_equal(#client.owed_summaries, 0)
+			return
+		end
+		local function flush_reports()
+			requests = {}
+			assert_true(client:flush())
+			assert_equal(#client.queue.items, 0)
+			assert_equal(#client.owed_summaries, 0)
+			local delivered = {}
+			for _, request in ipairs(requests) do
+				if request.url:find("/v1/events:batch", 1, true) then
+					for _, event in ipairs(json.decode(request.body).events) do
+						if event.event_name:find("^promotion_") then delivered[#delivered + 1] = event end
+					end
+				end
+			end
+			return delivered
+		end
+		if mode == "shelf" or mode == "dismissed" or mode:match("^shelf_") then
+			local png = "\137PNG\13\10\26\10\0\0\0\13IHDR\0\0\0\2\0\0\0\3" .. string.rep("\0", 9)
+			local item = { kind = "shelf", title = "Example", placement_key = "more", promotion_key = "shelf-game",
+				promoted_game_key = "example", creative_version_id = "icon", store = "google_play", window = {basis = "utc"},
+				rendition = {width_px = 2, height_px = 3, content_type = "image/png", bytes = #png} }
+			local visible, removed = false, 0
+			local renderer = { max_cards = 1, decode = function() return {width = 2, height = 3, buffer = "pixels"} end,
+				set_open = function() end, add = function() visible = true; return "node" end,
+				remove = function() visible = false; removed = removed + 1 end }
+			client.promotions.selection.promotion_lineup = function() return {item} end
+			client.promotions.selection.lineup.cached_media = function() return png end
+			client.promotions.selection.lineup.shelf_identity = function() return nil, nil end
+			client.promotions.lineup.needs_refresh = function() return false end
+			local context = {presentation_allowed = true}
+			local view = client.promotions:show_more_games_shelf("google_play", "more", context, renderer)
+			assert_true(view and visible and removed == 0, "full queue hid a rendered shelf card")
+			assert_true(view:update(context) and visible)
+			client.promotions:tick()
+			assert_true(visible and removed == 0)
+			if mode ~= "shelf" then
+				assert_true(view:dismiss() and not visible)
+				assert_equal(#actions.shelf_reports, 2)
+				if mode == "shelf_withdraw" then
+					assert_true(client:set_consent(false))
+					assert_equal(#actions.shelf_reports, 0)
+					assert_true(client:set_consent(true))
+					client.promotions:tick()
+					assert_equal(#client.queue.items, 0)
+					return
+				end
+				if mode ~= "dismissed" then
+					assert_equal(#flush_reports(), 8)
+					if mode == "shelf_buffered" then fill() end
+					local prior = client.session.activity_ms
+					if mode == "shelf_focus" then
+						local previous = window
+						window = {WINDOW_EVENT_FOCUS_LOST = 1, WINDOW_EVENT_FOCUS_GAINED = 2}
+						client:on_window_event(1)
+						socket.now = socket.now + 40
+						client:on_window_event(2)
+						window = previous
+					else
+						if mode == "shelf_ended" then assert_true(client:session_end("logout")) end
+						socket.now = socket.now + (mode == "shelf_idle" and 40 or 25)
+						client:update(0.016)
+					end
+					if mode == "shelf_active" or mode == "shelf_buffered" then
+						assert_equal(client.session.activity_ms, prior, "shelf retry renewed activity")
+					else
+						assert_true(not client.session_active and not client.session, "shelf retry opened a session")
+						assert_equal(#actions.shelf_reports, 2)
+						assert_equal(#flush_reports(), 0)
+						assert_true(client:track("playing", {}))
+						client.promotions:tick()
+					end
+					local sent = flush_reports()
+					assert_equal(#sent, 2)
+					assert_equal(sent[1].event_name, "promotion_shown")
+					assert_equal(sent[2].event_name, "promotion_closed")
+					assert_equal(client.stats.dropped, drops)
+					return
+				end
+				for _ = 1, 20 do
+					assert_true(view:show("google_play", "more", context) and visible)
+					assert_true(view:dismiss() and not visible)
+				end
+				assert_equal(#actions.shelf_reports, 40)
+				assert_equal(client.stats.dropped - drops, 2)
+				assert_equal(#flush_reports(), 8)
+				local sent = 0
+				for _ = 1, 5 do
+					client.promotions:tick()
+					for _, event in ipairs(flush_reports()) do
+						sent = sent + 1
+						assert_equal(event.event_name, sent % 2 == 1 and "promotion_shown" or "promotion_closed")
+					end
+				end
+				assert_equal(sent, 40)
+				assert_equal(#actions.shelf_reports, 0)
+				return
+			end
+			assert_equal(#flush_reports(), 8)
+			client.promotions:tick()
+			client.promotions:tick()
+			assert_true(visible and removed == 0)
+			assert_true(view:dismiss())
+			assert_equal(removed, 1)
+			local reports = flush_reports()
+			assert_equal(#reports, 2)
+			assert_equal(reports[1].event_name, "promotion_shown")
+			assert_equal(reports[2].event_name, "promotion_closed")
+			assert_equal(shown, 6)
+			return
+		end
+		local first = flush_reports()
+		assert_equal(#first, 8)
+		for i, event in ipairs(first) do
+			assert_equal(event.event_name, i % 2 == 1 and "promotion_shown" or "promotion_closed")
+			assert_equal(event.session_sequence, 4 + i)
+		end
+		if mode == "identity" then
+			assert_true(client:identify("other-player"))
+			assert_true(not actions:report_promotion_shown(handle, {}))
+			assert_equal(#client.queue.items, 0, "stale impression crossed actors")
+			return
+		end
+		assert_true(actions:report_promotion_shown(handle, {}))
+		assert_true(not actions:report_promotion_shown(handle, {}))
+		assert_equal(shown, 5)
+		assert_equal(#client.queue.items, 1)
+		assert_equal(client.queue.items[1].event_name, "promotion_shown")
+		fill()
+		for _ = 1, 4 do
+			local other = actions:bind(source_card)
+			assert_true(actions:report_promotion_shown(other, {}))
+			assert_true(actions:report_promotion_closed(other))
+		end
+		for _ = 1, 256 do
+			local ok, err = client.promotions:report_promotion_closed(handle)
+			assert_true(not ok and err == "queue_full", "close must be retryable")
+		end
+		assert_equal(#client.queue.items, 4)
+		assert_equal(#flush_reports(), 9)
+		assert_true(actions:report_promotion_closed(handle))
+		assert_true(not actions:report_promotion_closed(handle))
+		assert_equal(#client.queue.items, 1)
+		assert_equal(client.queue.items[1].event_name, "promotion_closed")
+		assert_equal(#flush_reports(), 1)
+		assert_equal(client.stats.dropped, drops)
+	end
+	local failures = {}
+	for _, mode in ipairs({"ordinary", "idle", "rollback", "unknown", "withdraw", "identity", "owed", "pressure",
+		"shelf", "dismissed", "shelf_withdraw", "shelf_focus", "shelf_idle", "shelf_ended", "shelf_active", "shelf_buffered"}) do
+		local ok, err = pcall(scene, mode)
+		if not ok then failures[#failures + 1] = mode .. " " .. tostring(err) end
+	end
+	socket.gettime = old_clock
+	storage.reset()
+	assert_equal(#failures, 0, table.concat(failures, "; "))
+	print("Promotions delivery: 16 passed")
+end)()
+end
 do
 (function()
 	local actions_mod = require "shardpilot.promotions_actions"
