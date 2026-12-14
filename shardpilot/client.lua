@@ -2291,6 +2291,11 @@ function Client:user_events_pending_for_other(user_id)
 	return false
 end
 
+function Client:discard_promotion_retries()
+	self.promotion_epoch = {}
+	if self.promotions then self.promotions.actions.shelf_reports = {} end
+end
+
 function Client:identify(user_id)
 	if not valid_identity(user_id) then
 		return false, "invalid_user_id"
@@ -2314,7 +2319,7 @@ function Client:identify(user_id)
 		return false, "events_pending"
 	end
 	if identity_changed then
-		self.promotion_epoch = {}
+		self:discard_promotion_retries()
 		purchase.invalidate(self)
 	end
 	self.user_id = user_id
@@ -2466,7 +2471,7 @@ function Client:set_anonymous_id(anonymous_id)
 		self.consent_superseded_unreadable_seq = 0
 	end
 	if self.anonymous_id ~= anonymous_id then
-		self.promotion_epoch = {}
+		self:discard_promotion_retries()
 		purchase.invalidate(self)
 	end
 	self.anonymous_id = anonymous_id
@@ -2856,7 +2861,7 @@ function Client:set_consent(decision, notice)
 		return false, "consent_outbox_full"
 	end
 	if not granted then
-		self.promotion_epoch = {}
+		self:discard_promotion_retries()
 		self.delivery_epoch = self.delivery_epoch + 1
 	end
 	purchase.invalidate(self)
@@ -3667,8 +3672,12 @@ function Client:_new_promotions_actions(selection, open_url)
 	local function emit(name, card, time_ms, preview, retry)
 		if retry and retry.epoch ~= self.promotion_epoch then return false, "stale" end
 		if not live() or self.consent_state ~= "granted" then return end
+		if retry and queue.size(self.queue) >= self.queue.limit and #self.owed_summaries >= MAX_OWED_SUMMARIES then
+			return false, "queue_full", retry
+		end
 		local terminal = name == "promotion_shown" or name == "promotion_closed"
-		local ok, err, event, stream = self:enqueue_event(name, promotions_actions.properties(card, preview), nil,
+		local props = retry and retry.props or promotions_actions.properties(card, preview)
+		local ok, err, event, stream = self:enqueue_event(name, props, nil,
 			{ activity = true, promotion_ms = time_ms, retryable = terminal, retained_errors = queue_only_refusals })
 		if terminal and err == "queue_full" then
 			-- Only reserve a fully built occurrence on a committed session.
@@ -3679,11 +3688,13 @@ function Client:_new_promotions_actions(selection, open_url)
 				self:record_activity(clock.unix_ms())
 				return true
 			end
-			return false, err, retry or { name = name, time_ms = time_ms, epoch = self.promotion_epoch }
+			return false, err, retry or { name = name, time_ms = time_ms, epoch = self.promotion_epoch, props = props }
 		end
 		return ok, err
 	end
-	return promotions_actions.new(selection, live, emit, open_url)
+	return promotions_actions.new(selection, live, emit, open_url, function()
+		self:_record_refusal("queue_full")
+	end)
 end
 
 -- `options` is the per-event options table; see envelope.track_options.

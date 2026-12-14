@@ -83,6 +83,7 @@ function Runtime:refresh_promotions(callback)
 end
 
 function Runtime:tick()
+	if not self.closed and not self.host.backgrounded then self.actions:retry_shelf_reports() end
 	if self.host.backgrounded or not self:live(self.host.config.store) then return end
 	local now = clock.unix_ms()
 	local since = self.last_refresh_ms and now - self.last_refresh_ms
@@ -163,6 +164,7 @@ end
 
 function Runtime:close()
 	self.closed, self.warm = true, nil
+	self.actions.shelf_reports = {}
 	self.lineup:close()
 	if self.selection then self.selection.counters:purge() end
 end

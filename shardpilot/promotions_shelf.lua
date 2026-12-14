@@ -97,7 +97,7 @@ function Shelf:show(store, placement, context)
 		local icon = M.decode_icon(bytes, card.rendition, self.renderer.decode)
 		local node = icon and self.renderer:add(slot, card.title, card.line, icon)
 		if node then
-			local handle = self.actions:bind(card)
+			local handle = self.actions:bind(card, nil, true)
 			if self.actions:report_promotion_shown(handle, context) then
 				self.visible[slot] = { node = node, handle = handle, window = card.window }
 				slot = slot + 1

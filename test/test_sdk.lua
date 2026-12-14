@@ -18942,6 +18942,68 @@ do
 			end
 			return delivered
 		end
+		if mode == "shelf" or mode == "dismissed" or mode == "shelf_withdraw" then
+			local png = "\137PNG\13\10\26\10\0\0\0\13IHDR\0\0\0\2\0\0\0\3" .. string.rep("\0", 9)
+			local item = { kind = "shelf", title = "Example", placement_key = "more", promotion_key = "shelf-game",
+				promoted_game_key = "example", creative_version_id = "icon", store = "google_play", window = {basis = "utc"},
+				rendition = {width_px = 2, height_px = 3, content_type = "image/png", bytes = #png} }
+			local visible, removed = false, 0
+			local renderer = { max_cards = 1, decode = function() return {width = 2, height = 3, buffer = "pixels"} end,
+				set_open = function() end, add = function() visible = true; return "node" end,
+				remove = function() visible = false; removed = removed + 1 end }
+			client.promotions.selection.promotion_lineup = function() return {item} end
+			client.promotions.selection.lineup.cached_media = function() return png end
+			client.promotions.selection.lineup.shelf_identity = function() return nil, nil end
+			client.promotions.lineup.needs_refresh = function() return false end
+			local context = {presentation_allowed = true}
+			local view = client.promotions:show_more_games_shelf("google_play", "more", context, renderer)
+			assert_true(view and visible and removed == 0, "full queue hid a rendered shelf card")
+			assert_true(view:update(context) and visible)
+			client.promotions:tick()
+			assert_true(visible and removed == 0)
+			if mode ~= "shelf" then
+				assert_true(view:dismiss() and not visible)
+				assert_equal(#actions.shelf_reports, 2)
+				if mode == "shelf_withdraw" then
+					assert_true(client:set_consent(false))
+					assert_equal(#actions.shelf_reports, 0)
+					assert_true(client:set_consent(true))
+					client.promotions:tick()
+					assert_equal(#client.queue.items, 0)
+					return
+				end
+				for _ = 1, 20 do
+					assert_true(view:show("google_play", "more", context) and visible)
+					assert_true(view:dismiss() and not visible)
+				end
+				assert_equal(#actions.shelf_reports, 40)
+				assert_equal(client.stats.dropped - drops, 2)
+				assert_equal(#flush_reports(), 8)
+				local sent = 0
+				for _ = 1, 5 do
+					client.promotions:tick()
+					for _, event in ipairs(flush_reports()) do
+						sent = sent + 1
+						assert_equal(event.event_name, sent % 2 == 1 and "promotion_shown" or "promotion_closed")
+					end
+				end
+				assert_equal(sent, 40)
+				assert_equal(#actions.shelf_reports, 0)
+				return
+			end
+			assert_equal(#flush_reports(), 8)
+			client.promotions:tick()
+			client.promotions:tick()
+			assert_true(visible and removed == 0)
+			assert_true(view:dismiss())
+			assert_equal(removed, 1)
+			local reports = flush_reports()
+			assert_equal(#reports, 2)
+			assert_equal(reports[1].event_name, "promotion_shown")
+			assert_equal(reports[2].event_name, "promotion_closed")
+			assert_equal(shown, 6)
+			return
+		end
 		local first = flush_reports()
 		assert_equal(#first, 8)
 		for i, event in ipairs(first) do
@@ -18979,14 +19041,15 @@ do
 		assert_equal(client.stats.dropped, drops)
 	end
 	local failures = {}
-	for _, mode in ipairs({"ordinary", "idle", "rollback", "unknown", "withdraw", "identity", "owed", "pressure"}) do
+	for _, mode in ipairs({"ordinary", "idle", "rollback", "unknown", "withdraw", "identity", "owed", "pressure",
+		"shelf", "dismissed", "shelf_withdraw"}) do
 		local ok, err = pcall(scene, mode)
 		if not ok then failures[#failures + 1] = mode .. " " .. tostring(err) end
 	end
 	socket.gettime = old_clock
 	storage.reset()
 	assert_equal(#failures, 0, table.concat(failures, "; "))
-	print("Promotions delivery: 8 passed")
+	print("Promotions delivery: 11 passed")
 end)()
 end
 do

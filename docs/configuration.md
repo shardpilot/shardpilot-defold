@@ -439,6 +439,11 @@ For a custom renderer, call `show_more_games_shelf(store, placement, context, re
 A successful call returns a controller with `show`, `update`, `click` and `dismiss`. It returns `nil` when the shelf is unavailable.
 Forward context changes to the controller and dismiss it when removing the GUI component. The bundled sample displays up to four verified local icons.
 
+Queue pressure does not hide rendered cards. If the queue and shared snapshot buffer fill up, the built-in shelf
+retains up to 40 shown and closed reports in memory and retries them in order on foreground updates, even after
+dismissal. Further reports can be dropped at that limit. Changing identity, withdrawing consent or shutting down
+clears the shelf retry buffer.
+
 ### Custom cards and counter consent
 
 Call `is_promotion_ready(store, placement, context)` before rendering. `promotion_lineup(store, placement, context)` returns card views

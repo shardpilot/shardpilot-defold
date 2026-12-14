@@ -1,6 +1,8 @@
 local clock = require "shardpilot.clock"
 
 local M = {}
+-- One maximum-size shelf (20 cards), each with a shown and closed report.
+local MAX_SHELF_REPORTS = 40
 local Actions = {}
 Actions.__index = Actions
 
@@ -23,18 +25,18 @@ local function open_listing(url)
 	return sys.open_url(url)
 end
 
-function M.new(selection, live, emit, open_url)
+function M.new(selection, live, emit, open_url, dropped)
 	return setmetatable({ selection = selection, live = live, emit = emit, open_url = open_url or open_listing,
-		handles = setmetatable({}, { __mode = "k" }) }, Actions)
+		handles = setmetatable({}, { __mode = "k" }), shelf_reports = {}, dropped = dropped }, Actions)
 end
 
-function Actions:bind(card, media_bytes)
+function Actions:bind(card, media_bytes, shelf)
 	local file = card.rendition
 	local view = { placement_key = card.placement_key, promotion_key = card.promotion_key,
 		promoted_game_key = card.promoted_game_key, creative_version_id = card.creative_version_id,
 		store = card.store, title = card.title, line = card.line,
 		width_px = file.width_px, height_px = file.height_px, content_type = file.content_type, image_bytes = media_bytes }
-	self.handles[view] = { card = card }
+	self.handles[view] = { card = card, shelf = shelf }
 	return view
 end
 
@@ -43,12 +45,32 @@ function Actions:active(handle)
 	if state and not state.closed and not state.retry then return state end
 end
 
+-- The built-in shelf owns its handles and can be dismissed before a flush.
+-- Keep only the frozen report, never its texture, node or renderer.
+function Actions:retry_shelf_reports()
+	while self.shelf_reports[1] do
+		local item = self.shelf_reports[1]
+		local _, _, pending = self.emit(item.name, nil, item.time_ms, false, item)
+		if pending then return end
+		table.remove(self.shelf_reports, 1)
+	end
+end
+
 -- A full queue leaves one repeatable report on the caller's handle. Retrying
 -- it only attempts delivery. The local impression and cap are already recorded.
 local function report(self, state, name, occurred_at)
 	local retry = state.retry
 	if retry and retry.name ~= name then return false end
+	if state.shelf then self:retry_shelf_reports() end
 	local _, err, pending = self.emit(name, state.card, occurred_at, false, retry)
+	if pending and state.shelf then
+		if #self.shelf_reports < MAX_SHELF_REPORTS then
+			self.shelf_reports[#self.shelf_reports + 1] = pending
+		elseif self.dropped then
+			self.dropped()
+		end
+		return true
+	end
 	state.retry = pending
 	if pending then return false, "queue_full" end
 	if err == "stale" then state.closed = true; return false end
