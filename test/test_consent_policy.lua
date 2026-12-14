@@ -1902,6 +1902,43 @@ local function test_the_packaged_skill_snippets_compile()
 	assert_true(blocks >= 5, "the skill must still carry its snippets, found " .. blocks)
 end
 
+local function test_age_band_member_bounds()
+	local accent = string.char(195, 169)
+	local four_bytes = string.char(240, 159, 140, 141)
+	local spaces = " \t\r\n" .. string.char(194, 133, 194, 160, 225, 154, 128, 226, 128, 128,
+		226, 128, 138, 226, 128, 168, 226, 128, 169, 226, 128, 175, 226, 129, 159, 227, 128, 128)
+	for _, member in ipairs({ "vocabulary", "band" }) do
+		for _, case in ipairs({
+			{ "32 multibyte characters", four_bytes:rep(32), true },
+			{ "mixed characters", accent:rep(31) .. "a", true },
+			{ "33 characters", accent:rep(33), false },
+			{ "empty", "", false },
+			{ "ASCII spaces", " \t ", false },
+			{ "Unicode whitespace", spaces, false },
+			{ "surrounded content", spaces .. "a" .. spaces, true },
+			{ "truncated UTF-8", string.char(195), false },
+		}) do
+			reset()
+			next_response_body = plan()
+			local band = { vocabulary = "custom", band = "adult" }
+			band[member] = case[2]
+			local label = member .. ": " .. case[1]
+			local decision, calls = prepare(context({ age_band = band }))
+			assert_equal(calls, 1, label)
+			assert_equal(decision.regime, consent_policy.STRICT_OPT_IN, label)
+			assert_equal(#requests, case[3] and 1 or 0, label)
+			if case[3] then
+				assert_unsigned(decision, label)
+				assert_equal(json.decode(requests[1].body).age_band[member], case[2], label)
+			else
+				assert_equal(decision.reason, "invalid_request", label)
+			end
+		end
+	end
+end
+
+
+
 -- ⚠ THE CONTEXT'S age_band GETS THE SAME CLOSED KEY SET THE RESPONSE'S DOES.
 -- It was closed on the band the resolver sends back and left open on the one
 -- the caller sends — and this is the side that TRAVELS: an unread member here
@@ -3234,6 +3271,7 @@ local tests = {
 	test_a_signal_reason_is_always_from_the_vocabulary,
 	test_the_packaged_skill_snippets_compile,
 	test_the_context_age_bands_keys_are_closed,
+	test_age_band_member_bounds,
 	test_every_schema_object_has_a_closed_key_set,
 	test_an_unknown_offset_is_refused,
 	test_the_public_surface_is_prepare_and_invalidate,
