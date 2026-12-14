@@ -50,7 +50,7 @@ end
 function Actions:retry_shelf_reports()
 	while self.shelf_reports[1] do
 		local item = self.shelf_reports[1]
-		local _, _, pending = self.emit(item.name, nil, item.time_ms, false, item)
+		local _, _, pending = self.emit(item.name, nil, item.time_ms, false, item, true)
 		if pending then return end
 		table.remove(self.shelf_reports, 1)
 	end

@@ -7,6 +7,7 @@ report after queue pressure. Selection leaves the game's random stream
 untouched. The creative cache can recover from a damaged index.
 The built-in shelf keeps cards visible under queue pressure and retries
 deferred reports during foreground updates, including after dismissal.
+Automatic retries wait for an active session and do not extend its idle timer.
 
 ## AGENTS.md
 

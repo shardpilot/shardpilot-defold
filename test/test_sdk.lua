@@ -18838,7 +18838,7 @@ do
 		socket.now = 1795185600
 		local client = assert(sdk.new(config_mode_a({ platform = "android", source = "client",
 			promotions_enabled = true, app_url = "https://app.example.com", buffer_size = 4,
-			foreground_idle_timeout_seconds = 30, spool_enabled = false })))
+			foreground_idle_timeout_seconds = 30, session_timeout_seconds = 30, spool_enabled = false })))
 		local granted = mode ~= "unknown"
 		if granted then assert_true(client:set_consent(true)) end
 		local shown = 0
@@ -18942,7 +18942,7 @@ do
 			end
 			return delivered
 		end
-		if mode == "shelf" or mode == "dismissed" or mode == "shelf_withdraw" then
+		if mode == "shelf" or mode == "dismissed" or mode:match("^shelf_") then
 			local png = "\137PNG\13\10\26\10\0\0\0\13IHDR\0\0\0\2\0\0\0\3" .. string.rep("\0", 9)
 			local item = { kind = "shelf", title = "Example", placement_key = "more", promotion_key = "shelf-game",
 				promoted_game_key = "example", creative_version_id = "icon", store = "google_play", window = {basis = "utc"},
@@ -18970,6 +18970,38 @@ do
 					assert_true(client:set_consent(true))
 					client.promotions:tick()
 					assert_equal(#client.queue.items, 0)
+					return
+				end
+				if mode ~= "dismissed" then
+					assert_equal(#flush_reports(), 8)
+					if mode == "shelf_buffered" then fill() end
+					local prior = client.session.activity_ms
+					if mode == "shelf_focus" then
+						local previous = window
+						window = {WINDOW_EVENT_FOCUS_LOST = 1, WINDOW_EVENT_FOCUS_GAINED = 2}
+						client:on_window_event(1)
+						socket.now = socket.now + 40
+						client:on_window_event(2)
+						window = previous
+					else
+						if mode == "shelf_ended" then assert_true(client:session_end("logout")) end
+						socket.now = socket.now + (mode == "shelf_idle" and 40 or 25)
+						client:update(0.016)
+					end
+					if mode == "shelf_active" or mode == "shelf_buffered" then
+						assert_equal(client.session.activity_ms, prior, "shelf retry renewed activity")
+					else
+						assert_true(not client.session_active and not client.session, "shelf retry opened a session")
+						assert_equal(#actions.shelf_reports, 2)
+						assert_equal(#flush_reports(), 0)
+						assert_true(client:track("playing", {}))
+						client.promotions:tick()
+					end
+					local sent = flush_reports()
+					assert_equal(#sent, 2)
+					assert_equal(sent[1].event_name, "promotion_shown")
+					assert_equal(sent[2].event_name, "promotion_closed")
+					assert_equal(client.stats.dropped, drops)
 					return
 				end
 				for _ = 1, 20 do
@@ -19042,14 +19074,14 @@ do
 	end
 	local failures = {}
 	for _, mode in ipairs({"ordinary", "idle", "rollback", "unknown", "withdraw", "identity", "owed", "pressure",
-		"shelf", "dismissed", "shelf_withdraw"}) do
+		"shelf", "dismissed", "shelf_withdraw", "shelf_focus", "shelf_idle", "shelf_ended", "shelf_active", "shelf_buffered"}) do
 		local ok, err = pcall(scene, mode)
 		if not ok then failures[#failures + 1] = mode .. " " .. tostring(err) end
 	end
 	socket.gettime = old_clock
 	storage.reset()
 	assert_equal(#failures, 0, table.concat(failures, "; "))
-	print("Promotions delivery: 11 passed")
+	print("Promotions delivery: 16 passed")
 end)()
 end
 do

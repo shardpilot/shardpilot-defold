@@ -3669,7 +3669,8 @@ function Client:_new_promotions_actions(selection, open_url)
 		if enabled and self.ended_session then self.promotions:start_session(self.ended_session) end
 		return enabled
 	end
-	local function emit(name, card, time_ms, preview, retry)
+	local passive_refusals = {queue_full = true, session_inactive = true}
+	local function emit(name, card, time_ms, preview, retry, passive)
 		if retry and retry.epoch ~= self.promotion_epoch then return false, "stale" end
 		if not live() or self.consent_state ~= "granted" then return end
 		if retry and queue.size(self.queue) >= self.queue.limit and #self.owed_summaries >= MAX_OWED_SUMMARIES then
@@ -3678,14 +3679,17 @@ function Client:_new_promotions_actions(selection, open_url)
 		local terminal = name == "promotion_shown" or name == "promotion_closed"
 		local props = retry and retry.props or promotions_actions.properties(card, preview)
 		local ok, err, event, stream = self:enqueue_event(name, props, nil,
-			{ activity = true, promotion_ms = time_ms, retryable = terminal, retained_errors = queue_only_refusals })
+			{ activity = not passive, promotion_ms = time_ms, retryable = terminal,
+				retained_errors = passive and passive_refusals or queue_only_refusals })
+		-- A deferred shelf report waits for real activity to open a session.
+		if passive and err == "session_inactive" then return false, err, retry end
 		if terminal and err == "queue_full" then
 			-- Only reserve a fully built occurrence on a committed session.
 			-- Share the bounded snapshot drain without evicting other work.
 			if event and stream == self.session and #self.owed_summaries < MAX_OWED_SUMMARIES then
 				self:owe_summary(name, event, stream)
 				stream.last_event_ms = session_boundary_ms(stream, time_ms)
-				self:record_activity(clock.unix_ms())
+				if not passive then self:record_activity(clock.unix_ms()) end
 				return true
 			end
 			return false, err, retry or { name = name, time_ms = time_ms, epoch = self.promotion_epoch, props = props }
