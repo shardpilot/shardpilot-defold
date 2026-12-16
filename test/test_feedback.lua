@@ -119,4 +119,35 @@ assert(#sent==6 and prior==sent[6].operation_id)
 assert(sdk.set_consent("denied_forced_minor"))
 refused("consent_required",sdk.submit_feedback(labels))
 sdk.shutdown()
+
+-- The sender may withdraw consent before it answers. Even a later grant
+-- cannot revive its queued siblings or let that answer settle new work.
+storage.reset()
+local client, stale, withdrawn
+local delivered = {}
+client = assert(sdk.new(config(function(item, done)
+	delivered[#delivered + 1] = item.operation_id
+	if #delivered == 1 then
+		stale = done
+		withdrawn = client:set_consent(false)
+	else
+		stale(true)
+		done(#delivered == 3)
+	end
+end)))
+assert(client:set_consent(true))
+assert(client:submit_feedback(labels))
+assert(client:submit_feedback(labels))
+client:update(0)
+assert(withdrawn and #delivered == 1)
+assert(client:set_consent(true))
+local queued, fresh = client:submit_feedback(labels)
+assert(queued and fresh ~= delivered[1])
+client:update(0)
+now = now + 2
+client:update(0)
+now = now + 120
+client:update(0)
+assert(#delivered == 3 and delivered[2] == fresh and delivered[3] == fresh)
+client:shutdown()
 print("feedback categories, consent, retry, capacity and lifecycle passed")
