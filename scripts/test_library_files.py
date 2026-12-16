@@ -22,6 +22,16 @@ with tempfile.TemporaryDirectory(prefix="library-files-") as directory:
     complete = check()
     assert complete.returncode == 0, complete.stdout + complete.stderr
     print("complete candidate without revision module: PASS")
+    labels = fixture / "shardpilot/feedback.lua"
+    original = labels.read_text()
+    category = "\t\tbilling = true,"
+    assert original.count(category) == 1
+    for extra in [category, category + " -- raw_payload", "billing_code = true"]:
+        labels.write_text(original + "\n" + extra + "\n")
+        rejected = check()
+        assert rejected.returncode == 1 and "terms found" in rejected.stderr
+    labels.write_text(original)
+    print("feedback theme exception is exact and unique: PASS")
     live = fixture / "shardpilot/client.lua"
     live.unlink()
     missing = check()

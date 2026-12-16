@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Submit categorical feedback to a host callback after explicit consent. Retries
+  reuse the operation ID while the client stays open.
+
 - Count the optional consent policy age-band fields in Unicode code points and reject blank values before sending a request.
 
 - Recover a malformed Promotions media index using bounded storage slots and keep incomplete files unreadable.

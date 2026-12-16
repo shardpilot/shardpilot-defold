@@ -47,6 +47,7 @@ local capabilities = {
 	consent_policy_age_ads_rules = true,
 	promotions_shelf = true,
 	purchase_reference = true,
+	feedback = true,
 }
 
 function M.supports(capability)
@@ -59,6 +60,7 @@ local instance_methods = {
 	get_session_id = 0,
 	get_anonymous_id = 0,
 	get_purchase_reference = 0,
+	submit_feedback = 1,
 	fetch_purchase_reference = 1,
 	get_consent_state = 0,
 	set_consent = 2,
@@ -179,6 +181,10 @@ end
 
 function M.get_anonymous_id()
 	return value_from_default("get_anonymous_id")
+end
+
+function M.submit_feedback(labels)
+	return with_default("submit_feedback", labels)
 end
 
 function M.get_purchase_reference()
