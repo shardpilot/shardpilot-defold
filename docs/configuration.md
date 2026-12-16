@@ -365,6 +365,36 @@ Other failures include `not_initialized`, `disabled` and `unavailable`.
 Token-only clients cannot request references. On an independent instance,
 use `client:fetch_purchase_reference(callback)` and `client:get_purchase_reference()`.
 
+## Player feedback
+
+Check `sdk.supports("feedback")` before adding `feedback_sender` to your
+configuration. This optional client feature is absent from v0.23.0.
+Supply a function `feedback_sender(item, done)` that sends a copy to your
+own backend. Keep server credentials out of the game.
+
+After the player grants analytics consent, call
+`sdk.submit_feedback({theme_label = "usability", sentiment_label = "mixed"})`
+or `client:submit_feedback(labels)`. Non-objection alone is insufficient.
+Choose one theme from `performance`, `reliability`, `usability`, `accessibility`,
+`content`, `billing` or `other`. Optional `sentiment_label` accepts `positive`,
+`neutral`, `negative`, `mixed` or `unknown`. Optional `severity_label` accepts
+`low`, `medium`, `high`, `critical` or `unknown`. Other fields and free text
+are refused. The SDK adds only a UUIDv7 `operation_id`.
+
+`true, operation_id` means queued locally. A refusal returns `false, reason`.
+Keep calling `update(dt)`. It offers one item at a time, oldest first.
+Call `done(true)` on backend acknowledgement, `done("discard")` on permanent
+refusal or `done(false)` for a retry. An exception or missing answer by
+`http_timeout_seconds` also retries. The delay starts when the sender
+reports failure or the client detects a timeout. It doubles from one
+second to a maximum of 60 seconds. Deduplicate by operation ID
+within the same app and environment. Avoid recording the same action twice.
+
+The eight-item queue is memory-only. A full queue refuses new items with
+`queue_full`. Withdrawal, identity changes, shutdown or process exit discard
+pending items. An already submitted request cannot be recalled. Analytics
+flush and shutdown do not deliver feedback.
+
 ## Remote config
 
 - **`app_url`** (default `nil`, string). The base URL of

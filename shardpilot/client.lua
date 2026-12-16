@@ -17,6 +17,7 @@ local promotions_runtime = require "shardpilot.promotions_runtime"
 local queue = require "shardpilot.queue"
 local remote_config_mod = require "shardpilot.remote_config"
 local purchase = require "shardpilot.purchase_reference"
+local feedback = require "shardpilot.feedback"
 local sampling = require "shardpilot.sampling"
 local storage = require "shardpilot.storage"
 local transport = require "shardpilot.transport"
@@ -570,6 +571,7 @@ local config_keys = {
 	remote_config_attributes_enabled = true,
 	promotions_enabled = true,
 	purchase_reference_enabled = true,
+	feedback_sender = true,
 	promotions_placements = true,
 	promotions_store = true,
 	app_url = true,
@@ -756,6 +758,9 @@ local function validate_config(config, diagnostics)
 	if config.diagnostics ~= nil and type(config.diagnostics) ~= "function" then
 		return nil, "invalid_diagnostics"
 	end
+	if config.feedback_sender ~= nil and type(config.feedback_sender) ~= "function" then
+		return nil, "invalid_feedback_sender"
+	end
 	if config.spool_enabled ~= nil and type(config.spool_enabled) ~= "boolean" then
 		return nil, "invalid_spool_enabled"
 	end
@@ -809,6 +814,7 @@ local function validate_config(config, diagnostics)
 		remote_config_attributes_enabled = remote_config_attributes_enabled,
 		promotions_enabled = promotions_enabled,
 		purchase_reference_enabled = config.purchase_reference_enabled == true,
+		feedback_sender = config.feedback_sender,
 		diagnostics = diagnostics,
 		rejection_capacity = rejection_capacity,
 		batch_size = batch_size,
@@ -2319,6 +2325,7 @@ function Client:identify(user_id)
 		return false, "events_pending"
 	end
 	if identity_changed then
+		feedback.clear(self)
 		self:discard_promotion_retries()
 		purchase.invalidate(self)
 	end
@@ -2471,6 +2478,7 @@ function Client:set_anonymous_id(anonymous_id)
 		self.consent_superseded_unreadable_seq = 0
 	end
 	if self.anonymous_id ~= anonymous_id then
+		feedback.clear(self)
 		self:discard_promotion_retries()
 		purchase.invalidate(self)
 	end
@@ -2498,6 +2506,7 @@ function Client:get_anonymous_id()
 end
 
 Client.get_purchase_reference = purchase.get
+Client.submit_feedback = feedback.submit
 Client.fetch_purchase_reference = purchase.fetch
 
 function Client:record_non_objection(record, callback)
@@ -2861,6 +2870,7 @@ function Client:set_consent(decision, notice)
 		return false, "consent_outbox_full"
 	end
 	if not granted then
+		feedback.clear(self)
 		self:discard_promotion_retries()
 		self.delivery_epoch = self.delivery_epoch + 1
 	end
@@ -3944,6 +3954,7 @@ function Client:enqueue_event(event_name, props, context, fact, host_event, opti
 end
 
 function Client:update(dt)
+	feedback.tick(self)
 	purchase.poll(self)
 	non_objection_recording.poll(self)
 	if not self.initialized then
@@ -7526,6 +7537,7 @@ function Client:bounded_shutdown(timeout_seconds, callback)
 		callbacks = { callback },
 	}
 	self.closing = closing
+	feedback.clear(self)
 	purchase.poll(self)
 	self.promotions:close()
 	non_objection_recording.poll(self, "shutdown")
@@ -7655,6 +7667,7 @@ end
 -- be made durable yet; bounded_shutdown retries it until its deadline and then
 -- tears down regardless.
 function Client:shutdown()
+	feedback.clear(self)
 	self.promotions:close()
 	self.non_objection_closing = true
 	purchase.poll(self)
@@ -7900,6 +7913,7 @@ end
 -- code from now on), and a bounded flush still waiting ends with it: its
 -- events were delivered, refused, or left to the spool by the final flush.
 function Client:finish_teardown()
+	feedback.clear(self)
 	self.non_objection_closing = true
 	purchase.invalidate(self)
 	purchase.poll(self)
