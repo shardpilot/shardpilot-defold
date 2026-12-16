@@ -385,8 +385,9 @@ are refused. The SDK adds only a UUIDv7 `operation_id`.
 Keep calling `update(dt)`. It offers one item at a time, oldest first.
 Call `done(true)` on backend acknowledgement, `done("discard")` on permanent
 refusal or `done(false)` for a retry. An exception or missing answer by
-`http_timeout_seconds` also retries. The interval between attempts doubles
-from one second to a maximum of 60 seconds. Deduplicate by operation ID
+`http_timeout_seconds` also retries. The delay starts when the sender
+reports failure or the client detects a timeout. It doubles from one
+second to a maximum of 60 seconds. Deduplicate by operation ID
 within the same app and environment. Avoid recording the same action twice.
 
 The eight-item queue is memory-only. A full queue refuses new items with

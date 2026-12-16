@@ -78,7 +78,10 @@ function M.tick(c)
 		if result == true or result == "discard" then
 			table.remove(queue, 1)
 		else
-			head.retry_at = now + head.delay * 1000
+			-- Block a reentrant update while sampling the host clock. A slow
+			-- sender must still wait the full delay after a failure or timeout.
+			head.retry_at = math.huge
+			head.retry_at = clock.unix_ms() + head.delay * 1000
 			head.delay = math.min(60, head.delay * 2)
 		end
 	end

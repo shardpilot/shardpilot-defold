@@ -58,16 +58,25 @@ local keys=0
 for _ in pairs(sent[1]) do keys=keys+1 end
 assert(keys==4 and requests==before)
 sent[1].theme_label="mutated"
+now = now + 2 -- A slow answer outlasts the initial one-second delay.
 replies[1](false)
 c:update(0)
-assert(#sent==1)
-now=now+2
+assert(#sent == 1, "slow refusal retried immediately")
+now = now + 0.5
+c:update(0)
+assert(#sent == 1, "first delay ended too early")
+now = now + 0.5
 c:update(0)
 assert(#sent==2 and sent[2].theme_label=="reliability" and sent[2].operation_id==op)
 replies[1](true)
 now=now+120
 c:update(0)
-now=now+120
+c:update(0)
+assert(#sent == 2, "timeout retried immediately")
+now = now + 1
+c:update(0)
+assert(#sent == 2, "timeout did not double the delay")
+now = now + 1
 c:update(0)
 assert(#sent==3 and sent[3].operation_id==op)
 replies[2](true)
