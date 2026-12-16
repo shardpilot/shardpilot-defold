@@ -82,8 +82,16 @@ if grep -RInE 'sys\.save|sys\.load|sys\.get_save_file' --exclude=storage.lua sha
   exit 1
 fi
 
-if grep -RInE 'provider_payload|raw_payload|prompt|completion|access_token|github_token|billing' shardpilot examples; then
-  echo "forbidden raw/provider/model/token/billing terms found outside boundary docs" >&2
+# The category is a single literal in the feedback theme set. Keep blocking
+# every other occurrence, including a second copy or a suffix on that line.
+if matches=$(grep -RInE 'provider_payload|raw_payload|prompt|completion|access_token|github_token|billing' shardpilot examples); then
+  if ! awk '/^shardpilot\/feedback[.]lua:[0-9]+:\t\tbilling = true,$/ && !seen++ {next}
+            {print; bad=1} END {exit bad}' <<< "$matches"; then
+    echo "forbidden raw/provider/model/token/billing terms found outside boundary docs" >&2
+    exit 1
+  fi
+elif [[ $? -ne 1 ]]; then
+  echo "could not check library boundary" >&2
   exit 1
 fi
 
