@@ -10,7 +10,6 @@ required_files=(
   game.project
   shardpilot/sdk.lua
   shardpilot/client.lua
-  shardpilot/feedback.lua
   shardpilot/envelope.lua
   shardpilot/envelope_platform.lua
   shardpilot/queue.lua
