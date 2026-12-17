@@ -25,8 +25,8 @@ IDs attach only while their durable link is recorded; revocation removes it firs
   a local stack you run yourself. Which endpoints are available today is stated
   under Configuration below and in [`docs/configuration.md`](docs/configuration.md);
   read that before configuring a hosted deployment.
-- **Version `0.23.0`.** `game.project`, `shardpilot/version.lua`, and the top
-  [`CHANGELOG.md`](CHANGELOG.md) entry all report `v0.23.0`; the `v0.23.0` tag
+- **Version `0.24.0`.** `game.project`, `shardpilot/version.lua`, and the top
+  [`CHANGELOG.md`](CHANGELOG.md) entry all report `v0.24.0`; the `v0.24.0` tag
   is created by the owner after the version-bump merge (pending until then).
 
 ## What it does
@@ -147,11 +147,11 @@ include_dirs = shardpilot
 
 The recommended path today is to vendor the `shardpilot/` directory into your
 project. Alternatively, pin the repo as a Defold library dependency to a
-published tag's source archive — after owner tagging, the latest tag is `v0.23.0`:
+published tag's source archive — after owner tagging, the latest tag is `v0.24.0`:
 
 ```ini
 [project]
-dependencies#0 = https://github.com/shardpilot/shardpilot-defold/archive/refs/tags/v0.23.0.zip
+dependencies#0 = https://github.com/shardpilot/shardpilot-defold/archive/refs/tags/v0.24.0.zip
 ```
 
 Note that no packaged release ZIP asset is attached to any GitHub Release yet —
@@ -1982,10 +1982,12 @@ country, and have the workspace owner’s active acceptance for this basis.
 A publishable-key `401` is terminal; a token-provider `401` refreshes and retries.
 Feature-detect admission support with `supports("analytics_non_objection")`.
 
-Only a valid recorded ACK opens future ordinary analytics in the current process.
-`get_consent_state()` remains `"unknown"`; experiments, ad revenue, remote-config
-targeting and durable event spooling retain their explicit-grant rules. Before
-ACK, events and samples are refused rather than retained. A new recording call,
+A valid recorded ACK opens future ordinary analytics in the current process,
+including revenue recorded with `track_ad_impression_revenue`. The server checks
+each event independently. This acknowledgement gives no permission to target ads.
+`get_consent_state()` remains `"unknown"`. Experiments, remote-config targeting
+and durable event spooling still require an explicit grant. Before the ACK,
+the SDK drops events and samples. A new recording call,
 identity/scope change or denial closes the old basis; a denial purges its work.
 Shutdown immediately stops new host activity and drains already-admitted work
 within its bound. Teardown and relaunch require a fresh host call and ACK.

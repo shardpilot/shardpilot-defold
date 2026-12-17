@@ -1056,5 +1056,7 @@ durable capture. An explicit grant enables the normal spool behavior. Receipt du
 independent of the event spool; restored records park until a fresh matching
 host call. Bounded shutdown rejects new host activity while draining previously
 admitted work within its deadline. After relaunch a fresh host call and ACK are
-required. Experiments, ad revenue, remote-config targeting and diagnostics retain
-their existing controls.
+required. Use `track_ad_impression_revenue` after an explicit analytics grant
+or a valid current ACK. A refusal or a new recording discards pending revenue
+from the old recording. Experiments, remote-config targeting and diagnostics
+retain their existing controls.

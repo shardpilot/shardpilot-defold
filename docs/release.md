@@ -1,7 +1,7 @@
 # Release
 
 Each SDK version is published as the matching Git tag and GitHub Release. The in-tree version sets the intended tag and release
-(currently `v0.23.0` for both). The owner publishes them after the release checks. This is an early alpha
+(currently `v0.24.0` for both). The owner publishes them after the release checks. This is an early alpha
 pre-release: the API is unstable and may change before v1.
 
 **Tag lag is normal, and the version above leads the tag.** In-tree version
@@ -35,6 +35,17 @@ cd /tmp/tagcheck && ./scripts/check_public_surface.sh   # must exit 0
 
 This is a procedure, not a gate, and it is written down here because that is
 the honest description of it — the run before the push is the whole control.
+
+## v0.24.0 release notes
+
+Use `track_ad_impression_revenue` after an analytics grant or a current
+non-objection acknowledgement. Device non-objection recording requires
+server-side enablement. Test that a denial or replacement drops queued
+impressions and that experiments still require an explicit grant.
+
+To collect [categorical feedback](configuration.md#player-feedback), configure
+a host callback and obtain explicit analytics consent. Verify that retries
+reuse the operation ID while the client stays open.
 
 ## v0.23.0 release notes
 
