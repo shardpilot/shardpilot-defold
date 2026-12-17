@@ -3790,10 +3790,9 @@ function Client:enqueue_event(event_name, props, context, fact, host_event, opti
 	end
 	-- A grant or a fresh server non-objection ACK permits FUTURE ordinary
 	-- events only. Before either, refuse before session, sample or queue work.
-	-- Protected experiment and ad-revenue producers still require a grant.
+	-- Experiment facts still require a grant.
 	if not self:analytics_admitted() or (self.consent_state ~= "granted"
-		and (event_name == "ad_impression_revenue" or event_name == "experiment_exposure"
-			or event_name == "experiment_outcome")) then
+		and (event_name == "experiment_exposure" or event_name == "experiment_outcome")) then
 		return self:_record_refusal("consent_unknown", fact)
 	end
 	local admission_basis = self.consent_state == "granted" and "consent" or "advisory_non_objection"

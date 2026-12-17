@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## v0.24.0 — 2026-12-18
+
+- Report ad impression revenue after an analytics grant or a current, acknowledged
+  non-objection. A refusal or replacement discards queued impressions from the
+  old recording. Device non-objection recording requires server-side enablement.
+
 - Submit [categorical feedback](docs/configuration.md#player-feedback)
   to a host callback after explicit consent. Retries
   reuse the operation ID while the client stays open.

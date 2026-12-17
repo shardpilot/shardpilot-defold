@@ -599,9 +599,10 @@ The return value reports acceptance for recording, not admission. The bounded
 callback reports `(true, nil, acknowledgement)` only after a valid server ACK
 for the same current host decision, identity and scope. Pending, failed or malformed replies keep the
 basis closed. Events and runtime samples before ACK are dropped at creation;
-only future ordinary events, session lifecycle and perf/network samples open.
-Consent still reads `unknown` and no consent-grant result is counted. Experiment
-assignment/facts, ad revenue, remote-config identity/attributes and diagnostics
+the SDK admits future ordinary events, including ad impression revenue, along
+with session lifecycle and perf/network samples. Reporting revenue gives no
+permission to target ads. Consent still reads `unknown` and the SDK counts no
+grant. Experiment assignment/facts, remote-config identity/attributes and diagnostics
 keep their own existing rules. No record is written implicitly by init, prepare,
 rendering, tracking or a restored file.
 

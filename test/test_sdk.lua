@@ -18465,8 +18465,10 @@ end)()
 			answer(1); settled(calls, true); assert_equal(h:get_consent_state(), "unknown")
 			assert_equal(c:snapshot().consent_recorded, 0); assert_true(h:track("after_device_ack"))
 			local durable, code = h:persist(); assert_equal(durable, false); assert_equal(code, "non_objection_memory_only")
-			assert_equal(h:track_ad_impression_revenue("impression", "network", 1, "USD"), false)
-			assert_true(h:flush(2)); assert_equal(#requests, 2); event_ack(answer, 2); h:update(0)
+			assert_true(h:track_ad_impression_revenue("impression", "network", 1, "USD"))
+			assert_true(h:flush(2)); assert_equal(#requests, 2)
+			assert_contains(requests[2].body, '"event_name":"ad_impression_revenue"')
+			event_ack(answer, 2); h:update(0)
 			assert_true(c:snapshot().published > 0)
 			assert_true(h:set_consent(false)); assert_equal(h:get_consent_state(), "denied")
 			assert_equal(h:track("after_device_denial"), false)
@@ -18623,12 +18625,47 @@ end)()
 		assert_equal(h:track("decoder_old_ack"), false); assert_equal(c.non_objection_admission, nil)
 		answer(2); settled(current, true); assert_true(h:track("decoder_current_ack"))
 	end)
+	for _, cause in ipairs({ "identity", "denial", "minor", "replacement" }) do
+		scene("revenue retires with its recording " .. cause, function(start, answer)
+			local h, c = public_client()
+			local function revenue(id) return h:track_ad_impression_revenue(id, "network", 1, "USD") end
+			local size = require("shardpilot.queue").size
+			start(h)
+			local ok, code = revenue("pre-ack")
+			assert_equal(ok, false); assert_equal(code, "consent_unknown"); assert_equal(size(c.queue), 0)
+			answer(1); assert_true(revenue("retired-impression")); assert_true(size(c.queue) > 0)
+			local expected = "consent_unknown"
+			if cause == "identity" then assert_true(h:identify("different-user"))
+			elseif cause == "replacement" then
+				local value = record(); value.notice_version = "notice-2"; start(h, value)
+			else
+				local decision = false
+				if cause == "minor" then decision = "denied_forced_minor" end
+				assert_true(h:set_consent(decision)); expected = "consent_denied"
+			end
+			assert_equal(size(c.queue), 0)
+			ok, code = revenue("stale-impression")
+			assert_equal(ok, false); assert_equal(code, expected)
+			if cause == "replacement" then
+				answer(2); assert_true(revenue("fresh-impression")); assert_true(h:flush(2))
+				assert_contains(requests[3].body, "fresh-impression"); event_ack(answer, 3)
+			else
+				h:flush(2)
+			end
+			for _, request in ipairs(requests) do
+				assert_not_contains(request.body, "retired-impression")
+				assert_not_contains(request.body, "stale-impression")
+			end
+		end)
+	end
 	scene("protected consumers still need explicit consent", function(start, answer)
 		local h, c = public_client(config({ app_url = "https://config.example.invalid", publishable_key = "sp_ingest_publishable_key",
 			experiments_enabled = true, remote_config_enabled = true, flush_interval_seconds = 9999 }))
 		start(h); answer(1)
-		local ok, code = h:track_ad_impression_revenue("valid-impression", "valid-network", 1, "USD")
-		assert_equal(ok, false); assert_equal(code, "consent_unknown")
+		for _, name in ipairs({ "ad_impression_revenue", "app.ad_impression_revenue" }) do
+			local ok, code = h:track(name)
+			assert_equal(ok, false); assert_equal(code, "reserved_event_name")
+		end
 		local fetched
 		h:fetch_experiment_assignment_with_age_band("basis_experiment", "adult", {}, function(result) fetched = result end)
 		assert_equal(fetched.error, "consent_unknown"); assert_equal(#requests, 1)
