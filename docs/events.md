@@ -169,20 +169,19 @@ but wrap that call.
 Game-specific event names should be sent through the generic `track()` call
 from your own integration code; they are not hardcoded SDK core behavior.
 
-All of the above is **consent-first**: no event — helper-emitted or
-`track()`-ed — is enqueued, spooled, or sent until an explicit
-`set_consent(true)`. While the decision is still `unknown` the call returns
-`false, "consent_unknown"` and the event is dropped, not held; after a denial
-— `set_consent(false)` or the band-forced
-`set_consent("denied_forced_minor")`, which every analytics gate treats
-identically — it returns `false, "consent_denied"`. Runtime samples feeding
-`perf_summary` and `network_summary` follow the same rule: `observe_ping_ms`
-/ `observe_disconnect` / frame sampling are dropped at the source while the
-pipeline is closed, and a denial resets the samplers — a summary emitted
-after a grant carries granted-period activity only. Consent receipts are not
-events: they post to their own `/v1/consent` endpoint from a durable outbox
-(see `docs/privacy.md`) and are the one permitted wire transmission while
-the pipeline is closed by an explicit decision.
+Ordinary analytics, including `track_ad_impression_revenue()`, require an
+analytics grant or a [current server acknowledgement of non-objection](privacy.md#non-objection-recording).
+The acknowledgement admits only future events in this process. Consent stays
+`unknown`. These events remain memory-only, even after a later grant. A new
+recording or a refusal discards pending events from the old recording.
+Experiments and the offline spool described below require an explicit grant.
+
+Without either basis, tracking drops the event and returns
+`false, "consent_unknown"`. After `set_consent(false)` or
+`set_consent("denied_forced_minor")`, it returns `false, "consent_denied"`.
+Frame, ping and disconnect samples also stop while admission is closed.
+Denial resets the samplers. Consent receipts use a separate durable outbox
+and can still reach `/v1/consent` while analytics is closed.
 
 ## Offline durability
 

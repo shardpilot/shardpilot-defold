@@ -71,7 +71,7 @@ sends all eight categories. Names below have the prefix
 | `DeviceID` | Persistent SDK-generated per-app anonymous/client ID in events, consent receipts or explicit configuration fetches; experiment subject ID when experiments are enabled. These are not IDFA or IDFV. | `Analytics`, `AppFunctionality`, `ProductPersonalization` (configured variant/targeting use) |
 | `UserID` | Host-supplied `identify(user_id)` on events, or a verified account actor for consent where configured. | `Analytics`, `AppFunctionality` |
 | `ProductInteraction` | Sessions, screens, progression, host interaction events, enabled experiment exposure/outcome events and interaction breadcrumbs. | `Analytics` |
-| `AdvertisingData` | Host-called ad-impression telemetry: impression/network/placement/format/revenue/currency, admitted under analytics consent. | `Analytics` |
+| `AdvertisingData` | Host-reported ad impressions (impression, network, placement, format, revenue and currency) after an analytics grant or a current server acknowledgement of non-objection. | `Analytics` |
 | `PerformanceData` | Frame/performance summaries after a granted active session and host updates. | `Analytics`, `AppFunctionality` |
 | `OtherDiagnosticData` | Ping/disconnect summaries and technical OS/build/module context when included in telemetry or diagnostics. | `Analytics`, `AppFunctionality` |
 | `CrashData` | Native dump, Lua/manual exception, stack and bounded crash context after separate crash initialization, while enabled. | `Analytics`, `AppFunctionality` |
@@ -106,7 +106,10 @@ against what your service actually does with each type.
 
 - Importing a module does not initialize its clients. A fresh analytics client
   creates/persists a random anonymous ID and starts with unknown consent.
-  Analytics events require a grant; a stored grant can resume collection.
+  A stored analytics grant can resume collection. A current server acknowledgement
+  of non-objection also admits future ordinary analytics, including ad impression
+  revenue, in memory for this process. Experiments and durable event spooling
+  still require an explicit grant.
   Denial stops the analytics event path. Local persistence alone differs from
   off-device collection.
 - Explicit consent decisions and retained receipts still transmit actor identity
