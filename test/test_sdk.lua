@@ -18998,6 +18998,38 @@ do
 			assert_true(view:update(context) and visible)
 			client.promotions:tick()
 			assert_true(visible and removed == 0)
+			if mode == "shelf_late_dismiss" then
+				assert_equal(#actions.shelf_reports, 1)
+				local shown_at = actions.shelf_reports[1].time_ms
+				-- Free room for the session end without ticking the shelf.
+				assert_equal(#flush_reports(), 8)
+				assert_true(client:session_end("logout"))
+				assert_equal(#flush_reports(), 0)
+				socket.now = socket.now + 2
+				assert_true(view:dismiss() and not visible)
+				assert_equal(#flush_reports(), 0, "close overtook the deferred impression")
+				client.promotions:tick()
+				assert_true(not client.session_active and not client.session, "dismissal reopened the session")
+				assert_equal(#actions.shelf_reports, 2)
+				assert_equal(actions.shelf_reports[1].time_ms, shown_at)
+				assert_equal(actions.shelf_reports[2].time_ms, socket.now * 1000)
+				socket.now = socket.now + 3
+				assert_true(client:track("playing", {}))
+				local activity = client.session.activity_ms
+				socket.now = socket.now + 1
+				client.promotions:tick()
+				client.promotions:tick()
+				assert_equal(client.session.activity_ms, activity, "retry renewed the session")
+				local sent = flush_reports()
+				assert_equal(#sent, 2)
+				assert_equal(sent[1].event_name, "promotion_shown")
+				assert_equal(sent[2].event_name, "promotion_closed")
+				assert_equal(sent[1].session_id, sent[2].session_id)
+				assert_true(sent[1].event_ts <= sent[2].event_ts)
+				assert_equal(#actions.shelf_reports, 0)
+				assert_equal(client.stats.dropped, drops)
+				return
+			end
 			if mode ~= "shelf" then
 				assert_true(view:dismiss() and not visible)
 				assert_equal(#actions.shelf_reports, 2)
@@ -19111,14 +19143,15 @@ do
 	end
 	local failures = {}
 	for _, mode in ipairs({"ordinary", "idle", "rollback", "unknown", "withdraw", "identity", "owed", "pressure",
-		"shelf", "dismissed", "shelf_withdraw", "shelf_focus", "shelf_idle", "shelf_ended", "shelf_active", "shelf_buffered"}) do
+		"shelf", "dismissed", "shelf_withdraw", "shelf_focus", "shelf_idle", "shelf_ended", "shelf_active", "shelf_buffered",
+		"shelf_late_dismiss"}) do
 		local ok, err = pcall(scene, mode)
 		if not ok then failures[#failures + 1] = mode .. " " .. tostring(err) end
 	end
 	socket.gettime = old_clock
 	storage.reset()
 	assert_equal(#failures, 0, table.concat(failures, "; "))
-	print("Promotions delivery: 16 passed")
+	print("Promotions delivery: 17 passed")
 end)()
 end
 do

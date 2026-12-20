@@ -3692,7 +3692,10 @@ function Client:_new_promotions_actions(selection, open_url)
 		return enabled
 	end
 	local passive_refusals = {queue_full = true, session_inactive = true}
-	local function emit(name, card, time_ms, preview, retry, passive)
+	local function snapshot(name, time_ms, props)
+		return { name = name, time_ms = time_ms, epoch = self.promotion_epoch, props = props }
+	end
+	local function emit(name, card, time_ms, preview, retry, delivery)
 		if retry and retry.epoch ~= self.promotion_epoch then return false, "stale" end
 		if not live() or self.consent_state ~= "granted" then return end
 		if retry and queue.size(self.queue) >= self.queue.limit and #self.owed_summaries >= MAX_OWED_SUMMARIES then
@@ -3700,6 +3703,11 @@ function Client:_new_promotions_actions(selection, open_url)
 		end
 		local terminal = name == "promotion_shown" or name == "promotion_closed"
 		local props = retry and retry.props or promotions_actions.properties(card, preview)
+		if delivery == "defer" then
+			-- Freeze the new occurrence behind the waiting shelf reports without opening a session.
+			return false, nil, snapshot(name, time_ms, props)
+		end
+		local passive = delivery == "passive"
 		local ok, err, event, stream = self:enqueue_event(name, props, nil,
 			{ activity = not passive, promotion_ms = time_ms, retryable = terminal,
 				retained_errors = passive and passive_refusals or queue_only_refusals })
@@ -3714,7 +3722,7 @@ function Client:_new_promotions_actions(selection, open_url)
 				if not passive then self:record_activity(clock.unix_ms()) end
 				return true
 			end
-			return false, err, retry or { name = name, time_ms = time_ms, epoch = self.promotion_epoch, props = props }
+			return false, err, retry or snapshot(name, time_ms, props)
 		end
 		return ok, err
 	end

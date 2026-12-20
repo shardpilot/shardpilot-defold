@@ -529,7 +529,9 @@ Forward context changes to the controller and dismiss it when removing the GUI c
 
 Queue pressure does not hide rendered cards. If the queue and shared snapshot buffer fill up, the built-in shelf
 retains up to 40 shown and closed reports in memory and retries them in order on foreground updates, even after
-dismissal. Automatic retries never start or extend a session. If no session is active, they wait for player activity.
+dismissal. If the session ends before an impression can be sent, dismissing the shelf keeps the close behind
+that impression even when queue space becomes available. Automatic retries never start or extend a session.
+If no session is active, they wait for player activity.
 Further reports can be dropped at that limit. Changing identity, withdrawing consent or shutting down
 clears the shelf retry buffer.
 
