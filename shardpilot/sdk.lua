@@ -27,6 +27,7 @@ local capabilities = {
 	-- set_consent accepts the "denied_forced_minor" decision (an age-gate-
 	-- forced denial whose receipt records reason = "denied_forced_minor").
 	consent_state_denied_forced_minor = true,
+	play_install_referrer = true,
 	-- Engine builds do not declare a schema-set revision.
 	schema_revision_declaration = false,
 	-- The experiment-assignment consumer exists: the config knob
@@ -64,6 +65,7 @@ local instance_methods = {
 	fetch_purchase_reference = 1,
 	get_consent_state = 0,
 	set_consent = 2,
+	set_play_attribution_consent = 4,
 	record_non_objection = 2,
 	fetch_remote_config = 1,
 	set_remote_config_attributes = 1,
@@ -207,6 +209,10 @@ end
 -- receipt records. See docs/privacy.md.
 function M.set_consent(decision, notice)
 	return with_default("set_consent", decision, notice)
+end
+
+function M.set_play_attribution_consent(granted, choice_id, policy_version, evidence_ref)
+	return with_default("set_play_attribution_consent", granted, choice_id, policy_version, evidence_ref)
 end
 
 -- The host independently establishes eligibility. Only a valid server ACK opens
