@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Add [Google Play install attribution](docs/configuration.md#google-play-install-attribution)
+  through an optional Android bridge. It defaults to off and requires a
+  separate permission and server enablement. Device non-objection recording
+  also requires server-side enablement.
+
 ## v0.24.0 — 2026-12-18
 
 - Report ad impression revenue after an analytics grant or a current, acknowledged

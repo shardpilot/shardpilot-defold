@@ -346,6 +346,64 @@ Both credentials are allowed with `app_url` or explicit client purchase referenc
 Setting `app_url` requires a publishable key even in Mode B (`remote_config_publishable_key_required`).
 The `publishable_key` authenticates remote config, experiment assignments, enabled Promotions lineup requests and purchase reference requests.
 
+## Google Play install attribution
+
+This option defaults to off. Enable it only for Android builds that collect a
+separate cross-source attribution choice. Analytics permission, non-objection
+and region settings never grant this permission. The server must accept
+attribution decisions and install signals for the app.
+
+1. Use the SDK source revision matching your Lua dependency. Copy
+   `optional/play_install/` from that source tree into the game project as
+   `play_install/` next to `game.project`. Keep the manifest, source and
+   Android files together. The ordinary library dependency stays pure Lua.
+   This [native extension](https://defold.com/manuals/extensions/) uses
+   Defold 1.14.2 headers and adds Google's
+   [Install Referrer library](https://developer.android.com/google/play/installreferrer/library)
+   2.2 to the Android build.
+2. Configure the client with an HTTPS ingest origin, the app's publishable
+   key and `play_install_referrer_enabled = true`. Use client source and
+   omit the token provider. Keep the same anonymous ID for the installation.
+   Supply `app_version` and `app_build` to identify the first permitted open.
+3. Persist the player's choice in the game. Use a fresh opaque ID for each
+   decision. Each reference starts with an ASCII letter or digit and uses
+   up to 128 ASCII letters, digits, periods, underscores or hyphens. Keep
+   personal data out of references. For a grant, supply the policy version
+   and an opaque reference to the recorded evidence.
+
+```lua
+local function apply_choice(client, choice)
+    if choice.granted == true then
+        return client:set_play_attribution_consent(true, choice.id, choice.policy_version, choice.evidence_ref)
+    elseif choice.granted == false then
+        return client:set_play_attribution_consent(false, choice.id)
+    end
+end
+```
+
+On withdrawal, call the method immediately with the new denial. With the default
+client use `shardpilot.set_play_attribution_consent(...)`. A true result
+means local acceptance. Keep calling `update(dt)` to deliver the decision.
+After each launch, reassert the current choice with its original references.
+On a local failure retain and retry that choice. A refused withdrawal stays
+pending until a receipt confirms purge completion. Reassert the denial after
+correcting any configuration problem, before recording another grant.
+
+The SDK waits for a matching grant receipt before contacting Play. It
+reports one first-open ID and UTC time, anonymous actor, optional release
+labels, grant receipt and Play result. Only the `token` result includes
+`sp_token`. Other results are `empty`, `label`, `google_click`, `partner_data`,
+`malformed`, `not_supported` and `read_failed`. The report can include Play
+server install and click times. It excludes the raw query, advertising IDs,
+click IDs, partner payloads and location.
+
+Transient errors and throttling back off across launches. An
+`attribution_not_enabled` decision response keeps the choice pending.
+A new grant for a pending install replaces its receipt while preserving
+the original ID, time, release labels, Play result and retry deadline.
+Grant retries and reporting expire 72 hours after the first permitted open.
+Withdrawal cancels the read, drops the pending install and has no such expiry.
+
 ## Purchase references
 
 Set `purchase_reference_enabled = true` for a client with a publishable key. After granting analytics consent for the anonymous installation, call `sdk.fetch_purchase_reference(callback)` before checkout.

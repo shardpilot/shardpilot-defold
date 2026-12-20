@@ -19625,3 +19625,5 @@ end
 	storage.reset(); reset()
 	print("Purchase references passed")
 end)()
+
+require("test.play_install_cases")(config_mode_a)

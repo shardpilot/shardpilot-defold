@@ -12,6 +12,7 @@ local header_identity = require "shardpilot.header_identity"
 local id = require "shardpilot.id"
 local random = require "shardpilot.random"
 local platform = require "shardpilot.platform"
+local play = require "shardpilot.play_install"
 local promotions_actions = require "shardpilot.promotions_actions"
 local promotions_runtime = require "shardpilot.promotions_runtime"
 local queue = require "shardpilot.queue"
@@ -566,6 +567,7 @@ local config_keys = {
 	flush_interval_seconds = true,
 	ingest_url = true,
 	platform = true,
+	play_install_referrer_enabled = true,
 	http_timeout_seconds = true,
 	rejection_capacity = true,
 	remote_config_attributes_enabled = true,
@@ -790,6 +792,12 @@ local function validate_config(config, diagnostics)
 		and type(config.consent_kind_emission_enabled) ~= "boolean" then
 		return nil, "invalid_consent_kind_emission_enabled"
 	end
+	if config.play_install_referrer_enabled ~= nil and type(config.play_install_referrer_enabled) ~= "boolean" then
+		return nil, "invalid_play_install_referrer_enabled"
+	end
+	if config.play_install_referrer_enabled and config.anonymous_id ~= nil and not valid_identity(config.anonymous_id) then
+		return nil, "invalid_anonymous_id"
+	end
 	if config.request_compression_enabled ~= nil
 		and type(config.request_compression_enabled) ~= "boolean" then
 		return nil, "invalid_request_compression_enabled"
@@ -807,6 +815,7 @@ local function validate_config(config, diagnostics)
 		consent_kind_emission_enabled = config.consent_kind_emission_enabled ~= false,
 		request_compression_enabled = config.request_compression_enabled ~= false,
 		platform = resolve_envelope_platform(config, diagnostics),
+		play_install_referrer_enabled = config.play_install_referrer_enabled == true,
 		transport = config.transport,
 		token_provider = config.token_provider,
 		publishable_key = has_publishable_key and config.publishable_key or nil,
@@ -2478,6 +2487,7 @@ function Client:set_anonymous_id(anonymous_id)
 		self.consent_superseded_unreadable_seq = 0
 	end
 	if self.anonymous_id ~= anonymous_id then
+		play.stop(self)
 		feedback.clear(self)
 		self:discard_promotion_retries()
 		purchase.invalidate(self)
@@ -2505,6 +2515,7 @@ function Client:get_anonymous_id()
 	return self.anonymous_id
 end
 
+Client.set_play_attribution_consent = play.begin
 Client.get_purchase_reference = purchase.get
 Client.submit_feedback = feedback.submit
 Client.fetch_purchase_reference = purchase.fetch
@@ -2824,6 +2835,7 @@ function Client:set_consent(decision, notice)
 		return false, "invalid_consent"
 	end
 	local granted = next_state == "granted"
+	if not granted then play.revoke(self) end
 	if not granted and self.flush_drains[1] then
 		-- A revocation removes held events: a bounded flush whose deadline
 		-- already passed answers first, as of now, so the purge cannot make
@@ -3953,6 +3965,7 @@ function Client:enqueue_event(event_name, props, context, fact, host_event, opti
 end
 
 function Client:update(dt)
+	play.tick(self)
 	feedback.tick(self)
 	purchase.poll(self)
 	non_objection_recording.poll(self)
@@ -7536,6 +7549,7 @@ function Client:bounded_shutdown(timeout_seconds, callback)
 		callbacks = { callback },
 	}
 	self.closing = closing
+	play.stop(self)
 	feedback.clear(self)
 	purchase.poll(self)
 	self.promotions:close()
@@ -7666,6 +7680,7 @@ end
 -- be made durable yet; bounded_shutdown retries it until its deadline and then
 -- tears down regardless.
 function Client:shutdown()
+	play.stop(self)
 	feedback.clear(self)
 	self.promotions:close()
 	self.non_objection_closing = true
@@ -7912,6 +7927,7 @@ end
 -- code from now on), and a bounded flush still waiting ends with it: its
 -- events were delivered, refused, or left to the spool by the final flush.
 function Client:finish_teardown()
+	play.stop(self)
 	feedback.clear(self)
 	self.non_objection_closing = true
 	purchase.invalidate(self)

@@ -1838,6 +1838,22 @@ function M.consent_outbox_is_durable(scope)
 	return save_path(spool_namespace(scope), "consent-outbox") ~= nil
 end
 
+-- One Play record per actor and ingestion scope. Use a string payload:
+-- sys.save numbers alone cannot preserve a millisecond timestamp.
+function M.load_play(scope, key)
+	local path = save_path(namespace(scope), "play-" .. key)
+	if not path then return nil end
+	local ok, record = pcall(sys.load, path)
+	if ok and type(record) == "table" then return record end
+end
+
+function M.save_play(scope, key, record)
+	local path = save_path(namespace(scope), "play-" .. key)
+	if not path then return false end
+	local ok, saved = pcall(sys.save, path, record)
+	return ok and saved == true
+end
+
 local function promotion_path(scope, name)
 	return save_path(scope and namespace(scope) or "shardpilot.promotions", "promotion-" .. name)
 end
