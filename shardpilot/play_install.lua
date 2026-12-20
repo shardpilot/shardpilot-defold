@@ -157,6 +157,7 @@ local function answer(job, flight, response)
 	job.flight = nil
 	local now, r = clock.unix_ms(), job.record
 	if expired(job, now) then return finish(job) end
+	if now >= flight.deadline then return retry(job, now) end
 	response = type(response) == "table" and response or {}
 	local status, body = tonumber(response.status) or 0, response.response
 	local consent = r.phase == "choice"

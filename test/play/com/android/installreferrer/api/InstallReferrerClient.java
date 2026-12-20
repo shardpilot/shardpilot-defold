@@ -1,6 +1,7 @@
 package com.android.installreferrer.api;
 
 import android.content.Context;
+import java.util.concurrent.CountDownLatch;
 
 public final class InstallReferrerClient {
     public interface InstallReferrerResponse {
@@ -9,7 +10,8 @@ public final class InstallReferrerClient {
     }
 
     public static InstallReferrerStateListener listener;
-    public static int reads, closes;
+    public static volatile int reads, closes;
+    public static CountDownLatch entered, release, ended;
     public static boolean readFails, startFails, synchronous;
     public static String query = "sp_token=test";
 
@@ -25,11 +27,18 @@ public final class InstallReferrerClient {
         if (synchronous) callback.onInstallReferrerSetupFinished(0);
     }
 
-    public ReferrerDetails getInstallReferrer() throws Exception {
+    public synchronized ReferrerDetails getInstallReferrer() throws Exception {
         reads++;
+        if (entered != null) {
+            entered.countDown();
+            release.await();
+        }
         if (readFails) throw new Exception();
         return new ReferrerDetails();
     }
 
-    public void endConnection() { closes++; }
+    public synchronized void endConnection() {
+        closes++;
+        if (ended != null) ended.countDown();
+    }
 }

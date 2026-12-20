@@ -199,6 +199,30 @@ return function(config)
 	c:update(0)
 	assert(starts == 2 and #requests == 0)
 	c:shutdown()
+	-- A reply and update can race at the deadline, including inside request.
+	for _, sync in ipairs({ false, true }) do
+		local saved, before = http.request, starts
+		local actor = sync and "sync-expired" or "async-expired"
+		c = assert(sdk.new(options(actor)))
+		assert(grant(c))
+		local function late_grant(callback)
+			now = now + 2000
+			callback(nil, nil, { status = 200, response = receipt })
+		end
+		if sync then
+			http.request = function(_, _, callback) late_grant(callback) end
+		end
+		c:update(0)
+		http.request = saved
+		if not sync then late_grant(take(consent).callback) end
+		c:update(0)
+		assert(starts == before and #requests == 0, actor .. " allowed a late Play read")
+		now = now + 4000
+		c:update(0)
+		assert(json.decode(take(consent).body).idempotency_key == "yes-1")
+		c:shutdown()
+	end
+
 	-- Preserve an install across a new choice, including its original deadline.
 	c = assert(sdk.new(options("renewal")))
 	assert(grant(c))
