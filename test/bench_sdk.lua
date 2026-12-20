@@ -1,41 +1,12 @@
--- Allocation bytes per `track()` and per-call cost, Defold SDK.
+-- Net retained Lua heap change per enqueued track() event on this host.
+-- The two heap samples include queued events and any uncollected garbage.
+-- Automatic collection runs during the loop and may reclaim older objects.
+-- The signed difference can be zero or negative and cannot measure total
+-- allocation, peak memory or the permanent size of an event.
 --
--- WHAT THIS MEASURES, AND WHY IT IS THE METRIC
--- --------------------------------------------
--- "Allocation bytes per Track()" is the client-SDK metric because on a
--- game client the number that hurts is not throughput — it is garbage. A
--- per-frame allocation that survives to the next collection is a GC pause in
--- somebody's frame budget, and it is the one cost an engine integration cannot
--- hide behind a background thread.
---
--- Lua makes that directly observable: `collectgarbage("count")` reports the
--- live heap in kilobytes, so a full collection either side of a measured run
--- gives the bytes that run allocated. That is a REAL measurement of this
--- source, not a model of one.
---
--- WHAT IT DOES NOT MEASURE, stated so the number is not over-read
--- --------------------------------------------------------------
---  * **Not a device measurement.** It runs on a build machine. CI runs it on
---    the whole interpreter matrix — lua5.1, lua5.4 and **luajit**, which is what
---    Defold actually ships — so the LuaJIT column is the one a studio would
---    feel and the reference-interpreter columns are the comparison. Neither is
---    a phone: allocator behaviour under memory pressure is not reproduced here,
---    and the ALLOCATION SHAPE (how many tables one `track()` builds) is what
---    transfers, not the exact byte count.
---  * **Not build-size delta.** That needs `bob`
---    building the bundle twice; that belongs with `scripts/ci_bob_build.sh`,
---    not here.
---  * **Not per-frame cost in an engine.** Per-call wall time is reported as an
---    indicative figure; a real frame budget needs the engine.
---
--- WHY THERE IS A FLOOR ASSERTION AND NOT A CEILING
--- -----------------------------------------------
--- A ceiling is a regression gate, and it needs a baseline measured on
--- comparable hardware — this runs anywhere. What it asserts instead is that the
--- measurement HAPPENED: a nonzero allocation and a nonzero call count. The
--- failure this guards is the one that keeps recurring in this plan — a harness
--- that measures nothing and reports a clean zero, which reads like the best
--- possible result.
+-- os.clock measures CPU time. Neither number predicts a device frame budget.
+-- Compare runs with the same interpreter, iteration count and collector
+-- settings. Check the SDK counters before reporting a case.
 
 package.path = "./?.lua;./?/init.lua;" .. package.path
 
@@ -68,13 +39,8 @@ http = {
 
 -- The `json` global, from the SAME encoder the test suite installs.
 --
--- Before event-size admission, serialization ran only at publish: removing
--- this shim then changed the measured allocation by less than a byte per call
--- (916 → 916, 928 → 928, 1290 → 1290). That historical diagnosis does not
--- describe the current path. Admission now encodes each complete event, so its
--- allocation and per-call cost belong in this benchmark. Publishing stays
--- outside the measured window. The original capacity defect is recorded at
--- `buffer_size` below.
+-- Admission encodes each complete event, so this work belongs inside the
+-- measured loop. Publishing stays outside the window.
 local function encode_string(value)
 	return '"' .. tostring(value):gsub("\\", "\\\\"):gsub('"', '\\"') .. '"'
 end
@@ -247,37 +213,27 @@ local function config()
 		flush_interval_seconds = 3600, -- never inside the measured window
 		http_timeout_seconds = 2,
 		spool_enabled = false, -- disk I/O is the spool benchmark's measurement, not this one
-		-- A queue big enough that nothing DROPS. THIS is the defect that
-		-- produced this file's first, nonsensical table — confirmed by
-		-- measurement, after a first diagnosis blamed the json shim and was
-		-- wrong.
-		--
-		-- The default buffer is 1000 and nothing flushes inside the measured
-		-- window by design — so at 2000 iterations per case the queue filled
-		-- partway through case one and every later call took the drop path.
-		-- Allocation then went DOWN as the props got richer (338 → 73 → 26
-		-- B/call), which is exactly backwards and exactly what the numbers said.
-		-- A refusal is cheaper than the work; a benchmark that silently starts
-		-- measuring refusals reports the SDK getting faster the more you ask of
-		-- it. Sized above every case plus warm-up, and the per-case gate below
-		-- fails if a single event is dropped anyway.
+		-- Allow room for warm-up and all three default cases. A full queue
+		-- measures refusals, so verify every enqueue even with a custom run.
 		buffer_size = 50000
 	}
 end
 
-local ITERATIONS = tonumber(os.getenv("SHARDPILOT_BENCH_ITERATIONS") or "") or 2000
+local ITERATIONS = tonumber(os.getenv("SHARDPILOT_BENCH_ITERATIONS") or "2000")
 
 local function fail(message)
 	io.stderr:write("FAIL: " .. message .. "\n")
 	os.exit(1)
 end
 
---- Bytes allocated by running `body` once per iteration, and seconds per call.
----
---- Two full collections before the baseline, because one leaves finalizable
---- objects behind and the resulting "before" reading is too high — which makes
---- the measured delta too LOW, i.e. flattering.
+if not ITERATIONS or ITERATIONS < 1 or ITERATIONS % 1 ~= 0 then
+	fail("SHARDPILOT_BENCH_ITERATIONS must be a positive integer")
+end
+
+-- Run two full collections before each baseline to clear finalizable
+-- objects. Take the second sample without forcing another collection.
 local function measure(body, iterations)
+	collectgarbage("restart")
 	collectgarbage("collect")
 	collectgarbage("collect")
 
@@ -337,8 +293,10 @@ local cases = {
 	},
 }
 
+local runtime = jit and jit.version or _VERSION
 io.write(string.format("shardpilot-defold track() benchmark — %s, %d iterations/case\n",
-	_VERSION, ITERATIONS))
+	runtime, ITERATIONS))
+io.write("Net retained heap change (B/event). Total allocation is unmeasured.\nTwo full collections before each case, automatic GC during it.\n")
 io.write(string.rep("-", 72) .. "\n")
 
 --- One counter, read as a NUMBER.
@@ -371,27 +329,19 @@ for _, case in ipairs(cases) do
 	-- 3600) — so gating on it fails a correct run. `track()`'s own success is
 	-- that the event reached the queue.
 	local enqueued_before, dropped_before = counter("enqueued"), counter("dropped")
-	local bytes, seconds = measure(case.body, ITERATIONS)
+	local heap_delta, seconds = measure(case.body, ITERATIONS)
 	local enqueued = counter("enqueued") - enqueued_before
 	local dropped = counter("dropped") - dropped_before
-	local bytes_per_call = bytes / ITERATIONS
-	local us_per_call = (seconds / ITERATIONS) * 1e6
-
-	io.write(string.format("%-26s %10.1f B/call  %8.2f us/call  enqueued %d/%d\n",
-		case.name, bytes_per_call, us_per_call, enqueued, ITERATIONS))
-
-	-- THE ASSERTION, and it checks the SDK's OWN counter rather than the byte
-	-- total. "Allocated more than zero" is not evidence: the refusal path
-	-- allocates too, which is how the first version of this harness produced a
-	-- full table of confident numbers while every event was being dropped. What
-	-- proves the loop measured `track()` is that `track()` ACCEPTED the events.
 	if enqueued ~= ITERATIONS or dropped ~= 0 then
 		fail(string.format(
 			"case %q: %d of %d events enqueued, %d dropped (last issue: %s). The measured loop was "
 				.. "not doing the work this benchmark claims to measure.",
 			case.name, enqueued, ITERATIONS, dropped, "see sdk.snapshot()"))
 	end
+
+	io.write(string.format("%-26s heap %+10.1f B/event  CPU %8.2f us/call  enqueued %d/%d\n",
+		case.name, heap_delta / enqueued, seconds * 1e6 / ITERATIONS, enqueued, ITERATIONS))
 end
 
 io.write(string.rep("-", 72) .. "\n")
-io.write("OK: every case accepted every event — the allocations above are track()'s.\n")
+io.write("OK: every case enqueued every event without drops.\n")
