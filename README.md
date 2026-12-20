@@ -18,21 +18,30 @@ Native crash context is [opt-in](docs/crash.md#optional-capture-time-context): h
 can preserve the crashed build and explicitly granted pseudonymous IDs in the engine
 dump. The default native payload is unchanged; lifecycle updates belong to the host.
 IDs attach only while their durable link is recorded; revocation removes it first.
+For a bundled Windows executable, [publish matching Windows symbols](docs/crash.md#publish-matching-windows-symbols-from-ci)
+and set `native_engine_debug_id` so the scoped snapshot identifies its exact PDB.
 
 - **v0 alpha, pre-1.0, API unstable.** This is public-preview source only. The
   surface may change before v1 with no backward-compatibility guarantee.
-- Point `ingest_url` at a ShardPilot ingest endpoint you have been given, or at
-  a local stack you run yourself. Which endpoints are available today is stated
-  under Configuration below and in [`docs/configuration.md`](docs/configuration.md);
-  read that before configuring a hosted deployment.
+- For hosted analytics use `https://ingest.shardpilot.com`. For development
+  and evaluation use your test environment's ingest URL.
 - **Version `0.24.0`.** `game.project`, `shardpilot/version.lua`, and the top
   [`CHANGELOG.md`](CHANGELOG.md) entry all report `v0.24.0`; the `v0.24.0` tag
   is created by the owner after the version-bump merge (pending until then).
 
 ## What it does
 
-- Provides a Defold library (`shardpilot/`) you consume as source — there is no
-  C/C++/native extension.
+- Provides a pure Lua dependency in `shardpilot/`. The optional Android
+  bridge for [Google Play install attribution](docs/configuration.md#google-play-install-attribution)
+  is a separate copy-in directory. Use a publishable key, enable
+  `play_install_referrer_enabled` and reassert the player's separate attribution
+  choice after each launch. Play access requires a matching grant receipt.
+- Offers [purchase references](docs/configuration.md#purchase-references)
+  on both the default module and individual clients. Opt in to fetch one.
+  The getter reads only the in-memory value.
+- Sends [categorical player feedback](docs/configuration.md#player-feedback)
+  to an optional host callback for forwarding to your own backend after
+  explicit consent. Queued feedback lives in memory and can be lost on exit.
 - Buffers app-first events in a bounded in-memory queue and publishes them in
   batches over the Defold global `http.request`. When `http.request` is absent
   (e.g. a plain Lua host) dispatch returns `http_unavailable` and events stay
@@ -124,7 +133,12 @@ IDs attach only while their durable link is recorded; revocation removes it firs
   enabled server-side for your app. See [Experiments](#experiments).
 - Shows **Promotions** in an editable More Games shelf and provides verified
   local cards for custom rendering. Enable it for an app with a
-  Promotions-enabled endpoint. See [Promotions](docs/configuration.md#promotions).
+  Promotions-enabled endpoint. Selection leaves the game's random stream
+  untouched. The creative cache can recover from a damaged index. When the
+  queue fills, the shelf keeps cards visible and retries deferred shown and
+  closed reports on foreground updates, even after dismissal. Automatic
+  retries wait for an active session and leave its idle timer unchanged.
+  See [Promotions](docs/configuration.md#promotions) for custom card retries.
 
 Public `track()` refuses reserved names with `false, "reserved_event_name"` and
 empty or ASCII-whitespace-only names with `false, "event_name_required"`.
@@ -667,6 +681,9 @@ initialization attempt. `new(config)` creates an independent client instance.
 | `remote_config_enabled` | `false` | Enables remote config; requires `app_url`. Setting an address alone does not enable fetches. Experiments have their own switch. |
 | `remote_config_attributes_enabled` | `false` (dark) | Opt-in: fetches carry the attributes stored via `set_remote_config_attributes` as query parameters — only while consent is **granted** (unknown/denied fetch without identity or attributes). Requires `app_url` — see [Remote config](#remote-config) |
 | `experiments_enabled` | `false` (off) | Opts into the experiment-assignment consumer. Requires **both** `app_url` and `publishable_key` — see [Experiments](#experiments) |
+| `play_install_referrer_enabled` | `false` | Enables [Google Play install attribution](docs/configuration.md#google-play-install-attribution) with the optional Android bridge. |
+| `purchase_reference_enabled` | `false` | Enables [purchase reference](docs/configuration.md#purchase-references) requests. |
+| `feedback_sender` | omitted | Host callback for [player feedback](docs/configuration.md#player-feedback). |
 | `promotions_enabled` | `false` | Enables the [More Games shelf and custom cards](docs/configuration.md#promotions). Supply the app endpoint, publishable key and app version. |
 | `promotions_placements` | omitted | Optional distinct placement keys for the lineup request. Pass the chosen shelf placement to `show_more_games_shelf`. |
 | `promotions_store` | inferred from platform | Overrides the default store with `google_play` or `app_store`. |
@@ -708,9 +725,8 @@ case differences. Clients of different apps are independent; create each with
 `new(config)` and keep every instance (`init` holds one default client). See
 [`docs/configuration.md`](docs/configuration.md#one-client-per-app).
 
-> `ingest.shardpilot.com` is a **planned** public domain and is not provisioned.
-> Use non-production endpoints until a release explicitly publishes production
-> infrastructure. See [`docs/configuration.md`](docs/configuration.md).
+Set `ingest_url` to `https://ingest.shardpilot.com` for ShardPilot-hosted
+analytics. Use your test environment's ingest URL for local development and evaluation.
 
 ## Batch verdicts
 
@@ -1712,6 +1728,11 @@ are refused locally. `store_region` is **not accepted** in this release: a
 non-null value carries a country claim, and refusing it here is what stops it
 travelling.
 
+For the optional `age_band` hint to `consent_policy.prepare`, supply both
+`vocabulary` and `band` as valid UTF-8 strings of 1–32 Unicode code points,
+each with at least one non-whitespace character. The SDK sends the original
+values unchanged. Omit this hint when requesting age and ads rules.
+
 The callback receives **exactly one decision, exactly once**:
 
 | Field | Meaning |
@@ -1857,6 +1878,15 @@ top-level one.
 > without authentication, regardless of what the resolver emits.
 
 ## Privacy & consent
+
+When a durable anonymous analytics grant sent with a publishable key receives
+HTTP `403` with `error.code = "forbidden"` and exactly one detail
+`{field = "categories", code = "consent_grant_requires_verified_credential"}`,
+the SDK holds analytics batches and retains the receipt with bounded backoff.
+It honors `Retry-After` up to 24 hours. On a later launch after the deadline
+it resends the original body using the recorded `consent_kind_emission_enabled`
+setting even if configuration changed. A newer consent decision bypasses
+and retires that receipt immediately.
 
 `set_consent(decision, notice)` optionally takes a per-call table with exactly
 `notice_version`, `notice_locale`, and `policy_version`. Supply the identifiers
@@ -2165,7 +2195,10 @@ CI jobs on `main` use the organization's restricted `public-sdks` self-hosted Li
 
 Changes to CI or validation scripts intentionally fail `gate-integrity` and require explicit maintainer review under the gate-change procedure. Every other CI check must pass. After a reviewed workflow change lands, verify the complete CI run on `main`, including the Lua matrix and Bob build.
 
-The Bob build uses a private fixture project and a dependency server on a kernel-assigned loopback port.
+CI resolves and builds the Lua library with Defold 1.14.2. Bob uses a private
+fixture project and a dependency server on a kernel-assigned loopback port.
+The Linux bundle runs in a virtual display, fetches Remote Config from the
+fixture and checks the returned value.
 
 Git fixtures use private temporary configuration files. Run
 `bash test/check_git_config_isolation.sh` to check for direct assignments to the null device, including wrapped and commented assignments.
@@ -2201,13 +2234,12 @@ Git fixtures use private temporary configuration files. Run
 
 ## Conventions & boundaries
 
-- **No native extension.** No `.c`/`.cpp`/`.mm`/`.java` or Extender references in
-  SDK source. The guard greps file *contents* (`grep -RInE`) for these patterns,
-  so it flags native references inside tracked files but does not catch a native
-  source file added solely by filename — keep the boundary by convention.
+- The default library stays pure Lua. Keep native files outside `shardpilot/`
+  and copy `optional/play_install/` separately for Android attribution.
 - **No durable I/O beyond the enumerated records** (identity, event spool,
   consent-receipt outbox, consent denial marker, crash-retry sidecar,
-  crash-reporting settings, remote-config cache, the experiment-assignment
+  crash-reporting settings, remote-config cache, Promotions records, the
+  opt-in Play attribution record, the experiment-assignment
   cache, the experiment clear marker, and the experiment age-withdrawal
   record). The last three are **created** only by a run with
   `experiments_enabled` on — but once created they persist, and a later run
@@ -2221,7 +2253,8 @@ Git fixtures use private temporary configuration files. Run
   offline event spool, the bounded consent-receipt outbox, the small
   write-ahead consent denial marker, the bounded, TTL'd
   crash-retry sidecar, the one-boolean crash-reporting settings record, the
-  single bounded remote-config cache record, and the experiment-assignment
+  single bounded remote-config cache record, Promotions records, the
+  scoped Play attribution record, and the experiment-assignment
   cache record plus its clear marker and the age-withdrawal record.
 - **No raw/provider/token/billing surface.** Terms like `raw_payload`, `prompt`,
   `access_token`, `github_token`, `billing` must not appear in SDK or example

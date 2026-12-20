@@ -18,7 +18,25 @@
   bounded flush callback once.
 - For delivery changes, run every `test/test_*.lua` suite under Lua 5.1, LuaJIT
   and Lua 5.4, plus the library, version and public-surface checks in `scripts/`.
-- Update the README, configuration guide and changelog when delivery behavior changes.
+- For delivery changes, update the configuration guide and `CHANGELOG.md`.
+  Record the README and contributor wording in `change-notes/` for the next rollup.
+- Keep Windows executable and PDB identity bound to the crashed session.
+  Without the extra option preserve snapshot bytes and field 26 ownership.
+- Keep the default Lua dependency pure. For Play, run the SDK suite on all
+  three Lua runtimes and `test/play/run.sh` with a JDK. Require a live choice
+  and grant receipt before a read. Service callbacks only report readiness.
+- Test purchase references on each runtime with offline retention, final
+  consent checks, callback reentrancy and late replies. Keep checkout
+  independent of consent retries.
+- For feedback test stable operation IDs, withdrawal, identity changes,
+  duplicate answers and offline retries on all three runtimes. Keep the
+  seven allowed themes and reject other input before invoking the callback.
+- Test both age-band members with multibyte text, Unicode whitespace and
+  malformed input. Preserve other byte bounds and the strict default.
+  The hint never selects a policy.
+- For Promotions preserve relaunch, interrupted-write and byte-budget tests.
+  Fill the queue and snapshot buffer together. Check a single counter update,
+  timestamp order across sessions and cancellation on withdrawal.
 - Client teardown must fence remote-config responses before cache writes or callbacks.
 - Reserve app storage ownership before persistence. Release it on completed teardown,
   failed construction and collection; keep external-writer freshness tests effective.
