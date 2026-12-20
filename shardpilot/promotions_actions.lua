@@ -50,7 +50,7 @@ end
 function Actions:retry_shelf_reports()
 	while self.shelf_reports[1] do
 		local item = self.shelf_reports[1]
-		local _, _, pending = self.emit(item.name, nil, item.time_ms, false, item, true)
+		local _, _, pending = self.emit(item.name, nil, item.time_ms, false, item, "passive")
 		if pending then return end
 		table.remove(self.shelf_reports, 1)
 	end
@@ -62,7 +62,9 @@ local function report(self, state, name, occurred_at)
 	local retry = state.retry
 	if retry and retry.name ~= name then return false end
 	if state.shelf then self:retry_shelf_reports() end
-	local _, err, pending = self.emit(name, state.card, occurred_at, false, retry)
+	-- A passive retry can still be waiting for a session even with queue space.
+	local delivery = state.shelf and #self.shelf_reports > 0 and "defer" or nil
+	local _, err, pending = self.emit(name, state.card, occurred_at, false, retry, delivery)
 	if pending and state.shelf then
 		if #self.shelf_reports < MAX_SHELF_REPORTS then
 			self.shelf_reports[#self.shelf_reports + 1] = pending
