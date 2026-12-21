@@ -3115,6 +3115,12 @@ end
 local function commit_event(client, event, stream, now_ms)
 	if not queue.push(client.queue, event) then return false end
 	stream.sequence = event.session_sequence
+	-- The normal frame pump owns dispatch, including the grant and retry
+	-- gates. Arm it once after the first successful intake of this session.
+	if stream.sequence == 1 and client.config.source == "client" then
+		client.first_event_pending = true
+	end
+	if event.event_name == "app.backgrounded" then stream.background_reported = true end
 	if now_ms then
 		-- A backward clock change must not lower the session's high-water mark.
 		stream.last_event_ms = math.max(stream.last_event_ms or 0, now_ms)
@@ -3319,14 +3325,36 @@ function Client:on_window_event(event)
 	end
 	local signal = window_signal(event, self.config.platform)
 	if signal == "background" then
+		local entering = not self.backgrounded
 		self.backgrounded = true
 		self.promotions:pause()
-		if self.session ~= nil and (self.paused == nil or self.paused.session ~= self.session) then
-			self.paused = { session = self.session, wall_ms = clock.unix_ms(), frames = self.frame_seconds }
+		local session = self.session
+		if session and (not self.paused or self.paused.session ~= session) then
+			local now = clock.unix_ms()
+			self.paused = { session = session, wall_ms = now, frames = self.frame_seconds }
+			local elapsed = math.max(0, now - session.active_since_ms,
+				(self.frame_seconds - session.active_since_frames) * 1000)
+			session.active_ms = session.active_ms + elapsed
+			-- Passive telemetry cannot renew an idle session or open a new one.
+			if entering and not self.closing and self.config.source == "client"
+				and not session.background_reported and self:analytics_admitted() and not self:session_deadline(now) then
+				self:enqueue_event("app.backgrounded", { active_seconds = math.floor(session.active_ms / 1000) })
+			end
 		end
-		return self:persist()
+		local saved, err = self:persist()
+		if entering and self.initialized and not self.closing and self:has_pending_publish_work() then
+			-- Persistence remains the return value, independent of HTTP. The
+			-- automatic path keeps the receipt order and retry deadlines.
+			self:flush({ include_summaries = false, automatic = true })
+		end
+		return saved, err
 	end
 	if signal == "foreground" then
+		if self.backgrounded and self.session then
+			self.session.active_since_ms = clock.unix_ms()
+			self.session.active_since_frames = self.frame_seconds
+			self.session.background_reported = false
+		end
 		self.backgrounded = false
 		local deadline = self:session_deadline()
 		local ok, err = true, nil
@@ -3339,6 +3367,7 @@ end
 
 function Client:begin_session_clock(session)
 	local now = clock.unix_ms()
+	session.active_since_ms, session.active_since_frames, session.active_ms = now, self.frame_seconds, 0
 	self:record_activity(now)
 	self.paused = self.backgrounded and { session = session, wall_ms = now, frames = self.frame_seconds } or nil
 end
@@ -4044,7 +4073,8 @@ function Client:update(dt)
 		(self:has_pending_publish_work() and self:publish_deferred())
 		or (self:grant_receipt_pending_dispatch()
 			and (self:consent_dispatch_blocked() or self:next_dispatchable_receipt() == nil))
-	if (queue.size(self.queue) >= self.config.batch_size and not publish_work_deferred)
+	local first = self.first_event_pending and not self.publish_in_flight and not self.token_request_in_flight
+	if ((first or queue.size(self.queue) >= self.config.batch_size) and not publish_work_deferred)
 		or self.flush_elapsed_seconds >= self.config.flush_interval_seconds then
 		self.flush_elapsed_seconds = 0
 		self:flush({ include_summaries = false, automatic = true })
@@ -4269,6 +4299,7 @@ function Client:refresh_token()
 	-- previous identity. Such a late callback still settles the in-flight
 	-- flag but discards its result — the next dispatch point mints fresh.
 	local epoch = self.token_epoch
+	local provider_returned = false
 	local ok, err = pcall(self.config.token_provider, function(new_token, new_expires_at, callback_error)
 		self.token_request_in_flight = false
 		-- Closed clients settle the request without installing or waking work.
@@ -4339,10 +4370,16 @@ function Client:refresh_token()
 		-- publish attempt still asks for a new token. Withholding the wake
 		-- limits this to once per flush instead of once per frame. Configure
 		-- the lead to fit the provider's token lifetime to avoid that refresh.
-		if not born_stale then
+		-- A synchronous answer is consumed by the current dispatch.
+		-- Waking again would send the second event ahead of its interval.
+		if not born_stale and provider_returned then
 			self:wake_pending_publish_work()
+			if self.backgrounded and not self.closing then
+				self:pump_flush_drains()
+			end
 		end
 	end)
+	provider_returned = true
 	if not ok then
 		self.token_request_in_flight = false
 		-- A synchronous provider may close the client before it throws.
@@ -6832,6 +6869,7 @@ function Client:start_publish_batch(automatic)
 		end
 		return nil
 	end
+	local returned = false
 	local dispatched = transport.publish(self.config, self.token, events.payload, function(ok, err, unauthorized, retryable, response, retry_after, compressed, delivery)
 		if self.flush_drains[1] then
 			-- A response after a bounded flush's deadline must not make that
@@ -6904,6 +6942,11 @@ function Client:start_publish_batch(automatic)
 			end
 			-- Delivered facts no longer hold their fact-key history keys.
 			self:prune_fact_key_history()
+			-- Synchronous bridges are already inside flush's batch loop.
+			-- An asynchronous reply may be our only turn before suspension.
+			if returned and self.backgrounded and self.initialized and not self.closing then
+				self:pump_flush_drains()
+			end
 			return
 		end
 		self.stats.failed_batches = self.stats.failed_batches + 1
@@ -7139,6 +7182,7 @@ function Client:start_publish_batch(automatic)
 		-- no longer holds its fact-key history keys either.
 		self:prune_fact_key_history()
 	end, compress, before_send, events.retire_connection)
+	returned = true
 	if not dispatched and self.publish_in_flight then
 		self.publish_in_flight = false
 	end
@@ -7245,6 +7289,9 @@ function Client:flush(options)
 		if deadline_ms and clock.unix_ms() >= deadline_ms then
 			return false, "pending"
 		end
+		-- Spend the immediate wake on the attempt, including a token
+		-- request. Any retry now follows normal delivery pacing.
+		self.first_event_pending = nil
 		local token_ready = false
 		if not self.in_flight_batch then
 			local resend_spool = self:spool_pending()

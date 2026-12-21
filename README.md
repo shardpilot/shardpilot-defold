@@ -25,8 +25,8 @@ and set `native_engine_debug_id` so the scoped snapshot identifies its exact PDB
   surface may change before v1 with no backward-compatibility guarantee.
 - For hosted analytics use `https://ingest.shardpilot.com`. For development
   and evaluation use your test environment's ingest URL.
-- **Version `0.24.0`.** `game.project`, `shardpilot/version.lua`, and the top
-  [`CHANGELOG.md`](CHANGELOG.md) entry all report `v0.24.0`; the `v0.24.0` tag
+- **Version `0.25.0`.** `game.project`, `shardpilot/version.lua`, and the top
+  [`CHANGELOG.md`](CHANGELOG.md) entry all report `v0.25.0`; the `v0.25.0` tag
   is created by the owner after the version-bump merge (pending until then).
 
 ## What it does
@@ -161,11 +161,11 @@ include_dirs = shardpilot
 
 The recommended path today is to vendor the `shardpilot/` directory into your
 project. Alternatively, pin the repo as a Defold library dependency to a
-published tag's source archive — after owner tagging, the latest tag is `v0.24.0`:
+published tag's source archive — after owner tagging, the latest tag is `v0.25.0`:
 
 ```ini
 [project]
-dependencies#0 = https://github.com/shardpilot/shardpilot-defold/archive/refs/tags/v0.24.0.zip
+dependencies#0 = https://github.com/shardpilot/shardpilot-defold/archive/refs/tags/v0.25.0.zip
 ```
 
 Note that no packaged release ZIP asset is attached to any GitHub Release yet —
@@ -607,10 +607,26 @@ local sdk = require "shardpilot.sdk"
 local client = sdk.new(config)
 
 client:identify("user-123")
-client:set_consent(true) -- consent-first: required before any event flows
-client:track("play_cta_click", { cta_source = "main_menu" })
-client:flush(10, function(ok, code) print("flush", ok, code) end)
-client:shutdown(10, function(ok, code) print("shutdown", ok, code) end)
+-- Call from the consent dialog for both a grant and a withdrawal.
+local function on_analytics_choice(granted)
+    local applied, reason, warning = client:set_consent(granted)
+    if warning then print("consent warning", warning) end
+    if not applied then print("consent refused", reason) end
+    return applied
+end
+
+-- Wire the decision and button messages to this script.
+function on_message(self, message_id, message)
+    if message_id == hash("analytics_choice") and type(message.granted) == "boolean" then
+        on_analytics_choice(message.granted)
+    elseif message_id == hash("play_pressed") then
+        client:track("play_cta_click", { cta_source = "main_menu" })
+    end
+end
+
+function final(self)
+    client:shutdown(10, function(ok, code) print("shutdown", ok, code) end)
+end
 ```
 
 Most methods return `ok, err` so callers can branch on failures (e.g.
@@ -702,7 +718,7 @@ initialization attempt. `new(config)` creates an independent client instance.
 | `batch_size` | `25` | Flush trigger, 1–100 |
 | `rejection_capacity` | `64` *(new in `v0.10.2`)* | Retained per-event rejection entries (positive integer); see [Batch verdicts](#batch-verdicts). |
 | `buffer_size` | `1000` | Max queued events (≥1); cross-SDK canonical default |
-| `flush_interval_seconds` | `15` (was `1`) *(new in `v0.10.2`)* | How long a **partial** batch waits before publishing (>0). Not a heartbeat — an empty queue publishes nothing. A full `batch_size` publishes immediately and `flush()` on demand; retry pacing runs on its own clock and does not follow this value *(new in `v0.10.2`)*. |
+| `flush_interval_seconds` | `15` (was `1`) *(new in `v0.10.2`)* | How long a **partial** batch waits after the first session event. The first admitted event triggers delivery on the next update (>0). Not a heartbeat — an empty queue publishes nothing. A full `batch_size` publishes immediately and `flush()` on demand; retry pacing runs on its own clock and does not follow this value *(new in `v0.10.2`)*. |
 | `session_timeout_seconds` | `30` | Background timeout in seconds (>0, finite). Forward window events to `on_window_event` to enable it. |
 | `foreground_idle_timeout_seconds` | `1800` | Inactivity timeout in seconds (>0, finite). Advance the SDK with `update(dt)`. |
 | `http_timeout_seconds` | `2` | Per-request timeout (>0) |
@@ -980,7 +996,12 @@ end)
 ```
 
 `on_window_event` snapshots like `persist()` on a background signal and
-returns its result. Session boundaries work as follows.
+returns its result. It attempts to send the queue immediately, including
+`app.backgrounded` with integer `props.active_seconds` for an admitted session.
+The SDK skips that event if the host already reported it. Network delivery
+remains best effort. See [pause delivery](docs/configuration.md#pause-delivery).
+
+Session boundaries work as follows.
 
 - **Which events count.** On mobile and web, focus lost and gained. On desktop,
   only iconify and deiconify: a focus loss there is alt-tab, and the game keeps
@@ -1833,7 +1854,7 @@ below; the later flow in the example is not evidence of authenticated admission.
   integration must retry the start or record that it never happened.
 - **Retry or surface a failed background snapshot.** `persist()` on focus loss
   can fail — a full or unwritable spool — and the example neither retries it
-  nor reports it, so events it was meant to save are lost silently on a kill.
+  nor reports it. An interruption before delivery can lose unsaved events.
 - **Retry a pending grant only against a fresh decision that still permits
   analytics and still matches the answered notice.** Retrying an owed
   `set_consent` is entirely the host's responsibility; the quick start reports

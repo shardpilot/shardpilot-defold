@@ -2140,12 +2140,16 @@ local function test_update_honors_flush_interval()
 	local client = assert(sdk.new(config({ flush_interval_seconds = 0.5 })))
 	client:identify("user-example")
 	assert_true(client:session_start())
-	client:update(0.25)
-	assert_equal(#requests, 0)
-	client:update(0.25)
+	client:update(0)
 	assert_equal(#requests, 1)
 	assert_contains(requests[1].body, '"event_name":"app.session_started"')
 	assert_not_contains(requests[1].body, '"event_name":"perf_summary"')
+	assert_true(client:track("second_action"))
+	client:update(0.25)
+	assert_equal(#requests, 1)
+	client:update(0.25)
+	assert_equal(#requests, 2)
+	assert_contains(requests[2].body, '"event_name":"second_action"')
 end
 
 local function test_perf_and_ping_samples_are_bounded()
@@ -2178,7 +2182,7 @@ local function test_perf_and_network_summaries()
 	client:observe_ping_ms(80)
 	client:observe_disconnect("websocket_disconnected_with_extra_details")
 	assert_true(client:flush())
-	local body = requests[1].body
+	local body = requests[#requests].body
 	assert_contains(body, '"event_name":"perf_summary"')
 	assert_contains(body, '"avg_fps":')
 	assert_contains(body, '"frames_sampled":2')
@@ -3952,8 +3956,9 @@ local function test_shutdown_full_queue_spools_session_end_and_summaries()
 	assert_true(client:session_start())
 	-- The queue is now FULL (buffer_size = 1 holds app.session_started).
 	-- Sample runtime signals so both summaries have data to summarize.
-	client:update(0.016)
-	client:update(0.020)
+	-- Seed a summary while the first event still fills the queue, before the delivery tick.
+	sampling.sample_frame(client.perf, 0.016)
+	sampling.sample_frame(client.perf, 0.020)
 	client:observe_ping_ms(42)
 	client:observe_disconnect("net_down")
 	assert_equal(#client.queue.items, 1)
@@ -4063,8 +4068,8 @@ local function test_persist_captures_owed_summaries_across_relaunch()
 	assert_true(client:identify("user-example"))
 	assert_true(client:session_start())
 	local original_session = client.session_id
-	client:update(0.016)
-	client:update(0.020)
+	sampling.sample_frame(client.perf, 0.016)
+	sampling.sample_frame(client.perf, 0.020)
 	client:observe_ping_ms(42)
 	assert_equal(#client.queue.items, 1)
 
@@ -4148,8 +4153,8 @@ local function test_owed_summary_preserves_actor_across_identify_mode_a()
 	assert_true(client:identify("user-alpha"))
 	assert_true(client:session_start())
 	local original_session = client.session_id
-	client:update(0.016)
-	client:update(0.020)
+	sampling.sample_frame(client.perf, 0.016)
+	sampling.sample_frame(client.perf, 0.020)
 
 	-- The flush builds the perf summary against the FULL queue: it becomes
 	-- owed, snapshotted under user-alpha; the queued session start goes on
@@ -4215,8 +4220,8 @@ local function test_identify_refused_while_owed_summary_pending_mode_b()
 	})))
 	assert_true(client:identify("user-alpha"))
 	assert_true(client:session_start())
-	client:update(0.016)
-	client:update(0.020)
+	sampling.sample_frame(client.perf, 0.016)
+	sampling.sample_frame(client.perf, 0.020)
 
 	-- Async transport: the flush parks the summary owed (full queue at build
 	-- time), reports pending, and the held batch settles WITHOUT draining
@@ -4265,8 +4270,8 @@ local function test_set_anonymous_id_rejected_while_owed_summary_pending_mode_b(
 		flush_interval_seconds = 9999,
 	})))
 	assert_true(client:session_start())
-	client:update(0.016)
-	client:update(0.020)
+	sampling.sample_frame(client.perf, 0.016)
+	sampling.sample_frame(client.perf, 0.020)
 	local original_anon = client.anonymous_id
 
 	-- Async transport: the owed summary outlives the flush (held batch
@@ -4321,8 +4326,8 @@ local function test_flush_drains_owed_summaries_within_same_call()
 		flush_interval_seconds = 9999,
 	})))
 	assert_true(client:session_start())
-	client:update(0.016)
-	client:update(0.020)
+	sampling.sample_frame(client.perf, 0.016)
+	sampling.sample_frame(client.perf, 0.020)
 	client:observe_ping_ms(42)
 	assert_equal(#client.queue.items, 1, "the single-slot queue is full at build time")
 
@@ -4353,8 +4358,8 @@ local function test_flush_drains_owed_summaries_within_same_call()
 
 	-- The one terminal loss point still counts: a denial wipes an owed
 	-- summary as a real drop. Park one owed via the async window, then deny.
-	client:update(0.016)
-	client:update(0.020)
+	sampling.sample_frame(client.perf, 0.016)
+	sampling.sample_frame(client.perf, 0.020)
 	assert_true(client:track("refill_slot"))
 	local held, restore_http = hold_http_requests()
 	assert_equal(client:flush(), false)
@@ -4390,8 +4395,8 @@ local function test_persist_single_write_keeps_whole_remnant_under_caps()
 		flush_interval_seconds = 9999,
 	})))
 	assert_true(client:session_start())
-	client:update(0.016)
-	client:update(0.020)
+	sampling.sample_frame(client.perf, 0.016)
+	sampling.sample_frame(client.perf, 0.020)
 	client:observe_ping_ms(42)
 	assert_equal(client:flush(), false, "offline: the batch is retained")
 	assert_equal(#client.owed_summaries, 2, "both built summaries are owed")
@@ -4436,8 +4441,8 @@ local function test_persist_single_write_keeps_whole_remnant_under_caps()
 		spool_max_events = 2,
 	})))
 	assert_true(capped:session_start())
-	capped:update(0.016)
-	capped:update(0.020)
+	sampling.sample_frame(capped.perf, 0.016)
+	sampling.sample_frame(capped.perf, 0.020)
 	capped:observe_ping_ms(42)
 	assert_equal(capped:flush(), false)
 	assert_equal(#capped.owed_summaries, 2)
@@ -8045,7 +8050,133 @@ local function test_supports_capability_discovery()
 	assert_equal(sdk.supports(42), false)
 end
 
+-- A successful pause upload can move the session start to the wire
+-- before the resume. Count both locations without deduplicating them.
+local function sent_and_queued(client)
+	local events = {}
+	for _, request in ipairs(requests) do
+		for _, event in ipairs(json_decode(request.body).events or {}) do events[#events + 1] = event end
+	end
+	for _, event in ipairs(client.queue.items) do events[#events + 1] = event end
+	return events
+end
+
 local tests = {
+	function()
+		for _, explicit in ipairs({ true, false }) do
+			reset()
+			storage.reset()
+			seed_granted_consent()
+			local c = assert(sdk.new(config_mode_a({ flush_interval_seconds = 9999 })))
+			if explicit then assert_true(c:session_start()) else assert_true(c:track("first_action")) end
+			c:update(0)
+			assert_equal(#requests, 1, "the first admitted event must not wait for the interval")
+			local first = json_decode(requests[1].body).events
+			assert_equal(#first, 1)
+			assert_equal(first[1].event_name, explicit and "app.session_started" or "first_action")
+			assert_true(c:track("later_action"))
+			c:update(0.1)
+			assert_equal(#requests, 1, "the second event waits for normal batching")
+			assert_true(c:session_start())
+			c:update(0)
+			assert_equal(#requests, 2, "a replacement session gets its own immediate delivery")
+			local events = json_decode(requests[2].body).events
+			local starts = 0
+			for _, event in ipairs(events) do
+				if event.event_name == "app.session_started" then
+					assert_equal(event.session_id, c.session_id)
+					starts = starts + 1
+				end
+			end
+			assert_equal(starts, 1)
+			c:shutdown()
+			storage.reset()
+		end
+	end,
+	function()
+		local previous, gettime = window, socket.gettime
+		window = { WINDOW_EVENT_FOCUS_LOST = 1, WINDOW_EVENT_FOCUS_GAINED = 2 }
+		socket.gettime = function() return socket.now end
+		reset()
+		storage.reset()
+		local stores, restore_disk = install_stub_sys_storage()
+		seed_granted_consent()
+		local c = assert(sdk.new(config({ platform = "android", batch_size = 2, flush_interval_seconds = 9999 })))
+		assert_true(c:session_start())
+		local session = c.session_id
+		assert_true(c:track("level_completed"))
+		socket.now = socket.now + 20
+		local held, restore = hold_http_requests()
+		assert_true(c:on_window_event(1))
+		assert_equal(#held, 1, "pause must start a send before any update")
+		local first = json_decode(requests[1].body).events
+		local disk = stored_spool_record(stores)
+		assert_equal(#disk.events, 3)
+		assert_equal(disk.events[1].event_id, first[1].event_id)
+		assert_equal(first[1].event_name, "app.session_started")
+		assert_equal(first[2].event_name, "level_completed")
+		assert_true(c:on_window_event(1))
+		release_held_request(held)
+		assert_equal(#held, 1, "the partial tail must follow a completed batch without a frame")
+		local tail = json_decode(requests[2].body).events
+		assert_equal(#tail, 1)
+		assert_equal(tail[1].event_id, disk.events[3].event_id)
+		assert_equal(tail[1].event_name, "app.backgrounded")
+		assert_equal(tail[1].props.active_seconds, 20)
+		assert_equal(tail[1].session_id, session)
+		release_held_request(held)
+		assert_equal(#held, 0)
+		local acked = stored_spool_record(stores)
+		assert_true(not acked or not acked.events or #acked.events == 0, "ack removed the durable copies")
+		socket.now = socket.now + 4
+		assert_true(c:on_window_event(2))
+		socket.now = socket.now + 3
+		assert_true(c:on_window_event(1))
+		assert_equal(json_decode(requests[3].body).events[1].props.active_seconds, 23)
+		release_held_request(held)
+		assert_true(c:on_window_event(2))
+		assert_true(c:track("app.backgrounded", { from_host = true }))
+		assert_true(c:on_window_event(1))
+		local host = json_decode(requests[4].body).events
+		assert_equal(#host, 1)
+		assert_true(host[1].props.from_host)
+		release_held_request(held)
+		assert_equal(#requests, 4)
+		assert_equal(c.session_id, session)
+		restore()
+		window, socket.gettime = previous, gettime
+		c:shutdown()
+		restore_disk()
+		storage.reset()
+	end,
+	function()
+		local previous = window
+		window = { WINDOW_EVENT_FOCUS_LOST = 1, WINDOW_EVENT_FOCUS_GAINED = 2 }
+		reset()
+		storage.reset()
+		seed_granted_consent()
+		local answer
+		local c = assert(sdk.new(config({ platform = "ios", spool_enabled = false,
+			token_provider = function(done) answer = done end, flush_interval_seconds = 9999 })))
+		assert_true(c:session_start())
+		local saved, reason = c:on_window_event(1)
+		assert_equal(saved, false)
+		assert_equal(reason, "spool_disabled")
+		assert_equal(#requests, 0)
+		answer("client-token-placeholder")
+		assert_equal(#requests, 1, "the pending token must release the pause upload before another frame")
+		assert_equal(json_decode(requests[1].body).events[2].event_name, "app.backgrounded")
+		assert_true(c:on_window_event(2))
+		next_status, next_response_headers = 429, { ["Retry-After"] = "300" }
+		assert_true(c:track("level_finished"))
+		assert_equal(c:flush(), false)
+		assert_equal(#requests, 2)
+		c:on_window_event(1)
+		assert_equal(#requests, 2, "a pause must keep the server deadline")
+		window = previous
+		c:shutdown()
+		storage.reset()
+	end,
 	test_config_validation,
 	test_singleton_guard,
 	test_id_generator_seeds_without_caller,
@@ -8834,15 +8965,15 @@ local tests = {
 	local client = assert(sdk.new(config({ flush_interval_seconds = 9999, buffer_size = 3 })))
 	assert_true(client:session_start())
 	local a = client.session_id
-	client:update(0.016)
-	client:update(0.016)
+	sampling.sample_frame(client.perf, 0.016)
+	sampling.sample_frame(client.perf, 0.016)
 	assert_true(client:track("filler_1"))
 	assert_true(client:track("filler_2"))
 	client:enqueue_summaries()                 -- the queue is full: this summary is owed
 	assert_true(#client.owed_summaries > 0, "an older summary is owed")
-	client:update(0.016)
-	client:update(0.016)
-	client:update(0.016)                       -- three more frames in A
+	sampling.sample_frame(client.perf, 0.016)
+	sampling.sample_frame(client.perf, 0.016)
+	sampling.sample_frame(client.perf, 0.016)                       -- three more frames in A
 	table.remove(client.queue.items)           -- room for the end event
 	assert_true(client:session_end("complete"))
 	client.queue.items = {}
@@ -8998,8 +9129,8 @@ local tests = {
 	local client = assert(sdk.new(config({ flush_interval_seconds = 9999, buffer_size = 4 })))
 	assert_true(client:session_start())                 -- A 1
 	local a = client.session_id
-	client:update(0.016)
-	client:update(0.016)
+	sampling.sample_frame(client.perf, 0.016)
+	sampling.sample_frame(client.perf, 0.016)
 	assert_true(client:track("a_2"))
 	assert_true(client:track("a_3"))
 	assert_true(client:session_end("complete"))         -- A 4, and the queue is full
@@ -9094,7 +9225,7 @@ local tests = {
 			assert_true(client:track("player_action"))
 		else
 			assert_true(client:mark_activity())
-			assert_equal(#inspect.state(client).queue.items, 1, "an activity marker emits nothing")
+			assert_equal(#sent_and_queued(inspect.state(client)), 1, "an activity marker emits nothing")
 		end
 		socket.now = recovery
 		client:update(0)
@@ -9119,7 +9250,7 @@ local tests = {
 	assert_true(client:session_start())
 	local original = client:get_session_id()
 	client:update(10)
-	assert_equal(#client.queue.items, 1)
+	assert_equal(#sent_and_queued(client), 1)
 	assert_equal(client:mark_activity(), false)
 	local ok, err = client:track("network_summary", {}, nil)
 	assert_equal(ok, false)
@@ -9147,7 +9278,7 @@ local tests = {
 		WINDOW_EVENT_ICONFIED = 3, WINDOW_EVENT_DEICONIFIED = 4 }
 	local function named(client, name)
 		local out = {}
-		for _, event in ipairs(client.queue.items) do
+		for _, event in ipairs(sent_and_queued(client)) do
 			if event.event_name == name then out[#out + 1] = event end
 		end
 		return out
@@ -9175,7 +9306,7 @@ local tests = {
 		WINDOW_EVENT_ICONFIED = 3, WINDOW_EVENT_DEICONIFIED = 4 }
 	local function named(client, name)
 		local out = {}
-		for _, event in ipairs(client.queue.items) do
+		for _, event in ipairs(sent_and_queued(client)) do
 			if event.event_name == name then out[#out + 1] = event end
 		end
 		return out
@@ -9394,7 +9525,7 @@ local tests = {
 		WINDOW_EVENT_ICONFIED = 3, WINDOW_EVENT_DEICONIFIED = 4 }
 	local function named(client, name)
 		local out = {}
-		for _, event in ipairs(client.queue.items) do
+		for _, event in ipairs(sent_and_queued(client)) do
 			if event.event_name == name then out[#out + 1] = event end
 		end
 		return out
@@ -9435,7 +9566,7 @@ local tests = {
 	socket.now = socket.now + 40
 	assert_true(client:session_start())
 	local ended, starts, perf = nil, 0, nil
-	for _, event in ipairs(client.queue.items) do
+	for _, event in ipairs(sent_and_queued(client)) do
 		if event.event_name == "app.session_ended" then ended = event end
 		if event.event_name == "app.session_started" then starts = starts + 1 end
 		if event.event_name == "perf_summary" then perf = event end
@@ -9548,7 +9679,7 @@ local tests = {
 		WINDOW_EVENT_ICONFIED = 3, WINDOW_EVENT_DEICONIFIED = 4 }
 	local function named(client, name)
 		local out = {}
-		for _, event in ipairs(client.queue.items) do
+		for _, event in ipairs(sent_and_queued(client)) do
 			if event.event_name == name then out[#out + 1] = event end
 		end
 		return out
@@ -9687,8 +9818,8 @@ local tests = {
 	next_status = 500
 	local client = assert(sdk.new(config({ buffer_size = 1, flush_interval_seconds = 9999 })))
 	assert_true(client:session_start())
-	client:update(0.016)
-	client:update(0.020)
+	sampling.sample_frame(client.perf, 0.016)
+	sampling.sample_frame(client.perf, 0.020)
 	client:observe_ping_ms(42)
 	assert_equal(client:flush(), false)
 	assert_equal(#client.owed_summaries, 2, "both built summaries are owed")
@@ -9737,8 +9868,8 @@ local tests = {
 	next_status = 500
 	local client = assert(sdk.new(config({ buffer_size = 1, flush_interval_seconds = 9999 })))
 	assert_true(client:session_start())
-	client:update(0.016)
-	client:update(0.020)
+	sampling.sample_frame(client.perf, 0.016)
+	sampling.sample_frame(client.perf, 0.020)
 	client:observe_ping_ms(42)
 	assert_equal(client:flush(), false)
 	assert_equal(#client.owed_summaries, 2, "both built summaries are owed")
@@ -15691,8 +15822,11 @@ end)()
 					assert_true(call("session_start")); local old_id = call("get_session_id")
 					call("on_window_event", "synthetic-background"); socket.now = socket.now + 11
 					assert_true(call("session_start")); call("flush"); local wire = events()
-					assert_equal(#wire, 3); assert_equal(wire[2].props.reason, "idle_timeout")
-					assert_equal(wire[2].session_id, old_id); assert_equal(wire[3].event_name, "app.session_started")
+					assert_equal(#wire, 4)
+					assert_equal(wire[2].event_name, "app.backgrounded")
+					assert_equal(wire[2].session_id, old_id)
+					assert_equal(wire[3].props.reason, "idle_timeout")
+					assert_equal(wire[3].session_id, old_id); assert_equal(wire[4].event_name, "app.session_started")
 				end)
 			end)
 			window = previous; assert_true(ok, err)
@@ -18553,7 +18687,9 @@ end)()
 		assert_equal(#c.perf.frames, 1); assert_equal(#c.network.pings, 1); assert_equal(c.network.disconnect_count, 1)
 		assert_equal(c:snapshot().consent_recorded, 0); assert_equal((storage.load(c.config) or {}).consent_analytics, nil)
 		local delivered = {}; assert_true(h:flush(2, function(value, err) delivered[#delivered + 1] = { value, err } end))
-		assert_equal(#requests, 2); event_ack(answer, 2); h:update(0); settled(delivered, true)
+		assert_equal(#requests, 2); event_ack(answer, 2); h:update(0)
+		assert_equal(#requests, 3, "the bounded flush also drains the later summaries")
+		event_ack(answer, 3); h:update(0); settled(delivered, true)
 		assert_true(c:snapshot().published > 0, "the real transport delivered admitted events")
 	end)
 	scene("singleton API and bounded shutdown drain", function(start, answer)

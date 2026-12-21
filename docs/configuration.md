@@ -95,9 +95,28 @@ not select the SDK's HTTP transport. A non-string value returns
 For ShardPilot-hosted analytics, set `ingest_url` to `https://ingest.shardpilot.com`.
 Use your test environment's ingest URL for local development and evaluation.
 
+### Pause delivery
+
+Forward window events to `on_window_event`. Focus loss signals background on
+mobile and web. On desktop the equivalent is minimization. On entry the SDK
+queues `app.backgrounded` for an active, admitted client session unless your
+game already reported it. The integer `props.active_seconds` counts foreground
+seconds since that session began. The event does not open or renew a session.
+
+The SDK saves eligible events first, then attempts the queue immediately.
+A successful HTTP callback continues the next batch even without another
+`update(dt)`. Token availability, consent and retry deadlines still apply.
+An interrupted request can replay from the spool with the same event IDs.
+Delivery is best effort. The window callback's return value describes
+persistence only. If the spool is disabled, the SDK can attempt the upload
+but cannot recover an unsent event after process termination.
+
 ### Session activity
 
 Call `update(dt)` each frame and forward window events through `on_window_event`.
+The first admitted event of each client session triggers a send on the next
+update without waiting for the flush interval. Later events use normal batching.
+A failed first request follows the usual retry schedule.
 After an idle boundary, the next meaningful event starts a new session.
 Use `mark_activity()` for player input without an event. It refreshes an active
 session only. For periodic host telemetry, use the fourth argument of `track()`
