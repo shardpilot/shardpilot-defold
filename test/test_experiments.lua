@@ -1212,7 +1212,8 @@ local function test_explicit_application_once_with_signed_id()
 
 	-- Re-fetching the same assignment does not re-emit.
 	extra_tests.fetch_apply(client, "exp-checkout")
-	client:update(0.016)
+	-- Exercise the assignment sweep before the frame pump sends the first batch.
+	client.experiments:tick(0.016)
 	assert_equal(#queued_events(client, "experiment_exposure"), 1,
 		"one exposure per (experiment, version, subject) per session")
 
@@ -1223,6 +1224,17 @@ local function test_explicit_application_once_with_signed_id()
 	assert_true(rearmed[2].event_id ~= rearmed[1].event_id,
 		"a re-arm derives a distinct id")
 	assert_equal(rearmed[2].event_id, rearmed[2].sealed_fact.event_id)
+
+	-- Now run the entire frame. The first session event triggers the
+	-- upload, including both exposures with their original signed IDs.
+	local before = #requests
+	client:update(0.016)
+	local count, _, wire = extra_tests.delivered_facts(before, "exp-checkout")
+	assert_equal(count, 2)
+	assert_equal(#queued_events(client, "experiment_exposure"), 0)
+	local ids = {}
+	for _, item in ipairs(wire) do ids[item.event_id] = true end
+	assert_true(ids[rearmed[1].event_id] and ids[rearmed[2].event_id])
 end
 
 local function test_exposure_version_change_rearms()
@@ -1266,7 +1278,7 @@ local function test_restart_restores_cache_serves_offline_and_exposes_once()
 		"and the tick opened no phantom analytics session")
 	assert_true(second:session_start())
 	extra_tests.apply(second, "exp-checkout")
-	second:update(0.016)
+	second.experiments:tick(0.016)
 	local exposures = queued_events(second, "experiment_exposure")
 	assert_equal(#exposures, 1, "a restored assignment exposes once per session")
 	assert_equal(exposures[1].session_id, second.session_id,
@@ -1797,7 +1809,7 @@ local function test_session_renewal_rearms_exposure()
 	extra_tests.fetch_apply(client, "exp-checkout")
 	local first = queued_events(client, "experiment_exposure")
 	assert_equal(#first, 1)
-	client:update(0.016)
+	client.experiments:tick(0.016)
 	assert_equal(#queued_events(client, "experiment_exposure"), 1,
 		"one exposure per session while the session lasts")
 
@@ -1805,7 +1817,7 @@ local function test_session_renewal_rearms_exposure()
 	assert_true(client:session_start())
 	assert_equal(#queued_events(client, "experiment_exposure"), 1, "renewal did not apply a variant")
 	extra_tests.apply(client, "exp-checkout")
-	client:update(0.016)
+	client.experiments:tick(0.016)
 	local exposures = queued_events(client, "experiment_exposure")
 	assert_equal(#exposures, 2,
 		"a renewed session emits its own exposure for the applied assignment")
@@ -1815,7 +1827,7 @@ local function test_session_renewal_rearms_exposure()
 		"the renewed session's exposure rides the new session")
 
 	-- And once only, again.
-	client:update(0.016)
+	client.experiments:tick(0.016)
 	assert_equal(#queued_events(client, "experiment_exposure"), 2)
 end
 
@@ -1835,7 +1847,7 @@ local function test_regenerated_assignment_key_does_not_reexpose()
 		assignment_key = "asgn_" .. string.rep("f", 32),
 	})
 	extra_tests.fetch_apply(client, "exp-checkout")
-	client:update(0.016)
+	client.experiments:tick(0.016)
 	assert_equal(#queued_events(client, "experiment_exposure"), 1,
 		"a regenerated assignment key must not re-expose the same tuple")
 	assert_equal(client:experiment_variant("exp-checkout"), "treatment",
@@ -2291,12 +2303,12 @@ local function test_consent_purge_rearms_unpublished_exposures()
 	assert_true(client:set_consent(false))
 	assert_equal(#queued_events(client), 0, "the purge cleared the queue")
 	assert_true(client:set_consent(true))
-	client:update(0.016)
+	client.experiments:tick(0.016)
 	assert_equal(#queued_events(client, "experiment_exposure"), 0,
 		"a background sweep cannot reopen the denied session")
 	assert_true(client:track("after_regrant"))
 	extra_tests.apply(client, "exp-checkout")
-	client:update(0.016)
+	client.experiments:tick(0.016)
 	exposures = queued_events(client, "experiment_exposure")
 	assert_equal(#exposures, 1,
 		"the purged exposure must re-emit after a re-grant")
@@ -2304,7 +2316,7 @@ local function test_consent_purge_rearms_unpublished_exposures()
 		"the fresh session gets its own signed exposure ID")
 
 	-- Still once per session: no growth on further ticks.
-	client:update(0.016)
+	client.experiments:tick(0.016)
 	assert_equal(#queued_events(client, "experiment_exposure"), 1)
 end
 
@@ -2793,7 +2805,7 @@ local function test_owed_exposures_stay_session_scoped()
 	assert_equal(client:apply_experiment_variant("exp-checkout"), "treatment")
 	assert_true(client:session_start())
 	assert_equal(client:apply_experiment_variant("exp-checkout"), "treatment")
-	client:update(0.016)
+	client.experiments:tick(0.016)
 	local exposures = queued_events(client, "experiment_exposure")
 	assert_equal(#exposures, 2,
 		"both sessions' treatments get their own exposure fact")
@@ -2801,7 +2813,7 @@ local function test_owed_exposures_stay_session_scoped()
 		"each session derives its own signed ID")
 
 	-- And exactly those two.
-	client:update(0.016)
+	client.experiments:tick(0.016)
 	assert_equal(#queued_events(client, "experiment_exposure"), 2)
 	restore()
 end
@@ -3026,7 +3038,7 @@ local function test_restored_exposure_migrates_to_first_session()
 	local client = assert(sdk.new(config()))
 	assert_true(client:session_start())
 	extra_tests.apply(client, "exp-checkout")
-	client:update(0.016)
+	client.experiments:tick(0.016)
 	local exposures = queued_events(client, "experiment_exposure")
 	assert_equal(#exposures, 1,
 		"the restored application emits exactly ONE fact into the first session")
@@ -3034,7 +3046,7 @@ local function test_restored_exposure_migrates_to_first_session()
 		"attributed to the just-started session")
 
 	-- And stays once-only.
-	client:update(0.016)
+	client.experiments:tick(0.016)
 	assert_equal(#queued_events(client, "experiment_exposure"), 1)
 	restore()
 end
@@ -3748,7 +3760,7 @@ local function test_owed_exposure_keeps_original_session_identity()
 	assert_true(client:flush({ include_summaries = false }))
 	assert_true(client:session_start())
 	assert_equal(client:apply_experiment_variant("exp-checkout"), "treatment")
-	client:update(0.016)
+	client.experiments:tick(0.016)
 	local exposures = queued_events(client, "experiment_exposure")
 	assert_equal(#exposures, 2)
 	assert_equal(exposures[1].session_id, first_session,
@@ -4175,7 +4187,7 @@ local function test_migrated_snapshot_keeps_apply_identity_through_session_start
 	advance_seconds(120)
 	assert_true(client:set_anonymous_id("anon-rotated"))
 	assert_true(client:session_start())
-	client:update(0.016)
+	client.experiments:tick(0.016)
 	local exposures = queued_events(client, "experiment_exposure")
 	assert_equal(#exposures, 1)
 	assert_equal(exposures[1].anonymous_id, "anon-client",
@@ -4226,7 +4238,7 @@ local function test_application_after_grant_pins_identity()
 	local client = granted_client()
 	next_response_body = assignment_body()
 	extra_tests.fetch_apply(client, "exp-checkout")
-	client:update(0.016)
+	client.experiments:tick(0.016)
 	assert_true(client:flush({ include_summaries = false }))
 
 	local clock_mod = require "shardpilot.clock"
@@ -4240,7 +4252,7 @@ local function test_application_after_grant_pins_identity()
 	local ts_high = clock_mod.iso_utc()
 	advance_seconds(5)
 	assert_true(client:track("after_regrant"))
-	client:update(0.016)
+	client.experiments:tick(0.016)
 	local exposures = queued_events(client, "experiment_exposure")
 	assert_equal(#exposures, 1)
 	assert_equal(exposures[1].anonymous_id, "anon-rotated",
@@ -4301,13 +4313,13 @@ local function test_denied_restore_arms_intent_and_exposes_at_grant_identity()
 	local ts_low = clock_mod.iso_utc()
 	assert_true(client:set_consent(true))
 
-	client:update(0.016)
+	client.experiments:tick(0.016)
 	assert_equal(#queued_events(client, "experiment_exposure"), 0,
 		"the grant-moment snapshot waits for the first real session")
 	assert_true(client:session_start())
 	assert_equal(client:apply_experiment_variant("exp-checkout"), "treatment")
 	local ts_high = clock_mod.iso_utc()
-	client:update(0.016)
+	client.experiments:tick(0.016)
 	local exposures = queued_events(client, "experiment_exposure")
 	assert_equal(#exposures, 1)
 	assert_equal(exposures[1].anonymous_id, "anon-rotated",
@@ -4335,12 +4347,12 @@ local function test_retryable_sweep_attempts_do_not_count_as_drops()
 	-- every tick until room exists: each refusal is RETRYABLE (the
 	-- snapshot stays armed), so none of the attempts may count as a
 	-- dropped event — the fact eventually delivers.
-	client:update(0.016)
-	client:update(0.016)
+	client.experiments:tick(0.016)
+	client.experiments:tick(0.016)
 	assert_equal(client:snapshot().dropped, 0,
 		"retryable owed-exposure attempts are not drops")
 	assert_true(client:flush({ include_summaries = false }))
-	client:update(0.016)
+	client.experiments:tick(0.016)
 	assert_equal(#queued_events(client, "experiment_exposure"), 1,
 		"the owed fact delivers once room exists")
 	assert_equal(client:snapshot().dropped, 0,
@@ -4531,14 +4543,14 @@ local function test_rearm_during_regrant_window_keeps_auto_exposure()
 	local client = granted_client()
 	next_response_body = assignment_body()
 	fetch(client, "exp-checkout")
-	client:update(0.016)
+	client.experiments:tick(0.016)
 	assert_true(client:flush({ include_summaries = false }))
 
 	assert_true(client:set_consent(false))
 	assert_true(client:set_consent(true))
 	assert_equal(client:apply_experiment_variant("exp-checkout"), "treatment")
 	assert_true(client:track_exposure("exp-checkout"))
-	client:update(0.016)
+	client.experiments:tick(0.016)
 	local exposures = queued_events(client, "experiment_exposure")
 	assert_equal(#exposures, 2,
 		"the explicit re-arm and the automatic post-grant fact both emit")
@@ -4938,7 +4950,7 @@ local function test_presession_exposure_attributes_to_lazy_first_session()
 	assert_equal(second:apply_experiment_variant("exp-checkout"), "treatment")
 	local started_session = second.session_id
 	assert_true(started_session ~= lazy_session)
-	second:update(0.016)
+	second.experiments:tick(0.016)
 	local exposures = queued_events(second, "experiment_exposure")
 	assert_equal(#exposures, 2,
 		"one fact per real session: the lazy first session's and the renewal's")
@@ -7525,7 +7537,7 @@ function extra_tests.test_assignment_after_end_is_exposed_once_in_the_new_sessio
 	extra_tests.fetch_apply(client, "exp-checkout")
 	for _ = 1, 5 do
 		advance_seconds(1)
-		client:update(1)
+		client.experiments:tick(1)
 	end
 	local exposures = queued_events(client, "experiment_exposure")
 	assert_equal(#exposures, 1, "one application is exposed once")
@@ -7557,7 +7569,7 @@ function extra_tests.test_assignment_after_end_under_a_full_queue_is_exposed_onc
 	assert_equal(client:apply_experiment_variant("exp-checkout"), "treatment")
 	for _ = 1, 5 do
 		advance_seconds(1)
-		client:update(1)
+		client.experiments:tick(1)
 	end
 	local exposures = queued_events(client, "experiment_exposure")
 	assert_equal(#exposures, 1, "one application is exposed once")
@@ -7584,7 +7596,7 @@ function extra_tests.test_regrant_after_end_is_exposed_once_in_the_new_session()
 	assert_equal(client:apply_experiment_variant("exp-checkout"), "treatment")
 	for _ = 1, 5 do
 		advance_seconds(1)
-		client:update(1)
+		client.experiments:tick(1)
 	end
 	local exposures = queued_events(client, "experiment_exposure")
 	assert_equal(#exposures, 1, "the re-grant exposes the served treatment once")
@@ -7607,7 +7619,7 @@ function extra_tests.test_snapshot_that_lived_through_an_ended_session_is_expose
 	local starts = #queued_events(second, "app.session_started")
 	for _ = 1, 3 do
 		advance_seconds(1)
-		second:update(1)
+		second.experiments:tick(1)
 	end
 	local exposures = queued_events(second, "experiment_exposure")
 	assert_equal(#exposures, 1, "the restored application is exposed once")
@@ -7634,7 +7646,7 @@ function extra_tests.test_ended_and_next_session_snapshots_stay_apart()
 	assert_true(second:track("filler"))
 	assert_true(second:session_end("complete"))   -- the queue is full now
 	advance_seconds(1)
-	second:update(1)                                -- the lived-through exposure is owed
+	second.experiments:tick(1)                                -- the lived-through exposure is owed
 	next_response_body = assignment_body({ version = 4 })
 	fetch(second, "exp-checkout", { age_band = "adult" })                   -- a new application, after the end
 	assert_equal(#queued_events(second, "experiment_exposure"), 0, "both are owed")
@@ -7646,7 +7658,7 @@ function extra_tests.test_ended_and_next_session_snapshots_stay_apart()
 	local next_session = second.session_id
 	for _ = 1, 5 do
 		advance_seconds(1)
-		second:update(1)
+		second.experiments:tick(1)
 	end
 	local by_session = {}
 	for _, event in ipairs(queued_events(second, "experiment_exposure")) do
@@ -7697,7 +7709,7 @@ function extra_tests.test_extra_application_after_end_has_distinct_occurrence()
 	assert_true(client:track_exposure("exp-checkout"))
 	for _ = 1, 5 do
 		advance_seconds(1)
-		client:update(1)
+		client.experiments:tick(1)
 	end
 	local exposures = queued_events(client, "experiment_exposure")
 	assert_equal(#exposures, 2, "the application and the explicit extra one")
@@ -9732,7 +9744,7 @@ function extra_tests.test_age_declaration_in_flight_stops_serving_until_answered
 		check(#client.queue.items == queued, "stop serving: " .. (#client.queue.items - queued)
 			.. " fact(s) recorded while in flight")
 		advance_seconds(1)
-		client:update(0.016)
+		client.experiments:tick(0.016)
 		local exposures, outcomes = extra_tests.count_facts(client.queue.items, "exposure-banner")
 		local owed = extra_tests.owed_count(client, "exposure-banner")
 		check(exposures == 1 and outcomes == 1 and owed == 1, "the owed applications must wait for the answer, found "
@@ -9877,7 +9889,7 @@ end
 -- and leaves nothing for a later cycle to re-send as adult.
 function extra_tests.test_age_adult_revalidation_in_flight_loses_to_unconfirmed_declaration()
 	local client, restore = extra_tests.applied_scene()
-	client:update(0) -- arms the cadence
+	client.experiments:tick(0) -- arms the cadence
 	local held = {}
 	responder = function(url, _, callback)
 		if url:find("/runtime/experiments/assignment", 1, true) and #held == 0 then
@@ -9887,7 +9899,7 @@ function extra_tests.test_age_adult_revalidation_in_flight_loses_to_unconfirmed_
 		return false
 	end
 	advance_seconds(1000)
-	client:update(0.016)
+	client.experiments:tick(0.016)
 	assert_equal(#held, 1, "setup: the adult revalidation is in flight")
 	assert_equal(query_params(last_assignment_request().url).age_band, "adult", "setup: the revalidation declared adult")
 	local dropped = client.stats.dropped
@@ -9963,7 +9975,7 @@ function extra_tests.test_age_declaration_own_cache_serve_is_withdrawn()
 	assert_true(result ~= nil and result.assigned and not result.from_cache,
 		"setup: the stub assigned the under_threshold request")
 	extra_tests.apply(client, "exposure-banner")
-	client:update(0.016)
+	client.experiments:tick(0.016)
 	assert_true(extra_tests.outcome(client, "exposure-banner", "score", 1), "setup: an accepted outcome")
 	local exposures, outcomes = extra_tests.count_facts(client.queue.items, "exposure-banner")
 	assert_true(exposures == 1 and outcomes == 1, "setup: the exposure and the outcome are owed")

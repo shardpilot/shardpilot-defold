@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+## v0.25.0
+
+- Send the first admitted client event of each session on the next eligible
+  update. Later events follow the normal batch interval.
+- Attempt pending events immediately after the pause snapshot. Report
+  `app.backgrounded` once in an admitted session with its active seconds.
+  Preserve the original IDs on replay and respect retry deadlines.
+  Device non-objection recording requires server-side enablement.
+- Apply the player's choice in the independent-client example.
+
 - Keep a shelf dismissal behind its pending impression when the session
   ends and the queue drains before the shelf closes.
 
