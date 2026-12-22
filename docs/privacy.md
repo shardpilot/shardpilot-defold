@@ -599,7 +599,8 @@ callback reports `(true, nil, acknowledgement)` only after a valid server ACK
 for the same current host decision, identity and scope. From the call on the SDK
 takes ordinary events, including ad impression revenue, along with session
 lifecycle and perf/network samples, and holds them back: nothing of them is sent
-before the service has recorded the declaration. A pending reply keeps them
+before the service has recorded the declaration. The earliest time such an event
+carries is the second after the declaration. A pending reply keeps them
 waiting; a refused or malformed one deletes them. Reporting revenue gives no
 permission to target ads. Consent still reads `unknown` and the SDK counts no
 grant. Experiment assignment/facts, remote-config identity/attributes and diagnostics

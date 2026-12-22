@@ -4010,7 +4010,7 @@ function Client:enqueue_event(event_name, props, context, fact, host_event, opti
 	-- comes from that value, or from the stream the client last numbered.
 	local own = fact ~= nil and fact.session_table or nil
 	local stream = own or prepared_session or self:sequence_stream()
-	local now_ms = ts_override == nil and (event_ms or clock.unix_ms()) or nil
+	local now_ms = ts_override == nil and non_objection_recording.event_ms(self, event_ms or clock.unix_ms()) or nil
 	-- Keep the original occurrence distinct from the admission clock. The
 	-- wire timestamp cannot precede a prior event on this session stream.
 	if fact and fact.promotion_ms then now_ms = session_boundary_ms(stream, fact.promotion_ms) end

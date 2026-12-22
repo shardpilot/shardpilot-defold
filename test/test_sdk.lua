@@ -18394,6 +18394,24 @@ end)()
 		assert_equal(type(require("shardpilot.sdk").record_non_objection), "function")
 		assert_equal(#c.consent_outbox, 0)
 	end)
+	scene("every event is later than the declaration", function(start, answer)
+		for _, ms in ipairs({ 0, 951782400000, 1709164800000, 1709251199000, 1735689599000, 1789905600000, 4107542400000 }) do
+			assert_equal(clock.from_iso(clock.iso_utc(ms)), ms)
+		end
+		assert_equal(clock.from_iso("2026-09-20"), nil)
+		socket.now = 1789905600.4
+		local c = new(); start(c); assert_true(c:session_start()); assert_true(c:track("same_second"))
+		socket.now = 1789905601.2; assert_true(c:track("next_second"))
+		socket.now = 1789905603.9; assert_true(c:track("later"))
+		socket.now = 1789819200; assert_true(c:track("clock_set_back"))
+		answer(1); c:flush()
+		local declared, times = json_decode(requests[1].body).decided_at, {}
+		for _, event in ipairs(json_decode(requests[2].body).events) do
+			assert_true(event.event_ts > declared, event.event_name .. " at " .. event.event_ts)
+			times[#times + 1] = event.event_ts:sub(-4)
+		end
+		assert_equal(declared:sub(-4), ":00Z"); assert_equal(table.concat(times, " "), ":01Z :01Z :01Z :03Z :01Z")
+	end)
 	-- One launch of a player whose device clock is wrong: the policy answer, the
 	-- receipt, the token and the first event. v0.22.2 to v0.25.0 refuse the
 	-- answer when the clock is five minutes ahead, and nothing after it runs.

@@ -48,4 +48,15 @@ function M.iso_utc(ms)
 	return os.date("!%Y-%m-%dT%H:%M:%SZ", seconds)
 end
 
+-- The time a stamp of iso_utc names, or nil.
+function M.from_iso(value)
+	local y, m, d, h, min, s = tostring(value):match("^(%d%d%d%d)%-(%d%d)%-(%d%d)T(%d%d):(%d%d):(%d%d)Z$")
+	if not y then return nil end
+	y, m = tonumber(y), tonumber(m)
+	if m < 3 then y, m = y - 1, m + 12 end
+	local days = 365 * y + math.floor(y / 4) - math.floor(y / 100) + math.floor(y / 400)
+		+ math.floor((153 * (m - 3) + 2) / 5) + d - 719469
+	return (days * 86400 + h * 3600 + min * 60 + s) * 1000
+end
+
 return M
