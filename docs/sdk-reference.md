@@ -27,8 +27,8 @@ and set `native_engine_debug_id` so the scoped snapshot identifies its exact PDB
   surface may change before v1 with no backward-compatibility guarantee.
 - For hosted analytics use `https://ingest.shardpilot.com`. For development
   and evaluation use your test environment's ingest URL.
-- **Version `0.25.1`.** `game.project`, `shardpilot/version.lua`, and the top
-  [`CHANGELOG.md`](../CHANGELOG.md) entry all report `v0.25.1`; the `v0.25.1` tag
+- **Version `0.26.0`.** `game.project`, `shardpilot/version.lua`, and the top
+  [`CHANGELOG.md`](../CHANGELOG.md) entry all report `v0.26.0`; the `v0.26.0` tag
   is created by the owner after the version-bump merge (pending until then).
 
 ## What it does
@@ -99,7 +99,7 @@ and set `native_engine_debug_id` so the scoped snapshot identifies its exact PDB
   `"event_schema_version"` (since `v0.13.0`; `track()`'s fourth options argument, see
   [the events guide](events.md#event-schema-version)); unknown names return `false` on older and
   newer SDKs alike, so integrations can gate new call shapes safely.
-  `"analytics_non_objection"` identifies process-local ACK-based ordinary analytics.
+  `"analytics_non_objection"` identifies ordinary analytics of a player who did not object.
   `"promotions_shelf"` identifies the More Games shelf and Promotions data API.
   `"schema_revision_declaration"` returns `false`.
 - Samples basic runtime signals via `update(dt)`, `observe_ping_ms(ms)`, and
@@ -163,11 +163,11 @@ include_dirs = shardpilot
 
 The recommended path today is to vendor the `shardpilot/` directory into your
 project. Alternatively, pin the repo as a Defold library dependency to a
-published tag's source archive — after owner tagging, the latest tag is `v0.25.1`:
+published tag's source archive — after owner tagging, the latest tag is `v0.26.0`:
 
 ```ini
 [project]
-dependencies#0 = https://github.com/shardpilot/shardpilot-defold/archive/refs/tags/v0.25.1.zip
+dependencies#0 = https://github.com/shardpilot/shardpilot-defold/archive/refs/tags/v0.26.0.zip
 ```
 
 Note that no packaged release ZIP asset is attached to any GitHub Release yet —
@@ -723,7 +723,7 @@ initialization attempt. `new(config)` creates an independent client instance.
 | `flush_interval_seconds` | `15` (was `1`) *(new in `v0.10.2`)* | How long a **partial** batch waits after the first session event. The first admitted event triggers delivery on the next update (>0). Not a heartbeat — an empty queue publishes nothing. A full `batch_size` publishes immediately and `flush()` on demand; retry pacing runs on its own clock and does not follow this value *(new in `v0.10.2`)*. |
 | `session_timeout_seconds` | `30` | Background timeout in seconds (>0, finite). Forward window events to `on_window_event` to enable it. |
 | `foreground_idle_timeout_seconds` | `1800` | Inactivity timeout in seconds (>0, finite). Advance the SDK with `update(dt)`. |
-| `http_timeout_seconds` | `2` | Per-request timeout (>0) |
+| `http_timeout_seconds` | `15` | Per-request timeout (>0) |
 | `request_compression_enabled` | `true` *(new in `v0.10.2`)* | Compress analytics batch bodies over 1 KiB with `Content-Encoding: deflate` (RFC 1950 zlib — see [Request compression](#request-compression)). Sub-threshold bodies go uncompressed: zlib framing makes a single-event batch bigger, not smaller. No-op on engine versions without the `zlib` module. |
 | `token_refresh_lead_seconds` | `60` | Refresh lead before token expiry (≥0) |
 | `spool_enabled` | `true` | Durable offline event spool ([details](#offline-durability-event-spool)); `false` also clears a previously persisted record at init |
@@ -1738,7 +1738,8 @@ its closed vocabulary **costs no request**: `app_url` (the same URL rule
 for a loopback host**, no userinfo, query, fragment or path), `workspace_key`, `app_key`, `environment_key`,
 `app_version`, `locale`, `platform` (use `platform.detect()`; another spelling
 is folded to one of the twelve platform values, and one that cannot be mapped is
-sent as `other`), and optionally
+sent as `other`), and optionally `deadline_seconds` (1 to 15, 15 by default: how
+long the callback may take; a host whose screen cannot wait sets less),
 `store` and `age_band` — which is accepted, sent as given, and **ignored by
 the resolver in this release** — and `advisory`, which must be `true` or
 `false`: `true` asks the resolver for the advisory part, and without it the
@@ -1783,8 +1784,9 @@ after invalidation, on context changes, during outages and after process restart
 **No response cache or learned restrictions.** Every locally valid `prepare`
 with available dependencies makes a request. Unsigned strict plans are unused
 just like unsigned permissive plans, and neither is retained. The module still
-fences invalidated and superseded responses and validates a frozen request
-context. Adding usable authenticated plans requires a verifier, trusted keys
+fences the responses of an earlier context and validates a frozen request
+context. Requests of one context stand side by side, and each caller gets its own
+answer. Adding usable authenticated plans requires a verifier, trusted keys
 and tests of that complete authority path; replacing a null signature with a
 string is insufficient.
 
@@ -1865,10 +1867,9 @@ below; the later flow in the example is not evidence of authenticated admission.
   opens the lane and still carries the `consent_text_version` and
   `presented_language` the player answered, or a write owed under one policy
   lands under another.
-- **Fence superseded same-context resolutions in the host.** The module
-  refuses a response from an older dispatch for the same context, so a stale
-  *policy* cannot deliver — but the host's own callbacks are not fenced: two
-  reconcile paths in flight can still apply out of order. A production
+- **Fence overlapping same-context resolutions in the host.** Each `prepare`
+  answers its own callback, so two reconcile paths in flight can apply out of
+  order. A production
   integration keeps a resolution generation and ignores any callback that is
   not the newest.
 - **Back off after a transient strict fallback while foregrounded.** A

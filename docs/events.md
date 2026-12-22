@@ -170,11 +170,10 @@ Game-specific event names should be sent through the generic `track()` call
 from your own integration code; they are not hardcoded SDK core behavior.
 
 Ordinary analytics, including `track_ad_impression_revenue()`, require an
-analytics grant or a [current server acknowledgement of non-objection](privacy.md#non-objection-recording).
-The acknowledgement admits only future events in this process. Consent stays
-`unknown`. These events remain memory-only, even after a later grant. A new
-recording or a refusal discards pending events from the old recording.
-Experiments and the offline spool described below require an explicit grant.
+analytics grant or a [non-objection declaration](privacy.md#non-objection-recording).
+Events taken under a declaration wait until the service has recorded it, and
+nothing is sent before. Consent stays `unknown`. A different declaration or a
+refusal discards what waits. Experiments require an explicit grant.
 
 Without either basis, tracking drops the event and returns
 `false, "consent_unknown"`. After `set_consent(false)` or

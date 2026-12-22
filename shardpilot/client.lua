@@ -744,7 +744,7 @@ local function validate_config(config, diagnostics)
 		return nil, "invalid_foreground_idle_timeout_seconds"
 	end
 	local http_timeout_seconds, publish_timeout_err =
-		normalize_positive_number(config.http_timeout_seconds, 2, "invalid_http_timeout_seconds")
+		normalize_positive_number(config.http_timeout_seconds, 15, "invalid_http_timeout_seconds")
 	if not http_timeout_seconds then
 		return nil, publish_timeout_err
 	end
@@ -1808,7 +1808,32 @@ local function construct(config, normalized)
 	-- The purge is attempted unconditionally and fails closed
 	-- (spool_purge_pending) until it lands, so a failed purge is retried at
 	-- every later dispatch point and at every later non-granted launch.
-	if consent_state ~= "granted" or not normalized.spool_enabled then
+	-- The one exception is an event that names the non-objection declaration it
+	-- was taken under: it stays on disk, unsent, until this launch declares the
+	-- same for the same player (release_saved_events). Everything else in the
+	-- record goes with the same write.
+	local waiting = {}
+	local untouched = consent_state == "unknown" and not marker_unreadable
+		and restored_state == nil and not anonymous_id_regenerated
+	if consent_state ~= "granted" and not untouched then
+		-- A denial, a choice that cannot be read and a new player end what the
+		-- service recorded of an earlier declaration.
+		storage.save_non_objection(normalized, nil)
+	end
+	if untouched and normalized.spool_enabled then
+		for _, event in ipairs((storage.load_spool(normalized))) do
+			if analytics_retry.mark(event) and not analytics_retry.expired(event, clock.unix_ms()) then
+				waiting[#waiting + 1] = event
+			end
+		end
+	end
+	if #waiting > 0 and client:write_spool_record(waiting) then
+		client.non_objection_backlog = client.spool_record
+		for _, event in ipairs(client.spool_record) do
+			client.delivery_clocks[event.event_id] = analytics_retry.get(event)
+		end
+		client:purge_withdrawn_facts()
+	elseif consent_state ~= "granted" or not normalized.spool_enabled then
 		-- Attempt the purge UNCONDITIONALLY: gating it on a successful read
 		-- would let a failed/corrupt read masquerade as "nothing to purge"
 		-- and leave the stale file to replay after a later grant/re-enable.
@@ -1847,7 +1872,7 @@ local function construct(config, normalized)
 			end
 		end
 		local mismatched = 0
-		if normalized.token_provider and #spooled > 0 then
+		if #spooled > 0 then
 			-- Mode B tokens are minted bound to the CURRENT anonymous ID. When a
 			-- configured anonymous_id override changed the identity at init,
 			-- spooled envelopes carrying the previous one would be rejected
@@ -1855,10 +1880,13 @@ local function construct(config, normalized)
 			-- deterministic, and surfaced via diagnostics — instead of replaying
 			-- them into a guaranteed rejection. Mode A has no token binding, so
 			-- historic-identity envelopes re-send unchanged there (the historic
-			-- actor is the correct one for those events).
+			-- actor is the correct one for those events). An event that waited for
+			-- a non-objection declaration is covered by its own player's grant only.
 			local kept = {}
 			for i = 1, #spooled do
-				if spooled[i].anonymous_id == client.anonymous_id then
+				local mark = analytics_retry.mark(spooled[i])
+				if (not normalized.token_provider or spooled[i].anonymous_id == client.anonymous_id)
+					and (not mark or non_objection_recording.releases(client, mark)) then
 					kept[#kept + 1] = spooled[i]
 				else
 					mismatched = mismatched + 1
@@ -2060,26 +2088,7 @@ local function construct(config, normalized)
 		if #spooled > 0 then
 			client.spool_record = spooled
 			client.spool_state = nil
-			local chunk = nil
-			for i = 1, #spooled do
-				client.spool_index[spooled[i].event_id] = true
-				if not chunk or #chunk >= normalized.batch_size then
-					chunk = {}
-					client.spool_batches[#client.spool_batches + 1] = chunk
-				end
-				chunk[#chunk + 1] = spooled[i]
-			end
-			if client.publish_retry_after_ms == nil then
-				-- Undelivered work with NO persisted deadline is due NOW, not
-				-- at the first flush tick. Only a SERVER-sent Retry-After is
-				-- persisted, so the common restart — a transport failure, our
-				-- own backoff, an app killed mid-outage — reloads with no
-				-- deadline at all, and the resend then waited out the whole
-				-- cadence: fifteen seconds by default, on recovery work that
-				-- is ready. One tick, like the other nudges; a failure on that
-				-- attempt arms a real window.
-				client.flush_elapsed_seconds = normalized.flush_interval_seconds
-			end
+			client:resend_spooled(spooled)
 		end
 	end
 	if client.experiments then
@@ -2529,15 +2538,27 @@ function Client:analytics_admitted()
 	return self.consent_state == "granted" or non_objection_recording.admitted(self)
 end
 
--- A process-local basis never owns a durable event spool. Retiring it loses
--- only its in-memory ordinary analytics, without writing a consent decision.
-function Client:discard_non_objection_events()
+-- The end of a non-objection declaration deletes what was taken under it, in
+-- memory and on disk, without writing a consent decision. Without a grant the
+-- saved queue holds nothing else.
+function Client:discard_non_objection_events(keep_saved)
 	self.delivery_epoch = self.delivery_epoch + 1
 	local cleared = queue.size(self.queue)
 	queue.drain(self.queue, cleared)
 	if self.in_flight_batch and not self.publish_in_flight then
 		cleared = cleared + #self.in_flight_batch
 		self.in_flight_batch = nil
+	end
+	for i = 1, #self.spool_batches do cleared = cleared + #self.spool_batches[i] end
+	self.spool_batches = {}
+	if not keep_saved and #self.spool_record > 0 then
+		self.non_objection_backlog = nil
+		self.spool_record, self.spool_state, self.spool_index, self.spool_settled = {}, nil, {}, {}
+		self.spool_rewrite_pending, self.spool_retry_after_ms = false, nil
+		self.spool_purge_pending = true
+		if not self:retry_spool_purge() then
+			self.stats.spool_persist_failed = self.stats.spool_persist_failed + 1
+		end
 	end
 	self.stats.dropped = self.stats.dropped + cleared + #self.owed_summaries
 	self.owed_summaries = {}
@@ -2546,6 +2567,46 @@ function Client:discard_non_objection_events()
 	self.paused = nil
 	self:close_session()
 	self:reset_samplers()
+end
+
+-- What an earlier launch saved for a player who did not object goes ahead of the
+-- fresh events once this launch may send it. Anything else it saved is deleted.
+function Client:release_saved_events()
+	local saved = self.non_objection_backlog
+	if not saved or not self:analytics_admitted() then return end
+	self.non_objection_backlog = nil
+	local kept = {}
+	for _, event in ipairs(saved) do
+		if non_objection_recording.releases(self, analytics_retry.mark(event)) then kept[#kept + 1] = event end
+	end
+	if #kept < #saved then
+		self.stats.dropped = self.stats.dropped + #saved - #kept
+		if not self:write_spool_record(kept) then self.spool_rewrite_pending = true end
+	end
+	self:resend_spooled(kept)
+end
+
+function Client:resend_spooled(events)
+	local chunk = nil
+	for i = 1, #events do
+		self.spool_index[events[i].event_id] = true
+		if not chunk or #chunk >= self.config.batch_size then
+			chunk = {}
+			self.spool_batches[#self.spool_batches + 1] = chunk
+		end
+		chunk[#chunk + 1] = events[i]
+	end
+	if #events > 0 and self.publish_retry_after_ms == nil then
+		-- Undelivered work with NO persisted deadline is due NOW, not
+		-- at the first flush tick. Only a SERVER-sent Retry-After is
+		-- persisted, so the common restart — a transport failure, our
+		-- own backoff, an app killed mid-outage — reloads with no
+		-- deadline at all, and the resend then waited out the whole
+		-- cadence: fifteen seconds by default, on recovery work that
+		-- is ready. One tick, like the other nudges; a failure on that
+		-- attempt arms a real window.
+		self.flush_elapsed_seconds = self.config.flush_interval_seconds
+	end
 end
 
 function Client:get_consent_state()
@@ -2916,6 +2977,8 @@ function Client:set_consent(decision, notice)
 			end
 			self.spool_batches = {}
 		end
+		self.non_objection_backlog = nil
+		storage.save_non_objection(self.config, nil)
 		if cleared > 0 then
 			self.stats.dropped = self.stats.dropped + cleared
 		end
@@ -3838,7 +3901,7 @@ function Client:enqueue_event(event_name, props, context, fact, host_event, opti
 	if consent_denied_state(self.consent_state) then
 		return self:_record_refusal("consent_denied", fact)
 	end
-	-- A grant or a fresh server non-objection ACK permits FUTURE ordinary
+	-- A grant or the host's non-objection declaration permits FUTURE ordinary
 	-- events only. Before either, refuse before session, sample or queue work.
 	-- Experiment facts still require a grant.
 	if not self:analytics_admitted() or (self.consent_state ~= "granted"
@@ -3846,7 +3909,7 @@ function Client:enqueue_event(event_name, props, context, fact, host_event, opti
 		if editor_message and self.consent_state == "unknown" then editor_message("choice", self.config) end
 		return self:_record_refusal("consent_unknown", fact)
 	end
-	local admission_basis = self.consent_state == "granted" and "consent" or "advisory_non_objection"
+	local mark = self.consent_state ~= "granted" and non_objection_recording.mark(self) or nil
 	-- Keep ASCII-only normalization identical at admission and on the wire.
 	-- Only public track calls reject owned names; typed producers bypass that
 	-- predicate while retaining all lifecycle, consent and delivery gates.
@@ -3954,7 +4017,7 @@ function Client:enqueue_event(event_name, props, context, fact, host_event, opti
 		context = context_snapshot,
 		schema_version = schema_version,
 	}
-	analytics_retry.admit(event, admission_basis)
+	analytics_retry.admit(event, mark)
 	local admission_err = envelope.admission_error(self.config, self, event)
 	if admission_err then
 		return self:_record_refusal(admission_err, fact)
@@ -4003,7 +4066,27 @@ function Client:enqueue_event(event_name, props, context, fact, host_event, opti
 	return true
 end
 
+-- The waits of this launch and the ages of its events are kept as clock times.
+-- When the player or the system sets the clock back, they move with it: a wait
+-- of two seconds must not become a day, and no event may look sent tomorrow.
+function Client:follow_clock()
+	local now = clock.unix_ms()
+	local back = (self.clock_seen_ms or now) - now
+	self.clock_seen_ms = now
+	if back <= 0 then return end
+	for _, wait in ipairs({ "publish_retry_after_ms", "publish_server_retry_after_ms", "consent_retry_after_ms" }) do
+		if self[wait] then self[wait] = self[wait] - back end
+	end
+	for _, age in pairs(self.delivery_clocks) do analytics_retry.shift(age, back) end
+	local timed = { self.non_objection or {}, self.closing or {} }
+	for _, drain in ipairs(self.flush_drains) do timed[#timed + 1] = drain end
+	for _, work in ipairs(timed) do
+		if work.deadline_ms then work.deadline_ms = work.deadline_ms - back end
+	end
+end
+
 function Client:update(dt)
+	if self.initialized then self:follow_clock() end
 	play.tick(self)
 	feedback.tick(self)
 	purchase.poll(self)
@@ -4075,6 +4158,7 @@ function Client:update(dt)
 		(self:has_pending_publish_work() and self:publish_deferred())
 		or (self:grant_receipt_pending_dispatch()
 			and (self:consent_dispatch_blocked() or self:next_dispatchable_receipt() == nil))
+		or non_objection_recording.waiting(self)
 	local first = self.first_event_pending and not self.publish_in_flight and not self.token_request_in_flight
 	if ((first or queue.size(self.queue) >= self.config.batch_size) and not publish_work_deferred)
 		or self.flush_elapsed_seconds >= self.config.flush_interval_seconds then
@@ -6253,8 +6337,7 @@ function Client:write_spool_record(events)
 	local target = {}
 	for i = 1, #events do
 		local event = events[i]
-		if type(event) == "table" and not self.spool_settled[event.event_id]
-			and not analytics_retry.memory_only(event) then
+		if type(event) == "table" and not self.spool_settled[event.event_id] then
 			target[#target + 1] = event
 		end
 	end
@@ -6391,9 +6474,7 @@ end
 -- re-loaded spool batch is never appended again. Returns true when everything
 -- new is durably recorded (vacuously true when nothing new).
 function Client:spool_envelopes(envelopes)
-	-- A current grant cannot make earlier basis-created events durable.
-	-- Their creation stamp survives batches, envelopes and owed re-queues.
-	if not self.config.spool_enabled or self.consent_state ~= "granted" then
+	if not self.config.spool_enabled or not self:analytics_admitted() then
 		return false
 	end
 	-- Fail-closed while a purge of the record is owed: retry it first, and
@@ -6407,7 +6488,7 @@ function Client:spool_envelopes(envelopes)
 	for i = 1, #envelopes do
 		local env = envelopes[i]
 		local event_id = type(env) == "table" and env.event_id or nil
-		if type(event_id) == "string" and event_id ~= "" and not analytics_retry.memory_only(env) then
+		if type(event_id) == "string" and event_id ~= "" then
 			if self.spool_settled[event_id] then
 				-- A replacement fact re-derived a deterministic id whose
 				-- prior copy a sentinel purge condemned while the removal
@@ -6555,7 +6636,7 @@ function Client:report_spool_capture(envelopes, fresh)
 		local env = envelopes[i]
 		local event_id = type(env) == "table" and env.event_id or nil
 		if type(event_id) == "string" and event_id ~= ""
-			and (analytics_retry.memory_only(env) or not self.spool_index[event_id]) then
+			and not self.spool_index[event_id] then
 			return false
 		end
 	end
@@ -6613,7 +6694,7 @@ end
 -- whole undelivered remnant is DURABLY recorded — a memory-only fallback
 -- write or a remnant partially evicted by the caps does not qualify.
 function Client:spool_undelivered(extra_envelopes)
-	if not self.config.spool_enabled or self.consent_state ~= "granted" then
+	if not self.config.spool_enabled or not self:analytics_admitted() then
 		return false
 	end
 	-- The in-memory fallback (hosts without the save-file API) keeps the
@@ -6688,8 +6769,7 @@ function Client:persist()
 	if self.spool_purge_pending and not self:retry_spool_purge() then
 		return false, "spool_purge_failed"
 	end
-	if self.consent_state ~= "granted" then
-		if non_objection_recording.admitted(self) then return false, "non_objection_memory_only" end
+	if not self:analytics_admitted() then
 		-- Without either admission basis there is nothing spoolable. Owed
 		-- cache sync is consent-independent state that still needs reporting.
 		if self.declaration_prune_owed or (self.experiments and self.experiments:has_owed_durable_sync()) then
@@ -7232,6 +7312,7 @@ function Client:flush(options)
 	-- exists and is terminally suppressed (per-event suppressed_no_consent).
 	-- Sequencing only — the batch never waits on the receipt's
 	-- acknowledgment.
+	self:release_saved_events()
 	self:try_send_consent_outbox()
 	if options.include_summaries ~= false then
 		self:enqueue_summaries(options.summary_ids)
@@ -7268,7 +7349,11 @@ function Client:flush(options)
 	-- credential returns (grant_receipt_pending_dispatch skips them). Owed
 	-- summaries are events this flush would otherwise publish (the loop
 	-- drains them into freed room), so they hold the gate like queued work.
-	if self:grant_receipt_pending_dispatch()
+	--
+	-- Events of a player who did not object wait here too, for the answer
+	-- itself: nothing of theirs leaves before the service has recorded the
+	-- declaration.
+	if (self:grant_receipt_pending_dispatch() or non_objection_recording.waiting(self))
 		and (self.in_flight_batch ~= nil or queue.size(self.queue) > 0 or self:spool_pending()
 			or #self.owed_summaries > 0) then
 		-- The consent preflight above can itself have started the mint (a
@@ -7527,10 +7612,10 @@ end
 
 -- Why a drain's deadline passed with its events still held.
 function Client:flush_deadline_code()
-	if self:grant_receipt_pending_dispatch() then
+	if self:grant_receipt_pending_dispatch() or non_objection_recording.waiting(self) then
 		return "consent_receipt_pending"
 	end
-	if self.config.spool_enabled and self.consent_state == "granted"
+	if self.config.spool_enabled and self:analytics_admitted()
 		and storage.spool_is_durable(self.config) then
 		-- Owed summaries join the same durable write as the queue and the
 		-- batch on the wire, as persist() does: one write, sized as a whole.
@@ -7633,6 +7718,11 @@ function Client:bounded_shutdown(timeout_seconds, callback)
 	self:bounded_flush(timeout_seconds, function(ok, code)
 		closing.drained = closing.drained or { ok, code }
 	end)
+	if non_objection_recording.waiting(self) then
+		-- The recording has ended with the close, so its answer cannot release
+		-- these events any more: the finish step saves them now.
+		closing.drained = closing.drained or { false, "pending" }
+	end
 	-- The process may end before the answer (a host closing from final()
 	-- gets no later update): what is still held goes to the durable spool
 	-- now, as persist() writes it, and its delivery removes that copy.

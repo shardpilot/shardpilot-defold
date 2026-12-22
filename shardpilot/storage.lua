@@ -2504,6 +2504,29 @@ function M.clear_withdrawn_facts(scope)
 	return ok and saved == true
 end
 
+-- The mark of the last non-objection declaration the service recorded, or nil.
+local non_objection_memory = {}
+function M.load_non_objection(scope)
+	local ns = spool_namespace(scope)
+	local path = save_path(ns, "non-objection")
+	local record = non_objection_memory[ns]
+	if path then
+		local ok, loaded = pcall(sys.load, path)
+		record = ok and loaded or nil
+	end
+	return type(record) == "table" and type(record.mark) == "string" and record.mark or nil
+end
+
+function M.save_non_objection(scope, mark)
+	if M.load_non_objection(scope) == mark then return true end
+	local ns = spool_namespace(scope)
+	local record = { mark = mark }
+	local path = save_path(ns, "non-objection")
+	if path then return pcall(sys.save, path, record) end
+	non_objection_memory[ns] = record
+	return true
+end
+
 -- Drop the cached experiment-assignment record: an empty record is written in
 -- its place (which loads as "no cache") and the in-memory fallback is cleared.
 -- Returns true when the clear landed.

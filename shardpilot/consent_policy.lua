@@ -70,8 +70,8 @@ local ROUTE = "/api/cp/v1/consent/policy"
 -- The total deadline for the whole preparation, in seconds. A late response
 -- cannot change a screen that has already been presented, so one that arrives
 -- after this is DROPPED rather than delivered: two callbacks would be worse
--- than a slow one.
-local DEADLINE_SECONDS = 2
+-- than a slow one. A cold request over a slow network can take several seconds.
+local DEADLINE_SECONDS = 15
 
 -- Bounds, mirrored from the published schema so a value outside them is
 -- refused HERE rather than sent and refused there. A refusal that costs a
@@ -124,10 +124,8 @@ local active_context = nil
 -- A response must belong to the current context epoch.
 local generation = 0
 
--- Same-context requests share an epoch. Only the latest dispatch may finish
--- parsing; an older one gets a distinct superseded fallback.
-local dispatch_counter = 0
-local latest_dispatch = {}
+-- Requests of one context share an epoch and stand side by side, whatever each
+-- asks for: every caller gets its own answer.
 
 -- ⚠ THE EMPTY OBJECT IS CAUGHT BEFORE THE DECODE, BECAUSE AFTER IT THERE IS
 -- NOTHING LEFT TO CATCH IT WITH. Defold's json.decode returns a plain Lua
@@ -1113,11 +1111,10 @@ function M.validate_context(context)
 	if context.age_ads_rules == true and context.age_band ~= nil then
 		return false, "a request for the age and ads rules carries no age_band"
 	end
-	-- Two seconds is what a first screen waits. A refresh that holds nothing up
-	-- may wait up to ten, so a player on a slow connection is answered too.
+	-- A host whose screen cannot wait sets less than the default.
 	local seconds = context.deadline_seconds
-	if seconds ~= nil and not (type(seconds) == "number" and seconds >= 1 and seconds <= 10) then
-		return false, "deadline_seconds must be from 1 to 10"
+	if seconds ~= nil and not (type(seconds) == "number" and seconds >= 1 and seconds <= DEADLINE_SECONDS) then
+		return false, "deadline_seconds must be from 1 to 15"
 	end
 	if context.age_band ~= nil then
 		local band = context.age_band
@@ -1510,9 +1507,6 @@ end
 -- Invalidate every response dispatched under the previous context epoch.
 function M.invalidate()
 	generation = generation + 1
-	-- Nothing in flight may answer after this, so the per-key records go too;
-	-- they are the only thing that grows, and this is what bounds them.
-	latest_dispatch = {}
 end
 
 -- prepare(context, callback) — the first integration call, before the
@@ -1545,7 +1539,7 @@ function M.prepare(context, callback)
 
 	local at = now_seconds()
 	-- ⚠ NO CLOCK, NO PLAN. The deadline is held with this reading, and without
-	-- it an answer that came too late could not be told from a prompt one.
+	-- it an answer that came too late could not be told from a timely one.
 	if not at then
 		callback(fallback("clock_unavailable", "no clock is available to hold the deadline"))
 		return
@@ -1580,10 +1574,6 @@ function M.prepare(context, callback)
 	local deadline = at + limit
 	-- The invalidation this request is dispatched under; see `generation`.
 	local dispatched_under = generation
-	-- ...and its place in the order of dispatches for THIS context key.
-	dispatch_counter = dispatch_counter + 1
-	local dispatch = dispatch_counter
-	latest_dispatch[key] = dispatch
 	local function settle(decision)
 		-- ⚠ ONE CALLBACK, EVER. A response that arrives after the deadline is
 		-- dropped here: the screen it would change has already been presented.
@@ -1606,22 +1596,14 @@ function M.prepare(context, callback)
 			settle(fallback("clock_unavailable", "no clock is available to hold the deadline"))
 			return
 		end
-		-- A clock rollback makes the deadline comparison unreliable.
-		if arrived < at then
-			settle(fallback("clock_regressed", "the clock moved backwards while the request was in flight"))
-			return
-		end
+		-- A device often corrects its clock when the network comes up, which is
+		-- when this request runs. After a correction backwards the transport's own
+		-- time limit still bounds the answer.
 		-- Invalidation fences every response from the previous epoch.
 		if dispatched_under ~= generation then
 			settle(fallback("invalidated", "the policy was invalidated while this request was in flight"))
 			return
 		end
-		-- Preserve request ordering even when both answers would be strict.
-		if latest_dispatch[key] ~= dispatch then
-			settle(fallback("superseded", "a later request for this context was dispatched first"))
-			return
-		end
-		latest_dispatch[key] = nil
 		if arrived > deadline then
 			settle(fallback("deadline_exceeded", "the response arrived after the total deadline"))
 			return

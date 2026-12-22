@@ -1,6 +1,10 @@
--- Recording and process-local ordinary analytics admission, separate from consent.
+-- A player who did not object: the host's declaration, its recording by the
+-- service and the ordinary analytics it admits, separate from consent. Events
+-- are taken from the declaration on. They wait, saved on the device, until the
+-- service has recorded it, and a refusal deletes them.
 local clock = require "shardpilot.clock"
 local id = require "shardpilot.id"
+local sha256 = require "shardpilot.sha256"
 local snapshot = require "shardpilot.non_objection"
 local storage = require "shardpilot.storage"
 local transport = require "shardpilot.transport"
@@ -27,6 +31,35 @@ local function eligible(client, operation, draining)
 		and client.config.app_id == operation.app_id and client.config.environment_id == operation.environment_id
 end
 
+-- The first half of a mark names the player in this environment, the second the
+-- declaration.
+local function player(client)
+	local who, kind = actor(client)
+	return sha256(table.concat({ client.config.environment_id, kind, who, client.anonymous_id, client.user_id or "" }, "\n")):sub(1, 16)
+end
+
+function M.mark(client)
+	return client.non_objection_admission and client.non_objection_admission.mark
+end
+
+-- Whether this launch may send an event an earlier one saved under `mark`: with
+-- the same declaration of the same player, or with that player's grant.
+function M.releases(client, mark)
+	if client.consent_state == "granted" then return mark:sub(1, 16) == player(client) end
+	return mark == M.mark(client)
+end
+
+function M.waiting(client)
+	local admission = client.non_objection_admission
+	return admission ~= nil and not admission.acknowledged and client.consent_state ~= "granted"
+end
+
+local function answer(operation, ok, code, acknowledgement)
+	local callback = operation.callback
+	operation.callback = nil
+	if callback then pcall(callback, ok, code, acknowledgement) end
+end
+
 local function finish(client, operation, ok, code, acknowledgement)
 	if client.non_objection ~= operation then return end
 	client.non_objection = nil
@@ -40,13 +73,14 @@ local function finish(client, operation, ok, code, acknowledgement)
 		client.consent_retry_after_ms, client.consent_deferral_armed_key = nil, nil
 		client.consent_backoff_attempt = 0
 	end
-	if operation.callback then pcall(operation.callback, ok, code, acknowledgement) end
+	answer(operation, ok, code, acknowledgement)
 end
 
-function M.revoke(client)
+-- keep_saved: the client stops, and what it saved waits for the next launch.
+function M.revoke(client, keep_saved)
 	if not client.non_objection_admission then return end
 	client.non_objection_admission = nil
-	if client.consent_state ~= "granted" then client:discard_non_objection_events() end
+	if client.consent_state ~= "granted" then client:discard_non_objection_events(keep_saved) end
 end
 
 function M.admitted(client)
@@ -55,7 +89,7 @@ function M.admitted(client)
 end
 
 function M.poll(client, reason, teardown)
-	if client.non_objection_admission and (teardown or not M.admitted(client)) then M.revoke(client) end
+	if client.non_objection_admission and (teardown or not M.admitted(client)) then M.revoke(client, teardown) end
 	local operation = client.non_objection
 	if not operation then return end
 	reason = reason or operation.cancel_reason
@@ -64,7 +98,12 @@ function M.poll(client, reason, teardown)
 		return
 	end
 	if not reason and not eligible(client, operation) then reason = "non_objection_superseded" end
-	if not reason and clock.unix_ms() >= operation.deadline_ms then reason = "non_objection_timeout" end
+	if not reason and not operation.answered and clock.unix_ms() >= operation.deadline_ms then
+		-- The host has its answer; the recording goes on without it.
+		operation.answered = true
+		answer(operation, false, "non_objection_timeout")
+		if client.non_objection ~= operation then return end
+	end
 	local retained = false
 	for _, receipt in ipairs(client.consent_outbox) do
 		if receipt.idempotency_key == operation.idempotency_key then retained = true; break end
@@ -98,11 +137,21 @@ function M.record(client, record, callback)
 	end
 	if callback ~= nil and type(callback) ~= "function" then return false, "invalid_callback" end
 	if not client.initialized or client.closing or client.non_objection_closing then return refuse("shutdown") end
-	M.revoke(client) -- A fresh host eligibility decision owns a fresh ACK episode.
 	client.non_objection_generation = (client.non_objection_generation or 0) + 1
 	local generation = client.non_objection_generation
-	if client.non_objection and client.non_objection.preparing then return refuse("non_objection_pending") end
+	if client.non_objection and client.non_objection.preparing then
+		M.revoke(client)
+		return refuse("non_objection_pending")
+	end
 	local captured, err = snapshot.snapshot(record)
+	-- The same declaration made again goes on with the same events; any other ends them.
+	local admission = client.non_objection_admission
+	if captured and admission and generation == client.non_objection_generation
+		and snapshot.equal(admission.snapshot, captured) then
+		admission.generation = generation
+	else
+		M.revoke(client)
+	end
 	if not captured then
 		if client.non_objection then finish(client, client.non_objection, false, "non_objection_superseded") end
 		return refuse(err)
@@ -116,7 +165,10 @@ function M.record(client, record, callback)
 		environment_id = client.config.environment_id, callback = callback, snapshot = captured, preparing = true,
 		generation = generation,
 		deadline_ms = clock.unix_ms() + client.config.http_timeout_seconds * 1000 }
-	if not eligible(client, operation) then return refuse("non_objection_ineligible") end
+	if not eligible(client, operation) then
+		M.revoke(client)
+		return refuse("non_objection_ineligible")
+	end
 	client.non_objection = operation
 	-- Recovery never reopens eligibility: only this fresh matching host call
 	-- reattaches a retained record, preserving its decision time and retry key.
@@ -149,6 +201,17 @@ function M.record(client, record, callback)
 	operation.preparing = nil
 	M.poll(client)
 	if client.non_objection ~= operation then return false, operation.code or "non_objection_superseded" end
+	if not client.non_objection_admission then
+		admission = {}
+		for _, key in ipairs({ "actor_identifier", "kind", "anonymous_id", "user_id", "workspace_id", "app_id", "environment_id", "snapshot", "generation" }) do
+			admission[key] = operation[key]
+		end
+		admission.mark = player(client) .. sha256(snapshot.key(captured)):sub(1, 16)
+		-- The service keeps a recorded declaration, so an earlier launch's answer counts. This launch's receipt still goes out.
+		admission.acknowledged = storage.load_non_objection(client.config) == admission.mark
+		client.non_objection_admission = admission
+	end
+	client:release_saved_events()
 	client:try_send_consent_outbox()
 	return true
 end
@@ -184,12 +247,16 @@ function M.send(client, receipt)
 		if client.non_objection ~= operation then return end
 		if unauthorized and not client.config.token_provider then retryable = false end
 		if ok or not retryable then
-			if ok then
-				local admission = {}
-				for _, key in ipairs({ "actor_identifier", "kind", "anonymous_id", "user_id", "workspace_id", "app_id", "environment_id", "snapshot", "generation" }) do
-					admission[key] = operation[key]
+			local admission = client.non_objection_admission
+			if ok and admission then
+				if not admission.acknowledged then
+					admission.acknowledged = true
+					client:wake_pending_publish_work()
 				end
-				client.non_objection_admission = admission
+				storage.save_non_objection(client.config, admission.mark)
+			elseif not ok then
+				storage.save_non_objection(client.config, nil)
+				M.revoke(client)
 			end
 			client:remove_consent_receipt(receipt.idempotency_key)
 			finish(client, operation, ok, err, acknowledgement)

@@ -2,7 +2,31 @@
 
 ## Unreleased
 
-## v0.25.1
+## v0.26.0
+
+- Events of a player who did not object wait for the service instead of being
+  refused. They are taken from the `record_non_objection` call on, saved on the
+  device with `spool_enabled`, and sent in order with their own times once the
+  service has recorded the declaration. A terminal refusal, a denial, another
+  player or a different declaration deletes them. Before, every event ahead of
+  the acknowledgement was refused, so a launch on a slow network could stay
+  unheard. Device non-objection recording requires server-side enablement.
+- Waiting events survive the end of the game. The next launch keeps them until
+  the host declares the same for the same player, or that player grants consent.
+  Where the service recorded the same declaration in an earlier launch, events
+  leave at once. `persist()` no longer answers `non_objection_memory_only`.
+- After a timeout or another retryable answer `record_non_objection` goes on by
+  itself. The callback still runs once.
+- `http_timeout_seconds` is 15 by default instead of 2, and so is the deadline of
+  `consent_policy.prepare`, whose `deadline_seconds` accepts 1 to 15.
+- The device clock no longer judges a time that comes from the service: the end
+  of a consent policy or a token, a `Retry-After` date, the window of a promotion.
+  A device clock some minutes ahead made every fresh policy look expired, and its
+  player stayed unheard at every launch.
+- A device clock that is set back no longer delays sending or expires events that
+  were never sent.
+- Consent policy requests of one context no longer end each other: each caller
+  gets its own answer. The reasons `superseded` and `clock_regressed` are gone.
 
 - Crash reports can say when analytics consent is the reason the game
   left out the player. A missing ID by itself still gives no reason.

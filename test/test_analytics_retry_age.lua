@@ -332,7 +332,13 @@ local cases = {
 	{ "legacy_metadata_absent", function()
 		local _, id = durable_subject(); spool_record().delivery_age = nil; survives_restart(id, 0, false)
 	end },
-	{ "future_intake", function() malformed_clock("intake_ms", 1800000000000) end },
+	{ "clock_set_back_keeps_an_unsent_event", function()
+		local _, id = durable_subject(); spool_record().delivery_age[id].intake_ms = now + 86400000; survives_restart(id, 0, true)
+	end },
+	{ "clock_set_back_after_an_unknown_outcome", function()
+		local _, id = durable_subject(); local age = spool_record().delivery_age[id]
+		age.intake_ms, age.ambiguous_ms = now + 86400000, now + 86400000; survives_restart(id, 0, false)
+	end },
 	{ "future_ambiguity", function() malformed_clock("ambiguous_ms", 1800000000000) end },
 	{ "malformed_intake", function() malformed_clock("intake_ms", "yesterday") end },
 	{ "negative_ambiguity", function() malformed_clock("ambiguous_ms", -1) end },

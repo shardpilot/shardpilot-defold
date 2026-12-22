@@ -690,7 +690,7 @@ local function test_a_late_response_is_dropped()
 	local saved_request = http.request
 	http.request = function(url, method, callback, headers, body, options)
 		requests[#requests + 1] = { url = url, method = method, headers = headers, body = body, options = options }
-		socket.now = socket.now + 10 -- past the two-second total deadline
+		socket.now = socket.now + 16 -- past the fifteen-second total deadline
 		callback(nil, nil, { status = 200, response = next_response_body })
 	end
 	consent_policy.prepare(context(), function(decision)
@@ -832,11 +832,10 @@ local function test_a_wrong_device_clock_still_reads_a_fresh_plan()
 end
 
 
--- Two seconds is what a first screen waits; a refresh that holds nothing up
--- may ask for up to ten.
-local function test_a_refresh_may_wait_longer_than_a_first_screen()
+-- A slow network has fifteen seconds; a host whose screen cannot wait asks for less.
+local function test_a_host_may_wait_less_than_the_default()
 	local saved_request = http.request
-	for _, case in ipairs({ { nil, "deadline_exceeded", 2 }, { 10, "plan_unsigned", 10 }, { 2.5, "deadline_exceeded", 2.5 } }) do
+	for _, case in ipairs({ { nil, "plan_unsigned", 15 }, { 10, "plan_unsigned", 10 }, { 2.5, "deadline_exceeded", 2.5 } }) do
 		reset()
 		next_response_body = plan()
 		http.request = function(...)
@@ -848,7 +847,7 @@ local function test_a_refresh_may_wait_longer_than_a_first_screen()
 		assert_equal(requests[1].options.timeout, case[3], "the transport waits as long")
 		assert_true(not requests[1].body:find("deadline", 1, true), "the server is not told")
 	end
-	for _, bad in ipairs({ 0, 0.9, 11, -1, 0 / 0, "5" }) do
+	for _, bad in ipairs({ 0, 0.9, 15.1, -1, 0 / 0, "5" }) do
 		reset()
 		assert_equal(prepare(context({ deadline_seconds = bad })).reason, "invalid_request")
 		assert_equal(#requests, 0)
@@ -1420,9 +1419,9 @@ local function test_example_asks_again_only_after_a_closing_lane_ends()
 	assert_true(crash_starts[2] > notices[2], "and not before it: " .. calls)
 end
 
--- Both responses are unused, but an older dispatch must retain its superseded
--- reason instead of being treated as the current response.
-local function test_an_older_response_cannot_overwrite_a_newer_one()
+-- Two requests of one context stand side by side: a host may ask for the
+-- region and for the ads rules at once, and neither ends the other.
+local function test_requests_of_one_context_each_get_their_answer()
 	reset()
 	-- A transport that holds every request until this scene releases it.
 	local held = {}
@@ -1447,9 +1446,8 @@ local function test_an_older_response_cannot_overwrite_a_newer_one()
 	assert_equal(#second, 1, "the newer caller is answered exactly once")
 	assert_equal(second[1].regime, consent_policy.STRICT_OPT_IN, "with the local fallback")
 	assert_equal(#first, 1, "the older caller is answered exactly once, not dropped")
-	assert_equal(first[1].reason, "superseded", "and told why")
-	assert_equal(first[1].analytics_choice_default, consent_policy.CHOICE_DEFAULT_OFF,
-		"a superseded answer defaults off")
+	assert_equal(first[1].reason, "plan_unsigned", "with its own answer")
+	assert_equal(first[1].analytics_choice_default, consent_policy.CHOICE_DEFAULT_OFF)
 
 	-- A later prepare always makes a new request.
 	local served = prepare()
@@ -1666,34 +1664,23 @@ local function test_the_signature_is_present_and_null_or_refused()
 	end
 end
 
--- ⚠ A CLOCK THAT MOVED BACKWARDS WHILE THE REQUEST WAS IN FLIGHT makes every
--- judgement below it meaningless in the permissive direction: the deadline,
--- the expiry and the cache lifetime are all comparisons against the arrival
--- reading, and an earlier one makes a plan look fresher and an entry live
--- longer.
-local function test_a_clock_rollback_during_the_request_is_refused()
+-- The network comes up, the device corrects its clock, and the answer that is on
+-- its way must still count. The transport's own time limit bounds it.
+local function test_a_clock_rollback_during_the_request_changes_nothing()
 	reset()
 	next_response_body = plan()
 	local saved_request = http.request
 	http.request = function(url, method, callback, headers, body, options)
 		requests[#requests + 1] = { url = url }
-		socket.now = socket.now - 30
+		socket.now = socket.now - 86400
 		callback(nil, nil, { status = 200, response = next_response_body })
 	end
 	local decision, calls = prepare()
 	http.request = saved_request
 	socket.now = 1000
 	assert_equal(calls, 1, "exactly one callback")
-	assert_equal(decision.reason, "clock_regressed", "a rollback in flight is refused by name")
-	assert_true(not decision.plan_used, "and no plan is used")
-	assert_equal(decision.analytics_choice_default, consent_policy.CHOICE_DEFAULT_OFF,
-			"and the choice defaults off")
-
-	-- And it is refused BEFORE anything is cached: the next call goes to the
-	-- wire rather than being served a plan that was never accepted.
-	next_response_body = plan()
-	prepare()
-	assert_equal(#requests, 2, "a refused response must not have been cached")
+	assert_equal(decision.reason, "plan_unsigned")
+	assert_true(not decision.plan_used, "and the local decision stays strict")
 end
 
 
@@ -2560,7 +2547,7 @@ local function test_operation_blocks_remain_unknown_across_fallbacks()
 			next_status, next_response_body = 400, golden("refusal")
 		elseif mode == "timeout" then
 			http = { request = function(...)
-				socket.now = socket.now + 3
+				socket.now = socket.now + 16
 				saved_http.request(...)
 			end }
 		elseif mode == "signature" then
@@ -2796,7 +2783,7 @@ local function test_advisory_scope_and_time_failures_stay_empty()
 		reset()
 		local request = http.request
 		http.request = function(...)
-			if mode == "late" then socket.now = socket.now + 3 else consent_policy.invalidate() end
+			if mode == "late" then socket.now = socket.now + 16 else consent_policy.invalidate() end
 			return request(...)
 		end
 		next_response_body = golden("resolved-advisory")
@@ -3292,7 +3279,7 @@ local tests = {
 	test_unsigned_responses_are_never_cached,
 	test_expiry_is_validated_before_authentication,
 	test_a_wrong_device_clock_still_reads_a_fresh_plan,
-	test_a_refresh_may_wait_longer_than_a_first_screen,
+	test_a_host_may_wait_less_than_the_default,
 	test_an_invalidated_request_cannot_answer,
 	test_a_json_object_is_not_an_empty_list,
 	test_an_invalid_endpoint_is_an_invalid_request,
@@ -3305,7 +3292,7 @@ local tests = {
 	test_example_stays_closed_without_authenticated_restrictions,
 	test_example_reopens_a_lane_after_its_close_ends,
 	test_example_asks_again_only_after_a_closing_lane_ends,
-	test_an_older_response_cannot_overwrite_a_newer_one,
+	test_requests_of_one_context_each_get_their_answer,
 	test_an_encoder_failure_still_answers,
 	test_unsigned_soft_cannot_authorize_an_offline_call,
 	test_the_clock_falls_back_to_os_time,
@@ -3318,7 +3305,7 @@ local tests = {
 	test_a_null_list_is_not_an_absent_one,
 	test_an_unknown_top_level_key_is_refused,
 	test_a_duplicate_top_level_key_is_refused,
-	test_a_clock_rollback_during_the_request_is_refused,
+	test_a_clock_rollback_during_the_request_changes_nothing,
 	test_no_schema_field_is_nullable,
 	test_a_null_list_entry_is_refused,
 	test_an_error_envelope_keeps_its_reason,
