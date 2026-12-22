@@ -40,6 +40,7 @@ the honest description of it — the run before the push is the whole control.
 
 On a device without earlier data, declare a player who did not object and start the
 session in the same moment. The service must accept `app.session_started`.
+Device non-objection recording requires server-side enablement.
 
 ## v0.26.1 release notes
 

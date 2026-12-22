@@ -9,6 +9,7 @@
   seconds. A session started right after `record_non_objection` had the declaration's
   own second and was refused, once for each new player. Such events now carry the
   second after it, also when the device clock was set back behind the declaration.
+  Device non-objection recording requires server-side enablement.
 
 ## v0.26.1
 
