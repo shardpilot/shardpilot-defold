@@ -4743,6 +4743,41 @@ local function test_same_second_denial_tie_imposes_fail_closed()
 	storage.reset()
 end
 
+-- The device clock goes back a day between two answers of the player, with a
+-- restart in between or without. The new answer is dated after the old one all
+-- the same: the service keeps the later of the two, and so does the next launch
+-- when the refusal's own record could not be written.
+local function test_a_new_answer_is_later_than_the_one_before_it()
+	for _, case in ipairs({ { true, false }, { true, true }, { false, false }, { false, true } }) do
+		local first, restarted = case[1], case[2]
+		reset()
+		storage.reset()
+		local _, restore = install_stub_sys_storage()
+		local previous_socket = socket
+		socket = { now = 1789905600.5, gettime = function() return socket.now end }
+		next_status = 500 -- the receipts stay on the device
+		local client = assert(sdk.new(config({ flush_interval_seconds = 9999 })))
+		assert_true(client:set_consent(first))
+		socket.now = socket.now - 86400
+		if restarted then client = assert(sdk.restart(client, config({ flush_interval_seconds = 9999 }))) end
+		local real_save = sys.save
+		sys.save = function(path, record)
+			if first and (path:sub(-9) == "-identity" or path:sub(-15) == "-consent-denial") then return false end
+			return real_save(path, record)
+		end
+		assert_true(client:set_consent(not first))
+		sys.save = real_save
+		local outbox = client.consent_outbox
+		assert_equal(#outbox, 2)
+		assert_true(outbox[2].decided_at > outbox[1].decided_at, outbox[2].decided_at .. " after " .. outbox[1].decided_at)
+		local relaunch = assert(sdk.restart(client, config({ flush_interval_seconds = 9999 })))
+		assert_equal(relaunch.consent_state, first and "denied" or "granted")
+		socket = previous_socket
+		restore()
+		storage.reset()
+	end
+end
+
 -- The counter-directions of the tie-break: a same-stamp denial receipt with
 -- a LOWER seq (an undelivered deny superseded by a same-second re-grant
 -- whose record landed) must NOT flip the grant, and legacy same-stamp data
@@ -8363,6 +8398,7 @@ local tests = {
 	test_foreign_actor_denial_marker_stays_inert_and_undeleted,
 	test_newer_denial_receipt_blocks_granted_restore,
 	test_same_second_denial_tie_imposes_fail_closed,
+	test_a_new_answer_is_later_than_the_one_before_it,
 	test_same_second_regrant_outranks_undelivered_denial,
 	test_stale_denial_marker_never_beats_newer_grant,
 	test_unreadable_marker_fail_closed_stays_transient,
@@ -18393,6 +18429,24 @@ end)()
 		assert_true(c:track("after_trusted_ack"))
 		assert_equal(type(require("shardpilot.sdk").record_non_objection), "function")
 		assert_equal(#c.consent_outbox, 0)
+	end)
+	scene("every event is later than the declaration", function(start, answer)
+		for _, ms in ipairs({ 0, 951782400000, 1709164800000, 1709251199000, 1735689599000, 1789905600000, 4107542400000 }) do
+			assert_equal(clock.from_iso(clock.iso_utc(ms)), ms)
+		end
+		assert_equal(clock.from_iso("2026-09-20"), nil)
+		socket.now = 1789905600.4
+		local c = new(); start(c); assert_true(c:session_start()); assert_true(c:track("same_second"))
+		socket.now = 1789905601.2; assert_true(c:track("next_second"))
+		socket.now = 1789905603.9; assert_true(c:track("later"))
+		socket.now = 1789819200; assert_true(c:track("clock_set_back"))
+		answer(1); c:flush()
+		local declared, times = json_decode(requests[1].body).decided_at, {}
+		for _, event in ipairs(json_decode(requests[2].body).events) do
+			assert_true(event.event_ts > declared, event.event_name .. " at " .. event.event_ts)
+			times[#times + 1] = event.event_ts:sub(-4)
+		end
+		assert_equal(declared:sub(-4), ":00Z"); assert_equal(table.concat(times, " "), ":01Z :01Z :01Z :03Z :01Z")
 	end)
 	-- One launch of a player whose device clock is wrong: the policy answer, the
 	-- receipt, the token and the first event. v0.22.2 to v0.25.0 refuse the

@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+## v0.26.2
+
+- The first events of a player who did not object are accepted. The service takes an
+  event only when its time is later than the declaration, and both travel in whole
+  seconds. A session started right after `record_non_objection` had the declaration's
+  own second and was refused, once for each new player. Such events now carry the
+  second after it, also when the device clock was set back behind the declaration.
+  Device non-objection recording requires server-side enablement.
+- A player's new answer about analytics is dated after the previous one, also when the
+  device clock was set back in between. The service and the next launch keep the later
+  of two answers, so an older one could win: a new consent stayed without effect, and
+  a refusal whose own record could not be written was forgotten at the next launch.
+
 ## v0.26.1
 
 - An event whose answer never came stays deliverable for the full seven days. It is

@@ -1532,6 +1532,16 @@ local function construct(config, normalized)
 		consent_seq_floor = consent_superseded_unreadable_seq
 	end
 	client.consent_seq_floor = consent_seq_floor
+	-- The time of a decision has the same floor (set_consent).
+	local consent_ms_floor = 0
+	for _, stamp in ipairs({ consent_decided_at or "", client.consent_restored_decided_at or "",
+		marker_present and marker.decided_at or "" }) do
+		consent_ms_floor = math.max(consent_ms_floor, clock.from_iso(stamp) or 0)
+	end
+	for _, receipt in ipairs(client.consent_outbox) do
+		consent_ms_floor = math.max(consent_ms_floor, clock.from_iso(receipt.decided_at) or 0)
+	end
+	client.consent_ms_floor = consent_ms_floor
 	-- BELT against a stale granted record: the write-ahead marker above is
 	-- the primary witness for a denial whose identity write failed, but a
 	-- RETAINED (undelivered) denial receipt is durable evidence too — scoped,
@@ -3059,7 +3069,11 @@ function Client:set_consent(decision, notice)
 	-- second-precision; the monotonic seq — minted strictly above the boot
 	-- floor and every seq this session already minted — is what orders two
 	-- decisions that share a second (Godot parity).
-	self.consent_decided_at = clock.iso_utc()
+	-- It is also later than every decision before it, whatever the device clock
+	-- says: the service and the next launch keep the later of two decisions, so
+	-- with a clock that was set back the player's new answer would lose.
+	self.consent_ms_floor = math.max(clock.unix_ms(), (self.consent_ms_floor or 0) + 1000)
+	self.consent_decided_at = clock.iso_utc(self.consent_ms_floor)
 	self.consent_decision_seq = math.max(self.consent_seq_floor or 0,
 		self.consent_decision_seq or 0) + 1
 	self.consent_seq_floor = self.consent_decision_seq
@@ -4010,7 +4024,7 @@ function Client:enqueue_event(event_name, props, context, fact, host_event, opti
 	-- comes from that value, or from the stream the client last numbered.
 	local own = fact ~= nil and fact.session_table or nil
 	local stream = own or prepared_session or self:sequence_stream()
-	local now_ms = ts_override == nil and (event_ms or clock.unix_ms()) or nil
+	local now_ms = ts_override == nil and non_objection_recording.event_ms(self, event_ms or clock.unix_ms()) or nil
 	-- Keep the original occurrence distinct from the admission clock. The
 	-- wire timestamp cannot precede a prior event on this session stream.
 	if fact and fact.promotion_ms then now_ms = session_boundary_ms(stream, fact.promotion_ms) end

@@ -49,6 +49,15 @@ function M.releases(client, mark)
 	return mark == M.mark(client)
 end
 
+-- When an event of this player happened, as the service is told. It takes an
+-- event only when its time is later than the declaration, and both travel in
+-- whole seconds. So the events of the declaration's own second, and those of a
+-- clock that was set back behind it, carry the second after it.
+function M.event_ms(client, ms)
+	local admission = client.non_objection_admission
+	return admission and math.max(ms, admission.from_ms) or ms
+end
+
 function M.waiting(client)
 	local admission = client.non_objection_admission
 	return admission ~= nil and not admission.acknowledged and client.consent_state ~= "granted"
@@ -187,7 +196,7 @@ function M.record(client, record, callback)
 			and receipt.workspace_id == operation.workspace_id and receipt.app_id == operation.app_id
 			and receipt.environment_id == operation.environment_id
 			and snapshot.equal(snapshot.from_receipt(receipt), captured) then
-			operation.idempotency_key = receipt.idempotency_key; break
+			operation.idempotency_key, operation.decided_at = receipt.idempotency_key, receipt.decided_at; break
 		end
 	end
 	if not operation.idempotency_key then
@@ -201,7 +210,7 @@ function M.record(client, record, callback)
 		if not client:record_outbox_op(ok, reason, evicted) then
 			finish(client, operation, false, reason); return false, reason
 		end
-		operation.idempotency_key = receipt.idempotency_key
+		operation.idempotency_key, operation.decided_at = receipt.idempotency_key, receipt.decided_at
 	end
 	if client.consent_outbox_dirty then
 		finish(client, operation, false, "consent_outbox_write_failed"); return false, "consent_outbox_write_failed"
@@ -217,6 +226,7 @@ function M.record(client, record, callback)
 		admission.mark = player(client) .. sha256(snapshot.key(captured)):sub(1, 16)
 		-- The service keeps a recorded declaration, so an earlier launch's answer counts. This launch's receipt still goes out.
 		admission.acknowledged = storage.load_non_objection(client.config) == admission.mark
+		admission.from_ms = (clock.from_iso(operation.decided_at) or 0) + 1000
 		client.non_objection_admission = admission
 	end
 	client:release_saved_events()
