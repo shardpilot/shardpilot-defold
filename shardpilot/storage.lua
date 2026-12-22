@@ -2540,7 +2540,8 @@ function M.save_non_objection(scope, mark)
 	if readable and saved == mark then return true end
 	local ns = spool_namespace(scope)
 	local written = write_non_objection(ns, save_path(ns, "non-objection"), mark)
-	non_objection_clear_owed[ns] = mark == nil and not written or nil
+	-- Only a write that lands settles a clear that is owed.
+	if written then non_objection_clear_owed[ns] = nil elseif mark == nil then non_objection_clear_owed[ns] = true end
 	return written
 end
 

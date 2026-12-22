@@ -18961,6 +18961,15 @@ end)()
 			assert_equal(saved(), nil); sys.save = save
 		end)
 	end
+	scene("only a write that lands settles a clear that is owed", function(start, answer)
+		local h = public_client(config({ spool_enabled = true, flush_interval_seconds = 9999, anonymous_id = "player-1" }))
+		local other = record(); other.notice_version = "notice-2"
+		start(h); answer(1)
+		local save = sys.save
+		sys.save = function(path, value) if path:find("non-objection", 1, true) then return false end return save(path, value) end
+		start(h); answer(2, 400); start(h, other); answer(3); start(h); assert_true(h:track("must_wait")); h:flush()
+		assert_equal(#requests, 4, "the refused declaration waits for its own answer"); sys.save = save
+	end)
 	scene("an event taken right after a correction of the clock keeps its own age", function(start, answer)
 		socket.now = served; local h, c = public_client(); h:update(1); start(h); answer(1); h:update(1)
 		assert_true(h:track("before")); socket.now = socket.now - 8 * 86400
