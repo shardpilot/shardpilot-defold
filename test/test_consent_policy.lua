@@ -238,7 +238,8 @@ local function reset()
 	requests = {}
 	next_status = 200
 	next_response_body = nil
-	next_response_headers = nil
+	-- The edge dates every reply; the clock above is the device's own.
+	next_response_headers = { date = "Sun, 20 Sep 2026 12:00:00 GMT" }
 	-- A test starts a new module session. Ordinary invalidation is a refresh,
 	-- and must retain restrictions learned during the existing session.
 	package.loaded["shardpilot.consent_policy"] = nil
@@ -799,6 +800,60 @@ local function test_expiry_is_validated_before_authentication()
 		assert_unsigned(prepare(), "a lifetime does not authenticate the response")
 		assert_equal(#requests, 2)
 	end
+end
+
+
+-- ⚠ THE DEVICE CLOCK DOES NOT JUDGE THE PLAN. A plan lives five minutes, so a
+-- clock further ahead than that found every fresh answer expired, and an
+-- opt-out player with it stayed closed at every launch. Only the server's own
+-- Date says that a plan is old.
+local function test_a_wrong_device_clock_still_reads_a_fresh_plan()
+	local served = 1789905600 -- the Date reset() gives every reply
+	for _, shift in ipairs({ 0, 600, 86400, 31536000, -600, -86400, -31536000 }) do
+		for _, header in ipairs({ "date", "Date" }) do
+			reset()
+			socket.now = served + shift
+			next_response_headers = { [header] = next_response_headers.date }
+			next_response_body = plan({ expires_at = "2026-09-20T12:05:00Z" })
+			assert_unsigned(prepare(), "a fresh plan is read with the device clock off by " .. shift)
+			next_response_body = plan({ expires_at = "2026-09-20T12:00:00Z" })
+			assert_equal(prepare().reason, "invalid_response", "a plan at its end is refused with the clock off by " .. shift)
+		end
+	end
+	-- A browser hides the Date of another origin. The reply answers a request
+	-- sent moments ago, so it is read.
+	for _, headers in ipairs({ {}, { date = "yesterday" }, { date = 7 } }) do
+		reset()
+		socket.now, next_response_headers = served + 86400, headers
+		next_response_body = plan({ expires_at = "2026-09-20T12:05:00Z" })
+		assert_unsigned(prepare(), "a reply without a readable Date is read")
+	end
+	socket.now = 1000
+end
+
+
+-- Two seconds is what a first screen waits; a refresh that holds nothing up
+-- may ask for up to ten.
+local function test_a_refresh_may_wait_longer_than_a_first_screen()
+	local saved_request = http.request
+	for _, case in ipairs({ { nil, "deadline_exceeded", 2 }, { 10, "plan_unsigned", 10 }, { 2.5, "deadline_exceeded", 2.5 } }) do
+		reset()
+		next_response_body = plan()
+		http.request = function(...)
+			socket.now = socket.now + 3
+			saved_request(...)
+		end
+		assert_equal(prepare(context({ deadline_seconds = case[1] })).reason, case[2])
+		http.request = saved_request
+		assert_equal(requests[1].options.timeout, case[3], "the transport waits as long")
+		assert_true(not requests[1].body:find("deadline", 1, true), "the server is not told")
+	end
+	for _, bad in ipairs({ 0, 0.9, 11, -1, 0 / 0, "5" }) do
+		reset()
+		assert_equal(prepare(context({ deadline_seconds = bad })).reason, "invalid_request")
+		assert_equal(#requests, 0)
+	end
+	socket.now = 1000
 end
 
 
@@ -3236,6 +3291,8 @@ local tests = {
 	test_unknown_closes_optional_processing,
 	test_unsigned_responses_are_never_cached,
 	test_expiry_is_validated_before_authentication,
+	test_a_wrong_device_clock_still_reads_a_fresh_plan,
+	test_a_refresh_may_wait_longer_than_a_first_screen,
 	test_an_invalidated_request_cannot_answer,
 	test_a_json_object_is_not_an_empty_list,
 	test_an_invalid_endpoint_is_an_invalid_request,

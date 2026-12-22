@@ -18371,6 +18371,7 @@ end)()
 		local ok, err = pcall(run, start, answer, held, stores)
 		storage.reset(); restore(); socket, http.request = previous_socket, previous_request
 		clock.iso_utc, ids.uuid_v7 = previous_iso, previous_uuid
+		clock.learn(clock.unix_ms() / 1000)
 		print("non-objection recording " .. name .. ": " .. (ok and "PASS" or "FAIL: " .. tostring(err)))
 		if ok then passed = passed + 1 else failures[#failures + 1] = name .. ": " .. tostring(err) end
 	end
@@ -18395,6 +18396,48 @@ end)()
 		assert_equal(type(require("shardpilot.sdk").record_non_objection), "function")
 		assert_equal(#c.consent_outbox, 0)
 	end)
+	-- One launch of a player whose device clock is wrong: the policy answer, the
+	-- receipt, the token and the first event. v0.22.2 to v0.25.0 refuse the
+	-- answer when the clock is five minutes ahead, and nothing after it runs.
+	local policy_file = assert(io.open("test/golden/consent-policy-resolved-advisory.json", "rb"))
+	local policy_body = policy_file:read("*a"); policy_file:close()
+	local served, dated = 1789905600, { date = "Sun, 20 Sep 2026 12:00:00 GMT" }
+	for _, case in ipairs({ { "right", 0 }, { "10 minutes ahead", 600 }, { "1 day ahead", 86400 }, { "1 year ahead", 31536000 },
+		{ "10 minutes behind", -600 }, { "1 day behind", -86400 } }) do
+		for _, refused in ipairs({ false, true }) do
+			scene("device clock " .. case[1] .. (refused and ", analytics refused" or ""), function(start, answer, held)
+				socket.now = served + case[2]
+				local function reply(status, body) held[#held](nil, nil, { status = status, response = body, headers = dated }) end
+				local decision
+				require("shardpilot.consent_policy").prepare({ app_url = "https://policy.example", workspace_key = "ws_1",
+					app_key = "app_1", environment_key = "env_1", app_version = "1.2.3", locale = "en-GB", platform = "windows",
+					advisory = true }, function(value) decision = value end)
+				reply(200, policy_body)
+				assert_equal(decision.reason, "plan_unsigned"); assert_equal(decision.advisory.estimate, "SOFT_OPT_OUT")
+				local mints = 0
+				local c = new(config({ flush_interval_seconds = 9999, token_provider = function(cb)
+					mints = mints + 1; cb("token", (served + 300) * 1000)
+				end }))
+				local value = record(); value.advisory.matrix = decision.advisory.matrix
+				value.advisory.row_id, value.advisory.jurisdiction = decision.advisory.row_id, decision.advisory.jurisdiction
+				if refused then
+					assert_true(c:set_consent(false)); reply(200, '{"recorded":true}')
+					local before = #requests
+					local _, ok = start(c, value); assert_equal(ok, false, "a refusal is not reopened")
+					c:track("unheard"); c:flush(); assert_equal(#requests, before)
+					return
+				end
+				local calls = start(c, value); reply(200, bundle.golden.response); settled(calls, true)
+				for i = 1, 3 do
+					assert_true(c:track("heard")); c:flush(); assert_true(requests[#requests].url:find("/v1/events:batch", 1, true) ~= nil)
+					reply(202, '{"accepted":1}')
+				end
+				assert_equal(#requests, 5); assert_equal(mints, 1, "a token of the server's time is minted once")
+				socket.now = socket.now + 250; assert_true(c:track("later")); c:flush()
+				assert_equal(mints, 2, "and replaced before the server ends it")
+			end)
+		end
+	end
 	for _, mode in ipairs({ "failed mint", "dual failed mint" }) do
 		scene(mode .. " cannot use a publishable fallback", function(start)
 			local mints = 0

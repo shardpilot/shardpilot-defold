@@ -4401,7 +4401,7 @@ function Client:expiry_already_stale(expires_at_ms)
 	if expires_at_ms == nil then
 		return false
 	end
-	return clock.unix_ms() >= expires_at_ms - self.config.token_refresh_lead_seconds * 1000
+	return clock.server_ms() >= expires_at_ms - self.config.token_refresh_lead_seconds * 1000
 end
 
 function Client:can_publish()

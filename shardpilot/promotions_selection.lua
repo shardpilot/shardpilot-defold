@@ -35,7 +35,7 @@ function Selection:observe_child(child)
 end
 
 function M.in_window(window, now, local_now)
-	local current = window.basis == "utc" and clock.iso_utc(now) or local_now
+	local current = window.basis == "utc" and clock.iso_utc(clock.server_ms(now)) or local_now
 	return (type(window.start) ~= "string" or current >= window.start)
 		and (type(window["end"]) ~= "string" or current < window["end"])
 end

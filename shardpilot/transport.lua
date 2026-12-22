@@ -1,3 +1,4 @@
+local clock = require "shardpilot.clock"
 local compression = require "shardpilot.compression"
 local experiment_facts = require "shardpilot.experiment_facts"
 local platform = require "shardpilot.platform"
@@ -78,6 +79,7 @@ local function dispatch(config, token, route, payload, callback, compress, befor
 		end
 		if prepared == payload then
 			http.request(trim_slash(config.ingest_url) .. route, "POST", function(_, _, response)
+				clock.learn(retry_after.served_at(response))
 				local status = response and response.status or 0
 				if status == 401 then
 					callback(false, "unauthorized", true, true, response, nil, compressed, "rejected")

@@ -35,6 +35,8 @@
 -- Nothing from an unauthenticated response is cached or retained as a policy.
 
 local M = {}
+local clock = require "shardpilot.clock"
+local retry_after = require "shardpilot.retry_after"
 local utf8 = require "shardpilot.utf8"
 local version_ok = require "shardpilot.consent_version"
 local envelope_platform = require "shardpilot.envelope_platform"
@@ -1041,6 +1043,7 @@ local CONTEXT_KEYS = {
 	age_band = true,
 	advisory = true,
 	age_ads_rules = true,
+	deadline_seconds = true,
 }
 
 function M.validate_context(context)
@@ -1109,6 +1112,12 @@ function M.validate_context(context)
 	end
 	if context.age_ads_rules == true and context.age_band ~= nil then
 		return false, "a request for the age and ads rules carries no age_band"
+	end
+	-- Two seconds is what a first screen waits. A refresh that holds nothing up
+	-- may wait up to ten, so a player on a slow connection is answered too.
+	local seconds = context.deadline_seconds
+	if seconds ~= nil and not (type(seconds) == "number" and seconds >= 1 and seconds <= 10) then
+		return false, "deadline_seconds must be from 1 to 10"
 	end
 	if context.age_band ~= nil then
 		local band = context.age_band
@@ -1257,9 +1266,8 @@ end
 -- Reads a plan. It REFUSES rather than repairs: a plan the SDK cannot fully
 -- read is a plan it cannot act on, and "use the parts I understood" is how a
 -- permissive default gets in.
--- `now` is seconds since the epoch. It is what makes expiry enforceable here
--- rather than merely described; a caller with no clock passes nothing and
--- prepare refuses before it ever reaches this point.
+-- `now` is when the server sent the reply, by its own clock, in seconds since
+-- the epoch; nil when the reply carries no readable Date.
 -- The rules part's values; the raw walk has settled its nulls and its lists.
 -- The SDK checks the shape the contract states and never applies the rules.
 local RULES_KEYS = {
@@ -1459,6 +1467,10 @@ local function parse_plan(plan, context, now)
 	-- ⚠ EXPIRED IS MALFORMED. The conservative rule names expiry beside
 	-- missing and unreadable for a reason: a plan whose life has run out is
 	-- not a weaker plan, it is no plan.
+	-- ⚠ AND THE DEVICE CLOCK NEVER JUDGES IT. A plan lives for five minutes, so
+	-- a device clock further ahead than that found every fresh answer expired,
+	-- and its player stayed closed at every launch. A reply without a Date is
+	-- as old as the request it answers, which the deadline bounds.
 	if type(now) == "number" and expires_at <= now then
 		return nil, "the plan has already expired"
 	end
@@ -1532,12 +1544,10 @@ function M.prepare(context, callback)
 	end
 
 	local at = now_seconds()
-	-- ⚠ NO CLOCK, NO PLAN. Expiry is enforced by comparing the plan's
-	-- expires_at against this reading, so without it an expired plan could not
-	-- be recognised as expired — and "used because we could not check" is the
-	-- permissive default the conservative rule exists to forbid.
+	-- ⚠ NO CLOCK, NO PLAN. The deadline is held with this reading, and without
+	-- it an answer that came too late could not be told from a prompt one.
 	if not at then
-		callback(fallback("clock_unavailable", "no clock is available to evaluate the plan's expiry"))
+		callback(fallback("clock_unavailable", "no clock is available to hold the deadline"))
 		return
 	end
 
@@ -1566,7 +1576,8 @@ function M.prepare(context, callback)
 	end
 
 	local settled = false
-	local deadline = at + DEADLINE_SECONDS
+	local limit = context.deadline_seconds or DEADLINE_SECONDS
+	local deadline = at + limit
 	-- The invalidation this request is dispatched under; see `generation`.
 	local dispatched_under = generation
 	-- ...and its place in the order of dispatches for THIS context key.
@@ -1592,10 +1603,10 @@ function M.prepare(context, callback)
 	http.request(trim_slash(origin) .. ROUTE, "POST", function(_, _, response)
 		local arrived = now_seconds()
 		if not arrived then
-			settle(fallback("clock_unavailable", "no clock is available to evaluate the plan's expiry"))
+			settle(fallback("clock_unavailable", "no clock is available to hold the deadline"))
 			return
 		end
-		-- A clock rollback makes the deadline and expiry comparisons unreliable.
+		-- A clock rollback makes the deadline comparison unreliable.
 		if arrived < at then
 			settle(fallback("clock_regressed", "the clock moved backwards while the request was in flight"))
 			return
@@ -1688,7 +1699,9 @@ function M.prepare(context, callback)
 				end
 			end
 		end
-		local plan, refusal = parse_plan(decoded, context, arrived)
+		local served_at = retry_after.served_at(response)
+		clock.learn(served_at)
+		local plan, refusal = parse_plan(decoded, context, served_at)
 		if not plan then
 			settle(fallback("invalid_response", refusal))
 			return
@@ -1705,7 +1718,7 @@ function M.prepare(context, callback)
 			decision.age_ads_rules.schema_version = nil
 		end
 		settle(decision)
-	end, headers, encoded, { timeout = DEADLINE_SECONDS })
+	end, headers, encoded, { timeout = limit })
 end
 
 return M
