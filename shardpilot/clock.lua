@@ -17,20 +17,21 @@ function M.follow(client)
 	followers[client] = true
 end
 
+-- The server's clock, learned from the Date of its replies. A time a server
+-- sends (a token's end, a promotion's window) is judged by this clock: the
+-- device may be minutes, days or years off.
+local offset_ms = nil
+
 function M.unix_ms()
 	local now = read_ms()
 	local back = (seen_ms or now) - now
 	seen_ms = now
 	if back > 0 then
+		if offset_ms then offset_ms = offset_ms + back end
 		for client in pairs(followers) do client:shift_times(back) end
 	end
 	return now
 end
-
--- The server's clock, learned from the Date of its replies. A time a server
--- sends (a token's end, a promotion's window) is judged by this clock: the
--- device may be minutes, days or years off.
-local offset_ms = 0
 
 function M.learn(server_seconds)
 	if server_seconds then offset_ms = server_seconds * 1000 - M.unix_ms() end
@@ -38,7 +39,8 @@ end
 
 -- A device time (now by default) on the server's clock.
 function M.server_ms(ms)
-	return (ms or M.unix_ms()) + offset_ms
+	ms = ms or M.unix_ms()
+	return ms + (offset_ms or 0)
 end
 
 function M.iso_utc(ms)

@@ -18939,6 +18939,28 @@ end)()
 			assert_equal(#requests, 4, "and so is the batch"); assert_contains(requests[4].body, "on_time")
 		end)
 	end
+	scene("the server's clock stands when the device's is corrected", function()
+		socket.now = served + 3600; clock.unix_ms(); clock.learn(served); assert_equal(clock.server_ms(), served * 1000)
+		socket.now = served; assert_equal(clock.server_ms(), served * 1000, "corrected back by an hour")
+		assert_equal(clock.server_ms(clock.unix_ms() - 5000), (served - 5) * 1000)
+	end)
+	for _, healed in ipairs({ "at once", "at the next flush", "at persist", "at shutdown" }) do
+		scene("a recorded declaration the disk would not clear does not count: healed " .. healed, function(start, answer, held, stores)
+			local h, c = public_client(config({ spool_enabled = true, flush_interval_seconds = 9999, anonymous_id = "player-1" }))
+			local function saved() for path, value in pairs(stores) do if path:find("non-objection", 1, true) then return value.mark end end end
+			start(h); answer(1); assert_true(saved() ~= nil)
+			local save = sys.save
+			sys.save = function(path, value) if path:find("non-objection", 1, true) then return false end return save(path, value) end
+			start(h); answer(2, 400); assert_true(saved() ~= nil, "the disk refused the clear")
+			if healed == "at once" then sys.save = save end
+			start(h); assert_true(h:track("must_wait")); h:flush(); assert_equal(#requests, 3, "nothing leaves before the new answer")
+			if healed ~= "at once" then
+				sys.save = save
+				if healed == "at the next flush" then h:flush() elseif healed == "at persist" then h:persist() else h:shutdown() end
+			end
+			assert_equal(saved(), nil); sys.save = save
+		end)
+	end
 	scene("an event taken right after a correction of the clock keeps its own age", function(start, answer)
 		socket.now = served; local h, c = public_client(); h:update(1); start(h); answer(1); h:update(1)
 		assert_true(h:track("before")); socket.now = socket.now - 8 * 86400

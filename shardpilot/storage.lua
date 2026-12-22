@@ -2505,9 +2505,29 @@ function M.clear_withdrawn_facts(scope)
 end
 
 -- The mark of the last non-objection declaration the service recorded, or nil.
+-- A clear the storage refused stays owed: the old mark no longer counts, and
+-- every later look at it, write, flush and shutdown tries the clear again.
+local non_objection_memory, non_objection_clear_owed = {}, {}
+local function write_non_objection(ns, path, mark)
+	if not path then
+		non_objection_memory[ns] = { mark = mark }
+		return true
+	end
+	local ok, saved = pcall(sys.save, path, { mark = mark })
+	return ok and saved == true
+end
+
+function M.settle_non_objection(scope)
+	local ns = spool_namespace(scope)
+	if non_objection_clear_owed[ns] and write_non_objection(ns, save_path(ns, "non-objection"), nil) then
+		non_objection_clear_owed[ns] = nil
+	end
+	return not non_objection_clear_owed[ns]
+end
+
 -- The second value is false when the file could not be read.
-local non_objection_memory = {}
 function M.load_non_objection(scope)
+	if not M.settle_non_objection(scope) then return nil, false end
 	local ns = spool_namespace(scope)
 	local path = save_path(ns, "non-objection")
 	local ok, record = true, non_objection_memory[ns]
@@ -2519,11 +2539,9 @@ function M.save_non_objection(scope, mark)
 	local saved, readable = M.load_non_objection(scope)
 	if readable and saved == mark then return true end
 	local ns = spool_namespace(scope)
-	local record = { mark = mark }
-	local path = save_path(ns, "non-objection")
-	if path then return pcall(sys.save, path, record) end
-	non_objection_memory[ns] = record
-	return true
+	local written = write_non_objection(ns, save_path(ns, "non-objection"), mark)
+	non_objection_clear_owed[ns] = mark == nil and not written or nil
+	return written
 end
 
 -- Drop the cached experiment-assignment record: an empty record is written in
@@ -2560,6 +2578,7 @@ function M.reset()
 	remote_config_memory = {}
 	experiments_memory = {}
 	experiments_clear_memory = {}
+	non_objection_memory, non_objection_clear_owed = {}, {}
 end
 
 return M

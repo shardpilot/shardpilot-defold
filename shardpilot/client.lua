@@ -6436,6 +6436,7 @@ end
 -- any append.
 function Client:retry_spool_purge()
 	if self.withdrawn_debt_clear_owed then self:spend_withdrawn_facts() end
+	storage.settle_non_objection(self.config)
 	if not self.spool_purge_pending then
 		return true
 	end
@@ -6771,7 +6772,7 @@ function Client:persist()
 	end
 	-- A pending denied/disabled purge takes priority over any snapshot: retry
 	-- it, and report it while the spool stays fail-closed.
-	if self.spool_purge_pending and not self:retry_spool_purge() then
+	if not self:retry_spool_purge() then
 		return false, "spool_purge_failed"
 	end
 	if not self:analytics_admitted() then
