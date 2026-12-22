@@ -1112,12 +1112,6 @@ function M.save_spool(scope, events, max_events, max_bytes, retry_after_until_ms
 	return M.write_spool_state(scope, state, retry_after_until_ms)
 end
 
--- Updating delivery clocks may neither evict members nor report a shrinking
--- retry as a successful fence. An unsuccessful write leaves the batch unsent.
-function M.fence_spool(scope, events, retry_after_until_ms)
-	return write_spool(spool_namespace(scope), events, retry_after_until_ms)
-end
-
 -- Drop the whole spool — envelopes and any stored deadline (consent revoked,
 -- a persisted denial found at load, or the spool disabled by configuration).
 function M.clear_spool(scope)

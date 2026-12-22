@@ -94,7 +94,7 @@ local function restart_case(minutes, attempt, eligible)
 	if attempt then
 		response_status = 0
 		client:flush()
-		eq(#requests, 1, "the ambiguous attempt reached transport")
+		eq(#requests, 1, "the try reached transport")
 	end
 	assert(client:persist())
 	local saved = storage.load_spool(client.config)
@@ -136,30 +136,6 @@ local function survives_restart(id, minutes, expected)
 	assert(wire:find("fresh_control", 1, true), "fresh control reached HTTP")
 	eq(wire:find(id, 1, true) ~= nil, expected, "subject replay after restart")
 	return client
-end
-local function known_refusal(earlier_attempt)
-	local client, id = durable_subject()
-	if earlier_attempt then response_status = 0; client:flush(); now = now + 60000 end
-	response_status = 429; client:flush()
-	assert(client:track("later_writer")); assert(client:persist())
-	local age = spool_record().delivery_age[id]
-	eq(age.ambiguous_ms == 0, not earlier_attempt, "4xx rolls back only the new clock")
-	survives_restart(id, earlier_attempt and 16 or 120, not earlier_attempt)
-end
-local function delayed_write(minutes, expected)
-	local client, id = durable_subject()
-	local delayed = false
-	save_hook = function(name, record)
-		if name:sub(-6) == "-spool" and record.delivery_age[id]
-			and record.delivery_age[id].ambiguous_ms > 0 and not delayed then
-			delayed = true; now = now + minutes * 60000
-		end
-	end
-	response_status = 0
-	client:flush()
-	eq(#requests > 0, expected, "post-write expiry controls actual HTTP")
-	assert(delayed, "the clock write delay was reached")
-	if expected then eq(spool_record().delivery_age[id].ambiguous_ms, now, "unsent provisional clock restamped") end
 end
 local function malformed_clock(field, value)
 	local _, id = durable_subject()
@@ -212,22 +188,13 @@ local function settle_after_consent(regrant, accepted, purge)
 		assert(not requests[1]:find("held_response_", 1, true), "an old failed batch cannot retry after regrant")
 	end
 end
-local function preflight_expiry_drain(stage, shutdown)
+local function preflight_expiry_drain(shutdown)
 	local client, id = durable_subject()
-	if stage == "ambiguity" then
-		response_status = 0; client:flush()
-		eq(#requests, 1, "an earlier ambiguous attempt reached HTTP")
-		now = now + 14 * 60000
-	else now = now + 7 * 86400000 - 60000 end
+	now = now + 7 * 86400000 - 60000
 	requests, response_status = {}, 202
 	local reached = false
 	local function delay() reached = true; now = now + 2 * 60000 end
-	if stage == "write" then
-		save_hook = function(name, record)
-			if not reached and name:sub(-6) == "-spool" and record.delivery_age[id]
-				and record.delivery_age[id].ambiguous_ms > 0 then delay() end
-		end
-	else encode_hook = delay end
+	encode_hook = delay
 	local ok, err
 	if shutdown then ok, err = client:shutdown() else ok, err = client:flush() end
 	assert(reached, "the subject reached the delayed preflight step")
@@ -240,10 +207,9 @@ local function preflight_expiry_drain(stage, shutdown)
 	eq(err, nil, "a completed local drain has no error")
 	if shutdown then eq(client.initialized, false, "shutdown completes after the local drain") end
 end
-local function startup_expiry_rewrite(ambiguous, survivor)
+local function startup_expiry_rewrite(survivor)
 	local client, id = durable_subject()
-	if ambiguous then response_status = 0; client:flush(); now = now + 14 * 60000
-	else now = now + 7 * 86400000 - 60000 end
+	now = now + 7 * 86400000 - 60000
 	local survivor_bytes
 	if survivor then
 		assert(client:track("eligible_survivor")); assert(client:persist())
@@ -271,10 +237,8 @@ local function startup_expiry_rewrite(ambiguous, survivor)
 	eq(loaded:snapshot().spool_expired, 1, "retried cleanup does not recount expiry")
 end
 local cases = {
-	{ "startup_intake_expiry_rewrite_empty", function() startup_expiry_rewrite(false, false) end },
-	{ "startup_intake_expiry_rewrite_survivor", function() startup_expiry_rewrite(false, true) end },
-	{ "startup_ambiguity_expiry_rewrite_empty", function() startup_expiry_rewrite(true, false) end },
-	{ "startup_ambiguity_expiry_rewrite_survivor", function() startup_expiry_rewrite(true, true) end },
+	{ "startup_intake_expiry_rewrite_empty", function() startup_expiry_rewrite(false) end },
+	{ "startup_intake_expiry_rewrite_survivor", function() startup_expiry_rewrite(true) end },
 	{ "live_expiry_rewrite_already_retries", function()
 		local client = durable_subject(); now = now + 8 * 86400000
 		save_hook = function(name) if name:sub(-6) == "-spool" then return false end end
@@ -283,12 +247,8 @@ local cases = {
 		eq(#spool_record().events, 0, "live expiry cleanup already retries after recovery")
 		eq(#requests, 0, "live cleanup does not send an expired member")
 	end },
-	{ "serialization_intake_expiry_flush", function() preflight_expiry_drain("serialize", false) end },
-	{ "serialization_intake_expiry_shutdown", function() preflight_expiry_drain("serialize", true) end },
-	{ "serialization_ambiguity_expiry_flush", function() preflight_expiry_drain("ambiguity", false) end },
-	{ "serialization_ambiguity_expiry_shutdown", function() preflight_expiry_drain("ambiguity", true) end },
-	{ "clock_write_expiry_flush", function() preflight_expiry_drain("write", false) end },
-	{ "clock_write_expiry_shutdown", function() preflight_expiry_drain("write", true) end },
+	{ "serialization_intake_expiry_flush", function() preflight_expiry_drain(false) end },
+	{ "serialization_intake_expiry_shutdown", function() preflight_expiry_drain(true) end },
 	{ "terminal_failure_is_not_a_local_drain", function()
 		for _, shutdown in ipairs({ false, true }) do
 			local client = fresh(); assert(client:track("terminal_rejection")); response_status = 400
@@ -321,27 +281,23 @@ local cases = {
 	{ "successful_response_after_regrant", function() settle_after_consent(true, true, false) end },
 	{ "failed_response_after_regrant", function() settle_after_consent(true, false, false) end },
 	{ "successful_response_settles_deferred_purge", function() settle_after_consent(true, true, true) end },
-	{ "ambiguous_sixteen_minutes", function() restart_case(16, true, false) end },
-	{ "ambiguous_fourteen_minutes", function() restart_case(14, true, true) end },
+	{ "a_try_without_an_answer_sixteen_minutes_ago", function() restart_case(16, true, true) end },
+	{ "a_try_without_an_answer_six_days_ago", function() restart_case(6 * 24 * 60, true, true) end },
+	{ "a_try_without_an_answer_eight_days_ago", function() restart_case(8 * 24 * 60, true, false) end },
 	{ "offline_two_hours", function() restart_case(120, false, true) end },
 	{ "intake_eight_days", function() restart_case(8 * 24 * 60, false, false) end },
 	{ "intake_seven_days_boundary", function() restart_case(7 * 24 * 60, false, false) end },
-	{ "ambiguous_fifteen_minutes_boundary", function() restart_case(15, true, false) end },
-	{ "received_429_rolls_back_new_clock", function() known_refusal(false) end },
-	{ "received_429_keeps_earlier_clock", function() known_refusal(true) end },
 	{ "legacy_metadata_absent", function()
 		local _, id = durable_subject(); spool_record().delivery_age = nil; survives_restart(id, 0, false)
 	end },
-	{ "clock_set_back_keeps_an_unsent_event", function()
+	{ "clock_set_back_keeps_an_event", function()
 		local _, id = durable_subject(); spool_record().delivery_age[id].intake_ms = now + 86400000; survives_restart(id, 0, true)
 	end },
-	{ "clock_set_back_after_an_unknown_outcome", function()
-		local _, id = durable_subject(); local age = spool_record().delivery_age[id]
-		age.intake_ms, age.ambiguous_ms = now + 86400000, now + 86400000; survives_restart(id, 0, false)
+	{ "clock_set_back_keeps_an_event_already_tried", function()
+		local client, id = durable_subject(); response_status = 0; client:flush(); eq(#requests, 1, "the try reached HTTP")
+		now = now - 86400000; survives_restart(id, 0, true)
 	end },
-	{ "future_ambiguity", function() malformed_clock("ambiguous_ms", 1800000000000) end },
 	{ "malformed_intake", function() malformed_clock("intake_ms", "yesterday") end },
-	{ "negative_ambiguity", function() malformed_clock("ambiguous_ms", -1) end },
 	{ "live_queue_age_and_fresh_sibling", function()
 		local client = fresh(); assert(client:track("old_member"))
 		now = now + 8 * 86400000; assert(client:track("fresh_member")); client:flush()
@@ -349,40 +305,15 @@ local cases = {
 		assert(not requests[1]:find("old_member", 1, true)); assert(requests[1]:find("fresh_member", 1, true))
 		eq(client.stats.spool_expired, 1, "one expired member")
 	end },
-	{ "failed_fence_sends_nothing_and_evicts_nothing", function()
+	-- A phone without free storage refuses every write.
+	{ "a_storage_that_cannot_be_written_does_not_hold_the_events", function()
 		local client, id = durable_subject()
 		save_hook = function(name) if name:sub(-6) == "-spool" then return false end end
-		eq(client:flush(), false, "an unsuccessful clock fence is not a successful drain")
-		eq(#requests, 0, "failed fence never reaches HTTP")
-		eq(#spool_record().events, 1, "failure does not evict durable member")
-		eq(spool_record().delivery_age[id].ambiguous_ms, 0, "old disk clock survives failed fence")
-		save_hook = nil; assert(client:persist()); survives_restart(id, 120, true)
-	end },
-	{ "clock_durable_before_http_completion", function()
-		local client, id = durable_subject(); pending_response = true
-		request_hook = function()
-			eq(spool_record().delivery_age[id].ambiguous_ms, now, "clock was saved before HTTP")
-		end
-		client:flush(); eq(type(pending_response), "function", "response remains outstanding")
-		pending_response, request_hook = nil, nil
-		survives_restart(id, 16, false)
-	end },
-	{ "slow_write_restamps_unsent_clock", function() delayed_write(16, true) end },
-	{ "slow_write_expires_intake", function() delayed_write(8 * 24 * 60, false) end },
-	{ "rollback_failure_repaired_by_persist", function()
-		local client, id = durable_subject()
-		local attempted = false
-		request_hook = function() attempted = true end
-		save_hook = function(name, record)
-			if attempted and name:sub(-6) == "-spool" and record.delivery_age[id]
-				and record.delivery_age[id].ambiguous_ms == 0 then return false end
-		end
-		response_status = 429; client:flush()
-		assert(spool_record().delivery_age[id].ambiguous_ms > 0, "rollback failure leaves old disk evidence")
-		save_hook, request_hook = nil, nil
-		assert(client:track("later_member")); assert(client:persist())
-		eq(spool_record().delivery_age[id].ambiguous_ms, 0, "later writer carries the rollback")
-		survives_restart(id, 120, true)
+		response_status = 0; client:flush(); response_status = 202; client:flush()
+		eq(#requests, 2, "both tries reach HTTP")
+		assert(requests[1]:find(id, 1, true)); eq(requests[2], requests[1], "the same event under the same ID")
+		assert(client:track("taken_without_storage")); client:flush()
+		assert(requests[3]:find("taken_without_storage", 1, true), "new events leave too")
 	end },
 	{ "serialization_consent_change_refuses_http", function()
 		local client = fresh(); assert(client:track("revoked_member"))
@@ -392,21 +323,7 @@ local cases = {
 		eq(#requests, 1, "new consent epoch can send fresh work")
 		assert(not requests[1]:find("revoked_member", 1, true))
 	end },
-	{ "write_consent_change_refuses_http", function()
-		local client, id = durable_subject()
-		local reentered = false
-		save_hook = function(name, record)
-			if name:sub(-6) == "-spool" and record.delivery_age[id]
-				and record.delivery_age[id].ambiguous_ms > 0 and not reentered then
-				reentered = true; assert(client:set_consent(false)); assert(client:set_consent(true))
-			end
-		end
-		client:flush(); assert(reentered); eq(#requests, 0, "revoked prepared batch never reaches HTTP")
-	end },
 
-	{ "ambiguity_before_intake", function() malformed_clock("ambiguous_ms", 1699999999999) end },
-	{ "missing_ambiguity", function() malformed_clock("ambiguous_ms", nil) end },
-	{ "boolean_ambiguity", function() malformed_clock("ambiguous_ms", false) end },
 	{ "fractional_intake", function() malformed_clock("intake_ms", 1700000000000.5) end },
 	{ "serialization_expiry_reencodes_survivor", function()
 		local client = fresh(); assert(client:track("expired_serialized_member"))
@@ -425,9 +342,9 @@ local cases = {
 		eq(#requests, 0, "unavailable HTTP never hands off")
 		survives_restart(id, 120, true)
 	end },
-	{ "server_failure_keeps_ambiguity", function()
+	{ "server_failure_keeps_the_event", function()
 		local client, id = durable_subject(); response_status = 503; client:flush()
-		eq(#requests, 1, "503 came from actual HTTP"); survives_restart(id, 16, false)
+		eq(#requests, 1, "503 came from actual HTTP"); survives_restart(id, 16, true)
 	end },
 	{ "untyped_origin_errors_keep_and_retry_the_batch", function()
 		for _, status in ipairs({ 404, 421 }) do
@@ -437,7 +354,6 @@ local cases = {
 			eq(client.stats.last_error, "transient_" .. status, "origin errors use transport backoff")
 			eq(#storage.load_spool(client.config), 1, "the first refusal keeps the durable event")
 			assert(client:publish_deferred(), "automatic retries are paced")
-			assert(spool_record().delivery_age[id].ambiguous_ms > 0, "the retry age stays bounded")
 			response_status, response_body = 202, nil
 			client:flush()
 			eq(requests[2], requests[1], "the retry preserves the original event IDs and bytes")
@@ -457,32 +373,6 @@ local cases = {
 		client:flush()
 		eq(#requests, 1, "the refused batch is never retried")
 	end },
-	{ "later_ambiguous_retry_keeps_first_clock", function()
-		local client, id = durable_subject(); response_status = 0; client:flush()
-		local first = spool_record().delivery_age[id].ambiguous_ms
-		now = now + 10 * 60000; client:flush(); eq(#requests, 2, "eligible retry reaches HTTP")
-		eq(spool_record().delivery_age[id].ambiguous_ms, first, "retry preserves first ambiguity")
-		survives_restart(id, 6, false)
-	end },
-	{ "durable_clock_needs_no_rewrite_for_retry", function()
-		local client, id = durable_subject(); response_status = 0; client:flush()
-		local first = spool_record().delivery_age[id].ambiguous_ms
-		save_hook = function(name) if name:sub(-6) == "-spool" then return false end end
-		now = now + 60000; client:flush(); eq(#requests, 2, "already durable clock permits retry")
-		eq(spool_record().delivery_age[id].ambiguous_ms, first, "disk still holds first ambiguity")
-	end },
-	{ "owed_clock_correction_blocks_failed_next_fence", function()
-		local client, id = durable_subject(); response_status = 429
-		request_hook = function()
-			save_hook = function(name) if name:sub(-6) == "-spool" then return false end end
-		end
-		client:flush(); eq(#requests, 1, "first request was rejected")
-		assert(spool_record().delivery_age[id].ambiguous_ms > 0, "correction is still owed on disk")
-		request_hook = nil; response_status = 0; now = now + 60000
-		client:flush(); eq(#requests, 1, "failed clock fence blocks next handoff")
-		save_hook = nil; assert(client:persist()); survives_restart(id, 120, true)
-	end },
-
 }
 local ran = 0
 for _, case in ipairs(cases) do

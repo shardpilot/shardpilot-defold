@@ -54,7 +54,7 @@ the deeper reference.
 
 ## Install
 
-Version pin (CI-checked): this skill matches shardpilot-defold `v0.26.0`.
+Version pin (CI-checked): this skill matches shardpilot-defold `v0.26.1`.
 
 This version includes request compression, a 15-second flush default, independent retry pacing, typed progression/ad verbs, and terminal rejection history; these were absent from `v0.10.1`.
 
@@ -69,10 +69,10 @@ Two supported paths:
 
 ```ini
 [project]
-dependencies#0 = https://github.com/shardpilot/shardpilot-defold/archive/refs/tags/v0.26.0.zip
+dependencies#0 = https://github.com/shardpilot/shardpilot-defold/archive/refs/tags/v0.26.1.zip
 ```
 
-`v0.26.0` is the version this skill matches, and it is the same pin the
+`v0.26.1` is the version this skill matches, and it is the same pin the
 README's Installation section carries.
 
 The earlier off-main `v0.10.1` tag still declares `0.10.0`; see the [changelog](../../../CHANGELOG.md).
@@ -1157,13 +1157,12 @@ crash.record_breadcrumb("menu.open")
   `event_ts`, so the server de-duplicates), chunked to `batch_size`, before
   fresh events, through the same token/consent/backoff gates. Entries leave
   the spool on server acknowledgment (ack-based, keyed by `event_id`).
-- Events expire after seven days from local intake or fifteen minutes from the
-  first potentially delivered HTTP attempt. Retries preserve both clocks and
-  original envelope bytes. Proven-unsent attempts and received `4xx` clear only
-  a newly started attempt clock. Missing, invalid or future clocks expire,
-  including legacy records. `snapshot().spool_expired` and the matching
-  diagnostic name each expired original event ID. See the README delivery-age
-  contract, including clock-write failures and one live client per app.
+- Events expire seven days after local intake. A try without an answer sets no
+  limit: retries keep the original envelope bytes and IDs, and an event counts
+  once by its ID. A missing or invalid intake time expires; one ahead of the
+  device clock starts again. `snapshot().spool_expired` and the matching
+  diagnostic name each expired original event ID. Sending does not wait for the
+  disk. See the README delivery-age contract and one live client per app.
 - A `429 Retry-After` deadline persists with the record and is honored across
   relaunch (clamped to 24 h).
 - Consent rules override durability: denied purges the spool; only a

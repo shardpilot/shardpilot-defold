@@ -6362,7 +6362,6 @@ function Client:write_spool_record(events)
 		self:owe_fact_key_prune()
 	end
 	self.spool_record = saved
-	self.delivery_clock_write_owed = false
 	-- The derived append state describes the PREVIOUS record. Dropping it
 	-- here is belt; the identity check in spool_state_for_record is braces,
 	-- so a future assignment site that forgets this costs a rebuild rather
@@ -6538,7 +6537,6 @@ function Client:spool_envelopes(envelopes)
 	end
 	if #fresh == 0 and not replaced then
 		return self:report_spool_capture(envelopes, {})
-			and (not self.delivery_clock_write_owed or self:fence_delivery_clocks())
 	end
 	-- ⚠ THE APPEND PATH, AND WHY IT IS NARROW. Appending one envelope used to
 	-- copy the whole record, re-estimate every entry in it (json.encode per
@@ -6586,7 +6584,6 @@ function Client:spool_envelopes(envelopes)
 			self.spool_index[shed[i].event_id] = nil
 		end
 		self.spool_record = saved
-		self.delivery_clock_write_owed = false
 		self.stats.spool_evicted = self.stats.spool_evicted + #evicted + #shed
 		if #evicted + #shed > 0 then
 			self:owe_fact_key_prune()
@@ -6867,19 +6864,6 @@ function Client:expire_delivery_batch(events)
 	return #expired
 end
 
--- Retry clock corrections without admission or eviction. A no-op append
--- still owes this write when a known-unsent attempt could not clear its stamp.
-function Client:fence_delivery_clocks()
-	if not self.config.spool_enabled or #self.spool_record == 0 then
-		self.delivery_clock_write_owed = false
-		return true
-	end
-	local ok = storage.fence_spool(self.config, self.spool_record, self.spool_retry_after_ms)
-	self.delivery_clock_write_owed = not ok
-	if not ok then self.stats.spool_persist_failed = self.stats.spool_persist_failed + 1 end
-	return ok
-end
-
 function Client:start_publish_batch(automatic)
 	if self.publish_in_flight or not self.in_flight_batch or #self.in_flight_batch == 0 then
 		return true, false, true
@@ -6924,52 +6908,21 @@ function Client:start_publish_batch(automatic)
 	local succeeded = false
 	local batch_count = #events
 	local compress = self.config.request_compression_enabled and not self.compression_refused
-	local epoch, provisional = self.delivery_epoch, {}
-	local attempt_started_ms = clock.unix_ms()
+	local epoch = self.delivery_epoch
 	local function owns_batch()
 		return self.initialized and self:analytics_admitted()
 			and self.delivery_epoch == epoch and self.in_flight_batch == events
 	end
-	local function fence() return self:fence_delivery_clocks() end
-	local function rollback()
-		for age in pairs(provisional) do age.ambiguous_ms = 0 end
-		local changed = next(provisional) ~= nil
-		provisional = {}
-		if changed and owns_batch() then fence() end
-	end
 	local function before_send()
 		if not owns_batch() then return nil end
-		for age in pairs(provisional) do
-			if clock.unix_ms() - age.ambiguous_ms >= 15 * 60000 then rollback(); break end
-		end
-		-- Recheck after serialization and each write. A slow write cannot turn
-		-- the stamp for an unsent attempt into an old ambiguous attempt.
-		for _ = 1, 2 do
-			self:expire_delivery_batch(events)
-			if #events == 0 or not owns_batch() then return nil end
-			local now = clock.unix_ms()
-			for _, event in ipairs(events) do
-				local age = analytics_retry.get(event)
-				if age.ambiguous_ms == 0 then age.ambiguous_ms = now; provisional[age] = true end
-			end
-			if ((next(provisional) ~= nil or self.delivery_clock_write_owed) and not fence())
-				or not owns_batch() then rollback(); return nil end
-			local stale = false
-			for age in pairs(provisional) do
-				if clock.unix_ms() - age.ambiguous_ms >= 15 * 60000 then stale = true end
-			end
-			if not stale then
-				self:expire_delivery_batch(events)
-				if #events == 0 or not owns_batch() then rollback(); return nil end
-				batch_count = #events
-				return self:ensure_batch_payload(events)
-			end
-			rollback()
-		end
-		return nil
+		-- Serialization may have taken long: an event can expire in between.
+		self:expire_delivery_batch(events)
+		if #events == 0 or not owns_batch() then return nil end
+		batch_count = #events
+		return self:ensure_batch_payload(events)
 	end
 	local returned = false
-	local dispatched = transport.publish(self.config, self.token, events.payload, function(ok, err, unauthorized, retryable, response, retry_after, compressed, delivery)
+	local dispatched = transport.publish(self.config, self.token, events.payload, function(ok, err, unauthorized, retryable, response, retry_after, compressed)
 		if self.flush_drains[1] then
 			-- A response after a bounded flush's deadline must not make that
 			-- flush a success: drains answer as of now, before this response
@@ -6979,14 +6932,6 @@ function Client:start_publish_batch(automatic)
 		completed = true
 		succeeded = ok == true
 		self.publish_in_flight = false
-		if delivery == "unsent" or delivery == "rejected" then rollback()
-		elseif not ok then
-			-- An unknown transport failure is not evidence that nothing left.
-			for _, event in ipairs(events) do
-				local age = analytics_retry.get(event)
-				if age and age.ambiguous_ms == 0 then age.ambiguous_ms = attempt_started_ms end
-			end
-		end
 		-- A sentinel purge that ran while this batch was ON THE WIRE could
 		-- not touch it (the attempt itself is past recall); settle the
 		-- deferred recall now, whatever the outcome — a successful publish

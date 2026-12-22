@@ -310,9 +310,8 @@ rate-limited, or a server error), when undelivered events remain at
 written to a per-app spool so a later launch can re-send them (de-duplicated
 by the service on the stable event id). This spool:
 
-- stores the **event envelopes already bound for the wire**, plus two local
-  delivery clocks per event ID: intake time and first potentially delivered
-  HTTP attempt time. The clocks stay outside the wire envelope; **never tokens**;
+- stores the **event envelopes already bound for the wire**, plus the local
+  intake time per event ID. It stays outside the wire envelope; **never tokens**;
 - is **bounded** by both an entry count (`spool_max_events`) and an
   approximate serialized size (`spool_max_bytes`), evicting the oldest
   entries first, so it can never grow without limit;

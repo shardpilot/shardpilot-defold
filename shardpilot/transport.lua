@@ -74,7 +74,7 @@ local function dispatch(config, token, route, payload, callback, compress, befor
 		local prepared = payload
 		if before_send then prepared = before_send() end
 		if before_send and not prepared then
-			callback(false, "analytics_delivery_deferred", false, true, nil, nil, false, "unsent")
+			callback(false, "analytics_delivery_deferred", false, true, nil, nil, false)
 			return false
 		end
 		if prepared == payload then
@@ -82,7 +82,7 @@ local function dispatch(config, token, route, payload, callback, compress, befor
 				clock.learn(retry_after.served_at(response))
 				local status = response and response.status or 0
 				if status == 401 then
-					callback(false, "unauthorized", true, true, response, nil, compressed, "rejected")
+					callback(false, "unauthorized", true, true, response, nil, compressed)
 					return
 				end
 				if status >= 200 and status < 300 then
@@ -94,19 +94,19 @@ local function dispatch(config, token, route, payload, callback, compress, befor
 					return
 				end
 				if is_batch and (status == 421 or (status == 404 and not has_ingest_error(response.response))) then
-					-- A proxy reply cannot settle the batch. Keep its delivery clock
-					-- and retry with the same event identities under normal backoff.
+					-- A proxy reply cannot settle the batch: it is retried with the
+					-- same event identities under normal backoff.
 					callback(false, "transient_" .. status, false, true, response, nil, compressed)
 					return
 				end
 				-- The server did not receive the whole request: nothing was
 				-- processed, and the same request is retried like a 429.
 				if status == 408 then
-					callback(false, "transient_408", false, true, response, nil, compressed, "rejected")
+					callback(false, "transient_408", false, true, response, nil, compressed)
 					return
 				end
 				if status == 429 then
-					callback(false, "transient_429", false, true, response, retry_after_seconds(response), compressed, "rejected")
+					callback(false, "transient_429", false, true, response, retry_after_seconds(response), compressed)
 					return
 				end
 				if status >= 500 then
@@ -118,7 +118,7 @@ local function dispatch(config, token, route, payload, callback, compress, befor
 					callback(false, "transient_" .. tostring(status), false, true, response, retry_after_seconds(response), compressed)
 					return
 				end
-				callback(false, "http_" .. tostring(status), false, false, response, nil, compressed, status >= 400 and status < 500 and "rejected" or nil)
+				callback(false, "http_" .. tostring(status), false, false, response, nil, compressed)
 			end, headers, encoded, options)
 			return true
 		end

@@ -8,7 +8,7 @@ local function valid(value)
 		and value == math.floor(value)
 end
 function M.start(event, prior)
-	clocks[event] = prior or clocks[event] or { intake_ms = clock.unix_ms(), ambiguous_ms = 0 }
+	clocks[event] = prior or clocks[event] or { intake_ms = clock.unix_ms() }
 end
 -- An event of a player who did not object carries a mark: digests of the player
 -- and of the declaration it was taken under. It stays with the saved copy, never
@@ -28,16 +28,13 @@ function M.get(event)
 	return clocks[event]
 end
 function M.shift(age, back)
-	for _, key in ipairs({ "intake_ms", "ambiguous_ms" }) do
-		if valid(age[key]) and age[key] > 0 then age[key] = math.max(1, age[key] - back) end
-	end
+	if valid(age.intake_ms) and age.intake_ms > 0 then age.intake_ms = math.max(1, age.intake_ms - back) end
 end
 function M.restore(events, saved)
 	for _, event in ipairs(events) do
 		local old = saved[event.event_id]
 		clocks[event] = {
 			intake_ms = type(old) == "table" and old.intake_ms or 0,
-			ambiguous_ms = type(old) == "table" and old.ambiguous_ms,
 			mark = type(old) == "table" and type(old.mark) == "string" and old.mark or nil,
 		}
 	end
@@ -46,23 +43,18 @@ function M.snapshot(events)
 	local saved = {}
 	for _, event in ipairs(events) do
 		local age = clocks[event]
-		if age then saved[event.event_id] = { intake_ms = age.intake_ms, ambiguous_ms = age.ambiguous_ms, mark = age.mark } end
+		if age then saved[event.event_id] = { intake_ms = age.intake_ms, mark = age.mark } end
 	end
 	return saved
 end
 function M.expired(event, now)
 	local age = clocks[event]
-	-- The device clock was set back since the event was saved. An event that was
-	-- never sent cannot arrive twice, so its age starts again; a try with an
-	-- unknown outcome stays refused.
-	if age and valid(now) and valid(age.intake_ms) and age.intake_ms > now and age.ambiguous_ms == 0 then
-		age.intake_ms = now
-	end
+	-- The device clock was set back since the event was taken: its age starts again.
+	if age and valid(now) and valid(age.intake_ms) then age.intake_ms = math.min(age.intake_ms, now) end
+	-- Only the age of the event counts. A try without an answer sets no limit: the
+	-- event is repeated under its ID, and counts once by it.
 	return not age or age.expired or not valid(now) or not valid(age.intake_ms)
-		or age.intake_ms == 0 or age.intake_ms > now or now - age.intake_ms >= 7 * 86400000
-		or not valid(age.ambiguous_ms) or age.ambiguous_ms > now
-		or (age.ambiguous_ms > 0 and (age.ambiguous_ms < age.intake_ms
-			or now - age.ambiguous_ms >= 15 * 60000))
+		or age.intake_ms == 0 or now - age.intake_ms >= 7 * 86400000
 end
 function M.reset()
 	clocks = setmetatable({}, { __mode = "k" })

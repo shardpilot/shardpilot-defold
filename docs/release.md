@@ -1,7 +1,7 @@
 # Release
 
 Each SDK version is published as the matching Git tag and GitHub Release. The in-tree version sets the intended tag and release
-(currently `v0.26.0` for both). The owner publishes them after the release checks. This is an early alpha
+(currently `v0.26.1` for both). The owner publishes them after the release checks. This is an early alpha
 pre-release: the API is unstable and may change before v1.
 
 **Tag lag is normal, and the version above leads the tag.** In-tree version
@@ -35,6 +35,12 @@ cd /tmp/tagcheck && ./scripts/check_public_surface.sh   # must exit 0
 
 This is a procedure, not a gate, and it is written down here because that is
 the honest description of it — the run before the push is the whole control.
+
+## v0.26.1 release notes
+
+Send a batch whose answer never arrives, end the game and start it again an hour later,
+once with the right clock and once with the device clock one day back. The event must
+arrive under its first ID. Repeat on a device without free storage.
 
 ## v0.26.0 release notes
 

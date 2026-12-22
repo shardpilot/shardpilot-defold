@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+## v0.26.1
+
+- An event whose answer never came stays deliverable for the full seven days. It is
+  repeated under its ID, so it counts once. Before, the SDK deleted it 15 minutes
+  after its first try, and at the next launch when the device clock was set back in
+  between. A player whose network failed for a quarter of an hour lost those events.
+- Sending no longer waits for the disk. A batch of saved events first had to save the
+  time of its try, so a device whose storage was full stopped sending. Its events
+  leave now.
+
+- Crash reports can say when analytics consent is the reason the game
+  left out the player. A missing ID by itself still gives no reason.
+  Device non-objection recording requires server-side enablement.
+
+- Start with a single consent-checked session in the [quickstart](README.md).
+  The [full reference](docs/sdk-reference.md) retains the advanced integration details.
+
 ## v0.26.0
 
 - Events of a player who did not object wait for the service instead of being
