@@ -6665,3 +6665,54 @@ end)()
 	test_plain_429_still_defers_a_retained_fatal_report()
 	print("fatal reserve scenes passed")
 end)()
+
+-- The absence of an ID alone says nothing about a player's choice.
+;(function()
+	local function fixture(name)
+		local f = assert(io.open("test/fixtures/crash/identity_" .. name .. ".json", "rb"))
+		local bytes = f:read("*a")
+		f:close()
+		assert_equal(bytes:sub(-1), "\n")
+		return json.decode(bytes), bytes
+	end
+	local unknown, original = fixture("unknown")
+	local withheld, expected = fixture("withheld")
+	local reason = "no_analytics_consent"
+	assert_equal(expected, original:sub(1, -3) .. ',"identity_withheld":"' .. reason .. '"}\n')
+	local function denied() return nil, reason end
+	local function report(actor, session, input)
+		reset()
+		local c = assert(crash.new(config({
+			app_key = unknown.app.key, app_version = unknown.app.version, app_build = "",
+			anonymous_id = actor, session_id = session,
+		})))
+		assert_true(c:emit_fatal(input or withheld))
+		assert_equal(#requests, 1)
+		return json.decode(requests[1].body), c
+	end
+	local body, client = report(denied, nil, unknown)
+	assert_equal(body.identity_withheld, reason, "explicit consent omission")
+	assert_equal(body.anonymous_id, nil)
+	assert_equal(body.session_id, nil)
+	-- The SDK fills in these two optional fields before encoding.
+	for _, sample in ipairs({ unknown, withheld }) do
+		sample.exception.crashed_thread_id = "0"
+		sample.threads[1].frames[1].index = 0
+	end
+	assert_equal(json.encode(body), json.encode(withheld))
+	local absent = report(nil)
+	assert_equal(json.encode(absent), json.encode(unknown), "a caller cannot stamp the reason")
+	assert_equal(report(function() error("unavailable") end).identity_withheld, nil)
+	assert_equal(report(function() return nil, "unknown" end).identity_withheld, nil)
+	assert_equal(report(function() return "", reason end).identity_withheld, nil)
+	local known = report(function() return "player", reason end)
+	assert_equal(known.anonymous_id, "player")
+	assert_equal(known.identity_withheld, nil)
+	assert_equal(report(denied, "session").identity_withheld, nil)
+	assert_equal(report(nil, denied).identity_withheld, nil)
+	for _, options in ipairs({ { skip_identity_stamp = true }, { native_context = {} } }) do
+		local previous = assert(event_mod.prepare(client, withheld, true, options))
+		assert_equal(previous.identity_withheld, nil)
+	end
+	print("crash identity omission scenes passed")
+end)()

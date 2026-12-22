@@ -176,7 +176,10 @@ local function resolve_configured_identity(configured)
 	if type(configured) ~= "function" then
 		return ""
 	end
-	local ok, value = pcall(configured)
+	local ok, value, reason = pcall(configured)
+	if ok and value == nil and reason == "no_analytics_consent" then
+		return "", reason
+	end
 	if not ok or type(value) ~= "string" then
 		return ""
 	end
@@ -1485,6 +1488,7 @@ function M.prepare(client, event, trusted_frame_functions, options)
 	-- both. This mirrors app.id, which is likewise stamped from config over any
 	-- caller value, and it is why the caller-map identity wall can stay name-keyed:
 	-- there is no path — map or top-level — by which caller input reaches this field.
+	local withheld
 	if options.native_context then
 		event.anonymous_id = options.native_context.anonymous_id
 		event.session_id = options.native_context.session_id
@@ -1497,7 +1501,7 @@ function M.prepare(client, event, trusted_frame_functions, options)
 		event.anonymous_id = ""
 		event.session_id = ""
 	else
-		event.anonymous_id = resolve_configured_identity(client.config.anonymous_id)
+		event.anonymous_id, withheld = resolve_configured_identity(client.config.anonymous_id)
 		event.session_id = resolve_configured_identity(client.config.session_id)
 	end
 
@@ -1531,6 +1535,10 @@ function M.prepare(client, event, trusted_frame_functions, options)
 		return nil, validate_err
 	end
 	local wire = compact_event(sanitized)
+	-- Only a current report can carry the actor provider's explicit reason.
+	if withheld and not wire.anonymous_id and not wire.session_id then
+		wire.identity_withheld = withheld
+	end
 	wire.component = wire.source
 	wire.source = nil
 	return wire

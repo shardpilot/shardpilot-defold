@@ -1,0 +1,1 @@
+{"crash_id":"0198f6a3-7d2c-7000-8000-4b1f9e2a6c01","occurred_at":"2026-10-13T00:00:00Z","app":{"key":"app_symbolication_test","version":"1.0.0"},"platform":"android","exception":{"type":"ExampleError"},"threads":[{"id":"0","crashed":true,"frames":[{"function":"Example.Tick"}]}],"fatal":true}
