@@ -893,15 +893,15 @@ This does not change the `schema_version` carried by each event envelope.
 
 ## Offline event spool
 
-Delivery is bounded by seven days from local event intake and fifteen minutes
-from the first potentially delivered HTTP attempt. Neither is configurable or
-renewed by retry. Missing or invalid stored clocks expire conservatively. A stored clock
-ahead of the device clock, which was set back since, starts again;
-older spool records without clocks are dropped. See [delivery age](sdk-reference.md#offline-durability-event-spool)
+Delivery is bounded by seven days from local event intake. The limit is not
+configurable or renewed by retry. A try without an answer sets no limit of its
+own: the event is repeated under its original ID, and counts once by it. A missing
+or invalid stored intake time expires conservatively. One ahead of the device
+clock, which was set back since, starts again. See [delivery age](sdk-reference.md#offline-durability-event-spool)
 for HTTP outcomes, persistence failures and the one-live-client-per-app contract.
 
 An analytics batch that receives `421` or a `404` without the typed ingest error
-body uses the same backoff and delivery clocks as a connection failure. The
+body uses the same backoff as a connection failure. The
 retry keeps the original events and uses the same ingest origin. A native retry
 asks the peer to close the connection after its reply so the HTTP pool can retire
 it. A `404` with a typed ingest error still settles the batch as a refusal.

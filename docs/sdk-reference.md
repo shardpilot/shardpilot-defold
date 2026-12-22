@@ -919,14 +919,12 @@ from the spool too. A failed deadline-only rewrite retries at `flush()`,
 for remaining restored work or a retained batch stay effective.
 
 **Delivery age.** Each accepted event has a local intake clock, separate from
-`event_ts`. Events expire after seven days from intake, or fifteen minutes from
-the first HTTP attempt whose delivery may have occurred, whichever comes first.
-An event held offline without an attempt keeps the seven-day budget. Received
-`4xx` responses and attempts proven not to have reached HTTP clear only a clock
-started by that attempt; an earlier ambiguous attempt keeps its original clock.
+`event_ts`. Events expire seven days after intake. A try without an answer sets
+no limit of its own: the event is repeated under its original ID, and counts once
+by it.
 A request already handed to HTTP settles its actual response even if consent
 changes before the reply. A failed old attempt cannot retry under a new grant.
-Retries never renew either budget. Expiry is checked after serialization and
+Retries never renew the seven days. Expiry is checked after serialization and
 before `http.request`, for live batches as well as restored spool entries.
 Eligible members retain their original envelope bytes and IDs. Expired members
 are dropped individually, counted in `snapshot().spool_expired`, and reported
@@ -936,12 +934,11 @@ A batch emptied by preflight expiry counts as a successful local drain for
 If removing expired records fails at startup, the normal flush cadence retries
 the cleanup after storage recovers, even when no events remain to publish.
 
-The spool stores these two clocks as local metadata outside the wire envelope.
-A new clock for an already persisted event must save before HTTP can start;
-a failed clock write leaves the batch unsent and does not evict stored events.
-Missing, invalid or future clocks are treated as expired, including older spool
-records without this metadata. A backward wall-clock correction can therefore
-drop an event whose intake time is now in the future. Retry-After cannot extend these bounds.
+The spool stores the intake time as local metadata outside the wire envelope.
+Sending never waits for the disk: a batch leaves also when the storage cannot be
+written. A missing or invalid intake time counts as expired. One ahead of the
+device clock, which was set back since, starts again. `Retry-After` cannot extend
+the seven days.
 Use only [one live client per app](#configuration); shut down the old client
 successfully before constructing its replacement.
 
@@ -980,8 +977,8 @@ previous one are dropped from the record at load (surfaced via the
 being re-sent into a guaranteed rejection; Mode A has no token binding and
 re-sends historic-identity envelopes unchanged. Disabling the spool
 (`spool_enabled = false`) also deletes any previously persisted record at the
-next init. The spool stores the envelope fields already bound for the wire and local
-delivery clocks — never tokens. See [`docs/privacy.md`](privacy.md).
+next init. The spool stores the envelope fields already bound for the wire and the local
+intake times — never tokens. See [`docs/privacy.md`](privacy.md).
 
 **Recommended: forward your window events.** The SDK never installs global
 listeners itself — on mobile an iconified app can be killed without `final()`

@@ -4,9 +4,13 @@
 
 ## v0.26.1
 
-- An event whose answer never came is sent again when the device clock was set
-  back in between two launches. It keeps its ID, so it counts once. Before, it was
-  deleted.
+- An event whose answer never came stays deliverable for the full seven days. It is
+  repeated under its ID, so it counts once. Before, the SDK deleted it 15 minutes
+  after its first try, and at the next launch when the device clock was set back in
+  between. A player whose network failed for a quarter of an hour lost those events.
+- Sending no longer waits for the disk. A batch of saved events first had to save the
+  time of its try, so a device whose storage was full stopped sending. Its events
+  leave now.
 
 - Crash reports can say when analytics consent is the reason the game
   left out the player. A missing ID by itself still gives no reason.

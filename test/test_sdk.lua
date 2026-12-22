@@ -17477,8 +17477,6 @@ end)()
   assert_true(client.in_flight_batch~=nil,"a 408 keeps the batch")
   assert_equal(client:snapshot().dropped,0)
   assert_equal(client:snapshot().last_error,"transient_408")
-  local age=require("shardpilot.analytics_retry").get(client.in_flight_batch[1])
-  assert_equal(age.ambiguous_ms,0,"a 408 was not processed, so the attempt is not an ambiguous delivery")
   next_status=202
   socket.now=socket.now+600
   client:flush()
@@ -19183,7 +19181,7 @@ end)()
 	-- declaration keeps its mark there, and the wire form stays unchanged.
 	for _, path in ipairs({ "persist_queue", "persist_retained", "persist_owed_direct", "owed_requeue",
 		"transient_failure", "flush_deadline", "shutdown", "shutdown_owed", "bounded_shutdown",
-		"bounded_shutdown_owed", "whole_record", "retry_rewrite", "clock_fence", "declared_only" }) do
+		"bounded_shutdown_owed", "whole_record", "retry_rewrite", "declared_only" }) do
 		scene("saved with its mark: " .. path, function(start, answer, held, stores)
 			local is_owed = path == "persist_owed_direct" or path == "owed_requeue"
 				or path == "shutdown_owed" or path == "bounded_shutdown_owed"
@@ -19231,7 +19229,6 @@ end)()
 			else
 				h:persist()
 				if path == "retry_rewrite" then c.spool_rewrite_pending = true; assert_true(c:retry_spool_rewrite()) end
-				if path == "clock_fence" then c.delivery_clock_write_owed = true; assert_true(c:fence_delivery_clocks()) end
 			end
 			local disk = assert(stored_spool_record(stores), "a real spool write reached sys.save")
 			local a_stored, b_stored = false, false

@@ -38,8 +38,9 @@ the honest description of it — the run before the push is the whole control.
 
 ## v0.26.1 release notes
 
-Send a batch whose answer never arrives, end the game, set the device clock one day
-back and start the game again. The event must arrive under its first ID.
+Send a batch whose answer never arrives, end the game and start it again an hour later,
+once with the right clock and once with the device clock one day back. The event must
+arrive under its first ID. Repeat on a device without free storage.
 
 ## v0.26.0 release notes
 
