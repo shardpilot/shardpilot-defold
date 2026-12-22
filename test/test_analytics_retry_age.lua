@@ -337,9 +337,11 @@ local cases = {
 	end },
 	{ "clock_set_back_after_an_unknown_outcome", function()
 		local _, id = durable_subject(); local age = spool_record().delivery_age[id]
-		age.intake_ms, age.ambiguous_ms = now + 86400000, now + 86400000; survives_restart(id, 0, false)
+		age.intake_ms, age.ambiguous_ms = now + 86400000, now + 86400000; survives_restart(id, 0, true)
 	end },
-	{ "future_ambiguity", function() malformed_clock("ambiguous_ms", 1800000000000) end },
+	{ "clock_set_back_between_the_event_and_its_try", function()
+		local _, id = durable_subject(); spool_record().delivery_age[id].ambiguous_ms = now + 600000; survives_restart(id, 0, true)
+	end },
 	{ "malformed_intake", function() malformed_clock("intake_ms", "yesterday") end },
 	{ "negative_ambiguity", function() malformed_clock("ambiguous_ms", -1) end },
 	{ "live_queue_age_and_fresh_sibling", function()

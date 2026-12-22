@@ -895,7 +895,8 @@ This does not change the `schema_version` carried by each event envelope.
 
 Delivery is bounded by seven days from local event intake and fifteen minutes
 from the first potentially delivered HTTP attempt. Neither is configurable or
-renewed by retry. Missing, invalid or future stored clocks expire conservatively;
+renewed by retry. Missing or invalid stored clocks expire conservatively. A stored clock
+ahead of the device clock, which was set back since, starts again;
 older spool records without clocks are dropped. See [delivery age](sdk-reference.md#offline-durability-event-spool)
 for HTTP outcomes, persistence failures and the one-live-client-per-app contract.
 

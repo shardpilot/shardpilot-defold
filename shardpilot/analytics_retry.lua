@@ -52,11 +52,12 @@ function M.snapshot(events)
 end
 function M.expired(event, now)
 	local age = clocks[event]
-	-- The device clock was set back since the event was saved. An event that was
-	-- never sent cannot arrive twice, so its age starts again; a try with an
-	-- unknown outcome stays refused.
-	if age and valid(now) and valid(age.intake_ms) and age.intake_ms > now and age.ambiguous_ms == 0 then
-		age.intake_ms = now
+	-- The device clock was set back since the event was saved or tried: its ages
+	-- start again. A repeated try keeps its event ID, and an event counts once by
+	-- its ID; a dropped one is lost.
+	if age and valid(now) and valid(age.intake_ms) and valid(age.ambiguous_ms) then
+		age.intake_ms = math.min(age.intake_ms, now)
+		age.ambiguous_ms = math.min(age.ambiguous_ms, now)
 	end
 	return not age or age.expired or not valid(now) or not valid(age.intake_ms)
 		or age.intake_ms == 0 or age.intake_ms > now or now - age.intake_ms >= 7 * 86400000

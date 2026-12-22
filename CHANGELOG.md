@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+## v0.26.1
+
+- An event whose answer never came is sent again when the device clock was set
+  back in between two launches. It keeps its ID, so it counts once. Before, it was
+  deleted.
+
+- Crash reports can say when analytics consent is the reason the game
+  left out the player. A missing ID by itself still gives no reason.
+  Device non-objection recording requires server-side enablement.
+
+- Start with a single consent-checked session in the [quickstart](README.md).
+  The [full reference](docs/sdk-reference.md) retains the advanced integration details.
+
 ## v0.26.0
 
 - Events of a player who did not object wait for the service instead of being
