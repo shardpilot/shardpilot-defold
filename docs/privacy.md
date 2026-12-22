@@ -357,7 +357,7 @@ by the service on the stable event id). This spool:
 ## Consent-receipt outbox
 
 Optional notice provenance is three short identifiers, never notice text. The
-[per-call carrier](../README.md#privacy--consent) is captured with its decision
+[per-call carrier](sdk-reference.md#privacy--consent) is captured with its decision
 and retained through retry and reload; it is not mutable client configuration.
 A malformed tuple already on disk follows the existing unreadable-receipt hold,
 rather than being silently stripped and resent under the original retry key.

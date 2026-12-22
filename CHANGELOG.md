@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Start with a single consent-checked session in the [quickstart](README.md).
+  The [full reference](docs/sdk-reference.md) retains the advanced integration details.
+- Debug builds report a missing analytics choice, first confirmed delivery
+  and first refusal once per run. Release builds omit these messages.
+
 ## v0.25.0
 
 - Send the first admitted client event of each session on the next eligible
@@ -879,7 +884,7 @@ Names and calls change hard, with no aliases. Update host code as follows:
   `shardpilot.get_rejections()`. Without a diagnostics hook, emit bounded
   default warnings identifying rejected events. Rejection totals remain
   cumulative, terminal entries leave the retry spool, and Boolean `flush()`
-  behavior is unchanged. See [Batch verdicts](README.md#batch-verdicts).
+  behavior is unchanged. See [Batch verdicts](docs/sdk-reference.md#batch-verdicts).
 
 - **Typed ad verb: `track_ad_impression_revenue`.** The canonical
   `ad_impression_revenue` event (analytics.ad_impression_revenue.v1) on the

@@ -747,7 +747,7 @@ Unsealed applications are memory-only. `persist()` starts no network request and
 reports incomplete capture while they remain; sealed facts use the existing
 spool. An offline process exit can therefore lose unsealed applications. Consent
 denial purges both stages; re-grant needs a new explicit application. See the
-[README delivery contract](../README.md#consent-targeting-and-facts) for the
+[SDK delivery contract](sdk-reference.md#consent-targeting-and-facts) for the
 pinned inputs and diagnostics.
 
 Treat `nil` from the getters as the control experience — that is what your
@@ -890,7 +890,7 @@ This does not change the `schema_version` carried by each event envelope.
 Delivery is bounded by seven days from local event intake and fifteen minutes
 from the first potentially delivered HTTP attempt. Neither is configurable or
 renewed by retry. Missing, invalid or future stored clocks expire conservatively;
-older spool records without clocks are dropped. See [delivery age](../README.md#offline-durability-event-spool)
+older spool records without clocks are dropped. See [delivery age](sdk-reference.md#offline-durability-event-spool)
 for HTTP outcomes, persistence failures and the one-live-client-per-app contract.
 
 An analytics batch that receives `421` or a `404` without the typed ingest error
@@ -1027,7 +1027,7 @@ Per-event rejections are retained without opting into diagnostics. Set
 a configured hook replaces that channel while retention remains mandatory.
 The ring belongs to the client instance and clears on reinitialization; it is
 neither persisted nor retried. These additions are new in
-`v0.10.2`. See [Batch verdicts](../README.md#batch-verdicts) for the warning limits
+`v0.10.2`. See [Batch verdicts](sdk-reference.md#batch-verdicts) for the warning limits
 and how [`flush()`](#flush) answers such a batch.
 
 The optional `diagnostics` hook is invoked with each non-accepted ingest
