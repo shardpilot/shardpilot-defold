@@ -452,6 +452,17 @@ crash.init({
 })
 ```
 
+If your game leaves out the actor because the player has not agreed to
+analytics, return `nil, "no_analytics_consent"` from the crash client's
+`anonymous_id` callback. Omit the session ID as well. The current report
+then includes `"identity_withheld":"no_analytics_consent"`. Use plain
+`nil` for a missing ID when the reason is unknown.
+
+A failed callback, a previous launch's dump or a report with either ID
+carries no such reason. Setting the field on an event has no effect.
+The callback describes a choice your game already applied. It does not
+change analytics consent or enable crash collection.
+
 Use the **same** id your analytics client uses, or crashes and players will not
 join. A plain string works too, for a host that has one fixed id:
 `anonymous_id = "install-abc123"`.

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## v0.25.1
+
+- Crash reports can say when analytics consent is the reason the game
+  left out the player. A missing ID by itself still gives no reason.
+  Device non-objection recording requires server-side enablement.
+
 - Start with a single consent-checked session in the [quickstart](README.md).
   The [full reference](docs/sdk-reference.md) retains the advanced integration details.
 - Debug builds report a missing analytics choice, first confirmed delivery

@@ -34,6 +34,12 @@ ones as `session_capped`; see [the crash guide](crash.md). A `429` coded
 are still sent. An already initialized analytics facade still
 returns `already_initialized` before attempting replacement.
 
+For current crash reports, the optional `anonymous_id` callback can return
+`nil, "no_analytics_consent"` when analytics consent is the reason for
+omitting the player. Leave out the session ID too. See the
+[crash guide](crash.md) for the difference between an unknown ID and a
+deliberately omitted one.
+
 Constructors capture the table's raw entries once before validation or host
 hooks. Metatable-provided fields are absent; use explicit table entries for
 required options. Later changes to the caller's table do not change the captured
