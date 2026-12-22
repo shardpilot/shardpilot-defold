@@ -1272,6 +1272,7 @@ local function construct(config, normalized)
 		frame_seconds = 0,
 		initialized = true,
 	}, Client)
+	clock.follow(client)
 	client.promotions = promotions_runtime.new(client)
 	client:mirror_session()
 	-- The experiments subject id is loaded BEFORE any identity rewrite below:
@@ -1820,12 +1821,32 @@ local function construct(config, normalized)
 		-- service recorded of an earlier declaration.
 		storage.save_non_objection(normalized, nil)
 	end
+	-- Server-requested backpressure survives a relaunch: when the record
+	-- carries a still-future Retry-After deadline, seed the publish
+	-- deferral so the startup resend waits out the remaining window
+	-- (defer_publish's 24h clamp bounds wall-clock skew). An expired
+	-- deadline is dropped by the rewrite below.
+	local function restore_deadline(stored_deadline)
+		if type(stored_deadline) ~= "number" then return end
+		local remaining_ms = stored_deadline - clock.unix_ms()
+		if remaining_ms > 0 then
+			defer_publish(client, remaining_ms / 1000, true)
+			-- The server-owned deadline, for the same reason the write
+			-- side persists that one: this record only ever carries a
+			-- server Retry-After, and re-persisting the effective value
+			-- would let a client backoff armed later in this session
+			-- inherit the server's authority at the next relaunch.
+			client.spool_retry_after_ms = client.publish_server_retry_after_ms
+		end
+	end
 	if untouched and normalized.spool_enabled then
-		for _, event in ipairs((storage.load_spool(normalized))) do
+		local saved, stored_deadline = storage.load_spool(normalized)
+		for _, event in ipairs(saved) do
 			if analytics_retry.mark(event) and not analytics_retry.expired(event, clock.unix_ms()) then
 				waiting[#waiting + 1] = event
 			end
 		end
+		if #waiting > 0 then restore_deadline(stored_deadline) end
 	end
 	if #waiting > 0 and client:write_spool_record(waiting) then
 		client.non_objection_backlog = client.spool_record
@@ -1854,23 +1875,7 @@ local function construct(config, normalized)
 		client.declaration_spool_pending = spool_miss == "unreadable"
 		for _, event in ipairs(spooled) do client.delivery_clocks[event.event_id] = analytics_retry.get(event) end
 		local expired = client:expire_delivery_batch(spooled)
-		-- Server-requested backpressure survives a relaunch: when the record
-		-- carries a still-future Retry-After deadline, seed the publish
-		-- deferral so the startup resend waits out the remaining window
-		-- (defer_publish's 24h clamp bounds wall-clock skew). An expired
-		-- deadline is dropped by the rewrite below.
-		if #spooled > 0 and type(stored_deadline) == "number" then
-			local remaining_ms = stored_deadline - clock.unix_ms()
-			if remaining_ms > 0 then
-				defer_publish(client, remaining_ms / 1000, true)
-				-- The server-owned deadline, for the same reason the write
-				-- side persists that one: this record only ever carries a
-				-- server Retry-After, and re-persisting the effective value
-				-- would let a client backoff armed later in this session
-				-- inherit the server's authority at the next relaunch.
-				client.spool_retry_after_ms = client.publish_server_retry_after_ms
-			end
-		end
+		if #spooled > 0 then restore_deadline(stored_deadline) end
 		local mismatched = 0
 		if #spooled > 0 then
 			-- Mode B tokens are minted bound to the CURRENT anonymous ID. When a
@@ -4072,15 +4077,10 @@ function Client:enqueue_event(event_name, props, context, fact, host_event, opti
 	return true
 end
 
--- The waits of this launch and the ages of its events are kept as clock times.
--- When the player or the system sets the clock back, they move with it: a wait
--- of two seconds must not become a day, and no event may look sent tomorrow.
-function Client:follow_clock()
-	local now = clock.unix_ms()
-	local back = (self.clock_seen_ms or now) - now
-	self.clock_seen_ms = now
-	if back <= 0 then return end
-	for _, wait in ipairs({ "publish_retry_after_ms", "publish_server_retry_after_ms", "consent_retry_after_ms" }) do
+-- The device clock was set back by this much (clock.follow).
+function Client:shift_times(back)
+	for _, wait in ipairs({ "publish_retry_after_ms", "publish_server_retry_after_ms", "consent_retry_after_ms",
+		"spool_retry_after_ms" }) do
 		if self[wait] then self[wait] = self[wait] - back end
 	end
 	for _, age in pairs(self.delivery_clocks) do analytics_retry.shift(age, back) end
@@ -4092,7 +4092,6 @@ function Client:follow_clock()
 end
 
 function Client:update(dt)
-	if self.initialized then self:follow_clock() end
 	play.tick(self)
 	feedback.tick(self)
 	purchase.poll(self)
