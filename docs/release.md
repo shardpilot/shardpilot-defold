@@ -42,6 +42,9 @@ On a device without earlier data, declare a player who did not object and start 
 session in the same moment. The service must accept `app.session_started`.
 Device non-objection recording requires server-side enablement.
 
+Decline analytics, set the device clock back one day and consent. The next events must
+arrive. Repeat in the other order: nothing may arrive, also after a restart.
+
 ## v0.26.1 release notes
 
 Send a batch whose answer never arrives, end the game and start it again an hour later,
