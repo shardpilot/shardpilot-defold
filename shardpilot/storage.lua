@@ -2505,20 +2505,19 @@ function M.clear_withdrawn_facts(scope)
 end
 
 -- The mark of the last non-objection declaration the service recorded, or nil.
+-- The second value is false when the file could not be read.
 local non_objection_memory = {}
 function M.load_non_objection(scope)
 	local ns = spool_namespace(scope)
 	local path = save_path(ns, "non-objection")
-	local record = non_objection_memory[ns]
-	if path then
-		local ok, loaded = pcall(sys.load, path)
-		record = ok and loaded or nil
-	end
-	return type(record) == "table" and type(record.mark) == "string" and record.mark or nil
+	local ok, record = true, non_objection_memory[ns]
+	if path then ok, record = pcall(sys.load, path) end
+	return ok and type(record) == "table" and type(record.mark) == "string" and record.mark or nil, ok
 end
 
 function M.save_non_objection(scope, mark)
-	if M.load_non_objection(scope) == mark then return true end
+	local saved, readable = M.load_non_objection(scope)
+	if readable and saved == mark then return true end
 	local ns = spool_namespace(scope)
 	local record = { mark = mark }
 	local path = save_path(ns, "non-objection")

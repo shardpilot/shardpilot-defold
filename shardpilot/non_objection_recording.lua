@@ -83,6 +83,14 @@ function M.revoke(client, keep_saved)
 	if client.consent_state ~= "granted" then client:discard_non_objection_events(keep_saved) end
 end
 
+-- The service refused the declaration, or the player is not eligible: its record
+-- is forgotten and what waited goes, events an earlier launch saved included.
+local function refused(client)
+	storage.save_non_objection(client.config, nil)
+	M.revoke(client)
+	if client.non_objection_backlog and client.consent_state ~= "granted" then client:discard_non_objection_events() end
+end
+
 function M.admitted(client)
 	local admission = client.non_objection_admission
 	return admission ~= nil and eligible(client, admission, true)
@@ -166,7 +174,7 @@ function M.record(client, record, callback)
 		generation = generation,
 		deadline_ms = clock.unix_ms() + client.config.http_timeout_seconds * 1000 }
 	if not eligible(client, operation) then
-		M.revoke(client)
+		refused(client)
 		return refuse("non_objection_ineligible")
 	end
 	client.non_objection = operation
@@ -255,8 +263,7 @@ function M.send(client, receipt)
 				end
 				storage.save_non_objection(client.config, admission.mark)
 			elseif not ok then
-				storage.save_non_objection(client.config, nil)
-				M.revoke(client)
+				refused(client)
 			end
 			client:remove_consent_receipt(receipt.idempotency_key)
 			finish(client, operation, ok, err, acknowledgement)

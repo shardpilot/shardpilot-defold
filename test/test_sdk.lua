@@ -18869,6 +18869,36 @@ end)()
 			assert_equal(encode_value(stored_spool_record(stores) or {}):find("launch_one", 1, true) ~= nil, who == "player-1")
 		end)
 	end
+	for _, order in ipairs({ "persist", "flush, persist", "persist, flush" }) do
+		scene("another player's grant ends what waited and keeps the fresh events: " .. order, function(start, answer, held, stores)
+			local options = { spool_enabled = true, flush_interval_seconds = 9999, anonymous_id = "player-1" }
+			local h, c = public_client(config_mode_a(options)); start(h, record(publishable)); assert_true(h:track("launch_one")); assert_true(h:persist()); c:finish_teardown(); storage.reset()
+			options.anonymous_id = "player-2"; h, c = public_client(config_mode_a(options)); local before = #requests
+			assert_true(h:set_consent(true)); assert_true(h:track("fresh_event"))
+			for step in order:gmatch("%a+") do h[step](h) end
+			local saved = encode_value(stored_spool_record(stores) or {})
+			assert_not_contains(saved, "launch_one"); assert_contains(saved, "fresh_event", "a fresh event of the granting player stays on disk")
+			answer(before + 1, 200, '{"recorded":true}'); h:flush()
+			local body = ""; for i = before + 1, #requests do body = body .. requests[i].body end
+			assert_contains(body, "fresh_event"); assert_not_contains(body, "launch_one")
+		end)
+	end
+	scene("a record that cannot be read is still cleared by a denial", function(start, answer)
+		local options = { spool_enabled = true, flush_interval_seconds = 9999, anonymous_id = "player-1" }
+		local h, c = public_client(config(options)); start(h); answer(1); assert_true(storage.load_non_objection(c.config) ~= nil)
+		local load = sys.load
+		sys.load = function(path) if path:find("non-objection", 1, true) then error("synthetic read refusal") end return load(path) end
+		local ok, err = pcall(h.set_consent, h, false); sys.load = load; assert_true(ok, err)
+		assert_equal(storage.load_non_objection(c.config), nil)
+	end)
+	scene("an ineligible player ends what an earlier launch saved", function(start, answer, held, stores)
+		local options = { spool_enabled = true, flush_interval_seconds = 9999, anonymous_id = "player-1" }
+		local h, c = public_client(config(options)); start(h); answer(1); assert_true(h:track("launch_one")); assert_true(h:persist()); c:finish_teardown(); storage.reset()
+		h, c = public_client(config(options)); assert_contains(encode_value(stored_spool_record(stores)), "launch_one"); assert_true(storage.load_non_objection(c.config) ~= nil)
+		c.outbox_write_held = function() return true end
+		local calls, accepted, code = start(h); assert_equal(accepted, false); assert_equal(code, "non_objection_ineligible"); settled(calls, false, code)
+		assert_not_contains(encode_value(stored_spool_record(stores) or {}), "launch_one"); assert_equal(storage.load_non_objection(c.config), nil)
+	end)
 	for _, change in ipairs({ "denial", "minor", "stored denial", "environment" }) do
 		scene("a recorded declaration ends with the choice: " .. change, function(start, answer)
 			local options = { spool_enabled = true, flush_interval_seconds = 9999, anonymous_id = "player-1" }

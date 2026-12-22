@@ -2577,11 +2577,16 @@ function Client:release_saved_events()
 	self.non_objection_backlog = nil
 	local kept = {}
 	for _, event in ipairs(saved) do
-		if non_objection_recording.releases(self, analytics_retry.mark(event)) then kept[#kept + 1] = event end
+		if non_objection_recording.releases(self, analytics_retry.mark(event)) then
+			kept[#kept + 1] = event
+		else
+			self.spool_settled[event.event_id] = true
+		end
 	end
 	if #kept < #saved then
+		-- Only the ended events leave the record: it may hold newer ones by now.
 		self.stats.dropped = self.stats.dropped + #saved - #kept
-		if not self:write_spool_record(kept) then self.spool_rewrite_pending = true end
+		self:write_spool_record(self.spool_record)
 	end
 	self:resend_spooled(kept)
 end
@@ -3144,6 +3149,7 @@ function Client:set_consent(decision, notice)
 	self.consent_denial_record_pending = (not granted) and not persisted
 	self.consent_denial_marker_pending = (not granted) and not marker_durable
 	local receipt_safe = self:send_consent_decision(captured_notice)
+	if granted then self:release_saved_events() end
 	if not purged then
 		-- The denial applied, but the durable spool purge
 		-- failed: previously spooled envelopes are still on disk. Calling
