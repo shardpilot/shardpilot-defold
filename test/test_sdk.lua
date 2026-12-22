@@ -8063,6 +8063,54 @@ end
 
 local tests = {
 	function()
+		local old_info, old_print = sys.get_engine_info, print
+		local function run(debug_build, rejected)
+			reset()
+			storage.reset()
+			local lines = {}
+			sys.get_engine_info = function() return { is_debug = debug_build } end
+			print = function(line) lines[#lines + 1] = line end
+			local core = require("test.inspect_client").wrap(dofile("shardpilot/client.lua"))
+			local c = assert(core.new(config()))
+			assert_equal(c:track("no_choice"), false)
+			assert_equal(c:session_start(), false)
+			assert_equal(#requests, 0)
+			assert_true(c:shutdown())
+			for i = 1, 4 do
+				reset()
+				storage.reset()
+				seed_granted_consent()
+				-- Route the separate per-event diagnostics to the host.
+				local sender = assert(core.new(config({ diagnostics = function() end })))
+				if rejected then
+					next_status = 202
+					next_response_body = '{"accepted":0,"rejected":1,"events":[{"status":"rejected","code":"private_input"}]}'
+				elseif i <= 2 then
+					next_status = 400
+					next_response_body = '{"error":{"code":"validation_failed","message":"private details"}}'
+				else
+					next_response_body = '{"accepted":1,"rejected":0,"duplicates":0}'
+				end
+				assert_true(sender:track("first"))
+				sender:flush()
+				sender:shutdown()
+			end
+			sys.get_engine_info, print = old_info, old_print
+			storage.reset()
+			return lines
+		end
+		assert_equal(#run(false), 0)
+		assert_equal(#run("true"), 0)
+		local rejected = run(true, true)
+		assert_equal(#rejected, 2, "a rejected event in a 202 is never a connection confirmation")
+		assert_equal(rejected[2], "ShardPilot was refused (202, request_refused): check the SDK key and the environment develop.")
+		local lines = run(true)
+		assert_equal(#lines, 3, "one line per debug outcome across clients")
+		assert_true(lines[1]:find("no analytics choice was made", 1, true) ~= nil)
+		assert_equal(lines[2], "ShardPilot was refused (400, validation_failed): check the SDK key and the environment develop.")
+		assert_equal(lines[3], "ShardPilot is connected: the first events reached app-example, develop.")
+	end,
+	function()
 		for _, explicit in ipairs({ true, false }) do
 			reset()
 			storage.reset()

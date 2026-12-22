@@ -12,6 +12,7 @@ local header_identity = require "shardpilot.header_identity"
 local id = require "shardpilot.id"
 local random = require "shardpilot.random"
 local platform = require "shardpilot.platform"
+local editor_message = require("shardpilot.editor_messages").new()
 local play = require "shardpilot.play_install"
 local promotions_actions = require "shardpilot.promotions_actions"
 local promotions_runtime = require "shardpilot.promotions_runtime"
@@ -3842,6 +3843,7 @@ function Client:enqueue_event(event_name, props, context, fact, host_event, opti
 	-- Experiment facts still require a grant.
 	if not self:analytics_admitted() or (self.consent_state ~= "granted"
 		and (event_name == "experiment_exposure" or event_name == "experiment_outcome")) then
+		if editor_message and self.consent_state == "unknown" then editor_message("choice", self.config) end
 		return self:_record_refusal("consent_unknown", fact)
 	end
 	local admission_basis = self.consent_state == "granted" and "consent" or "advisory_non_objection"
@@ -4501,7 +4503,7 @@ end
 -- treated as full per-event success.
 -- "duplicate" is terminal, not retryable: the batch is already cleared by the
 -- success path, so nothing is re-sent here.
-function Client:apply_batch_response(body, batch_count)
+function Client:apply_batch_response(body, batch_count, http_status)
 	local decoded = decode_body(body)
 	if not decoded then
 		-- No parseable body (or no decoder in this runtime): fall back to the
@@ -4512,6 +4514,14 @@ function Client:apply_batch_response(body, batch_count)
 	local accepted = to_count(decoded.accepted)
 	local rejected = to_count(decoded.rejected)
 	local duplicates = to_count(decoded.duplicates)
+	if editor_message then
+		if accepted > 0 then
+			editor_message("connected", self.config)
+		elseif rejected > 0 then
+			local first = type(decoded.events) == "table" and decoded.events[1]
+			editor_message("refused", self.config, http_status, type(first) == "table" and first.code)
+		end
+	end
 	self.stats.accepted = self.stats.accepted + accepted
 	self.stats.rejected = self.stats.rejected + rejected
 	self.stats.duplicates = self.stats.duplicates + duplicates
@@ -4551,6 +4561,9 @@ function Client:apply_error_envelope(err, response)
 	local body = type(response) == "table" and response.response or nil
 	local decoded = decode_body(body)
 	local error_obj = decoded and decoded.error
+	if editor_message and type(response) == "table" then
+		editor_message("refused", self.config, response.status, type(error_obj) == "table" and error_obj.code)
+	end
 	if type(error_obj) ~= "table" then
 		return
 	end
@@ -6929,7 +6942,7 @@ function Client:start_publish_batch(automatic)
 			-- silently counted as accepted. Duplicates are terminal; the batch
 			-- is cleared here either way and never re-sent.
 			local body = type(response) == "table" and response.response or nil
-			self:apply_batch_response(body, batch_count)
+			self:apply_batch_response(body, batch_count, type(response) == "table" and response.status)
 			if events.spool_origin then
 				self.stats.spool_resent = self.stats.spool_resent + batch_count
 			end

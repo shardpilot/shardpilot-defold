@@ -54,6 +54,7 @@ package.path = "./?.lua;./?/init.lua;" .. package.path
 local EXAMPLE = "examples/minimal/main.script"
 local DOCUMENTS = {
 	"README.md",
+	"docs/sdk-reference.md",
 	".claude/skills/shardpilot-defold-integration/SKILL.md",
 }
 
