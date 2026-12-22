@@ -87,7 +87,7 @@ not select the SDK's HTTP transport. A non-string value returns
   -- Session idle defaults. Both values are positive, finite seconds.
   foreground_idle_timeout_seconds = 1800,
   session_timeout_seconds = 30, -- when the host forwards window events
-  http_timeout_seconds = 2,
+  http_timeout_seconds = 15,
   -- Offline event spool (durable, per app). See "Offline event spool" below.
   spool_enabled = true,
   spool_max_events = 500,
@@ -1126,22 +1126,26 @@ requires server enablement, a matching server-resolved `SOFT_OPT_OUT` country,
 and the workspace owner’s active acceptance. A publishable-key `401` settles
 the callback with `unauthorized` and removes the receipt; token providers retain
 refresh-and-retry behavior. The operation uses
-`http_timeout_seconds` as its deadline, including waiting for a token or an older
-receipt. Keep calling `update`; updates, dispatch points and network callbacks
-check the deadline and settle it. A transient retry retains its body/time/key. The callback
-runs once; terminal server refusal or invalid ACK closes this record. The basis
-opens future ordinary analytics only after the current operation's valid ACK.
-A new eligibility attempt, identity/notice/scope change, denial or completed
-teardown cannot inherit an older ACK. `get_consent_state()` stays unknown.
+`http_timeout_seconds` as the deadline of its callback, including waiting for a
+token or an older receipt. Keep calling `update`; updates, dispatch points and
+network callbacks check the deadline and settle it. The callback runs once. After
+a timeout or another retryable answer the recording goes on by itself: a transient
+retry retains its body/time/key. A terminal server refusal or invalid ACK closes
+this record. `get_consent_state()` stays unknown.
 
-`spool_enabled` applies to explicitly granted analytics only. Basis events stay
-memory-only and may be lost on crash or kill. While this is the active basis,
-`persist()` with the spool enabled returns `false, "non_objection_memory_only"` rather than claiming
-durable capture. An explicit grant enables the normal spool behavior. Receipt durability remains
-independent of the event spool; restored records park until a fresh matching
-host call. Bounded shutdown rejects new host activity while draining previously
-admitted work within its deadline. After relaunch a fresh host call and ACK are
-required. Use `track_ad_impression_revenue` after an explicit analytics grant
-or a valid current ACK. A refusal or a new recording discards pending revenue
-from the old recording. Experiments, remote-config targeting and diagnostics
-retain their existing controls.
+Ordinary events are taken from the call on. They wait, and nothing is sent, until
+the service has recorded the declaration; then they leave in order with their own
+times. A terminal refusal, a denial, another identity or a different declaration
+deletes them. Calling again with the same declaration keeps them.
+
+With `spool_enabled` the waiting events survive the end of the game, within the
+same limits as other offline events. The next launch keeps them until the host
+makes the same declaration for the same player, or that player grants consent;
+anything else deletes them. Where the service recorded the same declaration in an
+earlier launch, events leave at once while the new receipt is on its way. Receipt
+durability remains independent of the event spool; restored records park until a
+fresh matching host call. Bounded shutdown does not wait for a receipt that cannot
+come any more: the events are saved and it reports `pending`. Use
+`track_ad_impression_revenue` after an explicit analytics grant or a current
+declaration. Experiments, remote-config targeting and diagnostics retain their
+existing controls.

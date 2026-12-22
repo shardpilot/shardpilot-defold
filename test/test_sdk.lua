@@ -18371,6 +18371,7 @@ end)()
 		local ok, err = pcall(run, start, answer, held, stores)
 		storage.reset(); restore(); socket, http.request = previous_socket, previous_request
 		clock.iso_utc, ids.uuid_v7 = previous_iso, previous_uuid
+		clock.learn(clock.unix_ms() / 1000)
 		print("non-objection recording " .. name .. ": " .. (ok and "PASS" or "FAIL: " .. tostring(err)))
 		if ok then passed = passed + 1 else failures[#failures + 1] = name .. ": " .. tostring(err) end
 	end
@@ -18395,6 +18396,48 @@ end)()
 		assert_equal(type(require("shardpilot.sdk").record_non_objection), "function")
 		assert_equal(#c.consent_outbox, 0)
 	end)
+	-- One launch of a player whose device clock is wrong: the policy answer, the
+	-- receipt, the token and the first event. v0.22.2 to v0.25.0 refuse the
+	-- answer when the clock is five minutes ahead, and nothing after it runs.
+	local policy_file = assert(io.open("test/golden/consent-policy-resolved-advisory.json", "rb"))
+	local policy_body = policy_file:read("*a"); policy_file:close()
+	local served, dated = 1789905600, { date = "Sun, 20 Sep 2026 12:00:00 GMT" }
+	for _, case in ipairs({ { "right", 0 }, { "10 minutes ahead", 600 }, { "1 day ahead", 86400 }, { "1 year ahead", 31536000 },
+		{ "10 minutes behind", -600 }, { "1 day behind", -86400 } }) do
+		for _, refused in ipairs({ false, true }) do
+			scene("device clock " .. case[1] .. (refused and ", analytics refused" or ""), function(start, answer, held)
+				socket.now = served + case[2]
+				local function reply(status, body) held[#held](nil, nil, { status = status, response = body, headers = dated }) end
+				local decision
+				require("shardpilot.consent_policy").prepare({ app_url = "https://policy.example", workspace_key = "ws_1",
+					app_key = "app_1", environment_key = "env_1", app_version = "1.2.3", locale = "en-GB", platform = "windows",
+					advisory = true }, function(value) decision = value end)
+				reply(200, policy_body)
+				assert_equal(decision.reason, "plan_unsigned"); assert_equal(decision.advisory.estimate, "SOFT_OPT_OUT")
+				local mints = 0
+				local c = new(config({ flush_interval_seconds = 9999, token_provider = function(cb)
+					mints = mints + 1; cb("token", (served + 300) * 1000)
+				end }))
+				local value = record(); value.advisory.matrix = decision.advisory.matrix
+				value.advisory.row_id, value.advisory.jurisdiction = decision.advisory.row_id, decision.advisory.jurisdiction
+				if refused then
+					assert_true(c:set_consent(false)); reply(200, '{"recorded":true}')
+					local before = #requests
+					local _, ok = start(c, value); assert_equal(ok, false, "a refusal is not reopened")
+					c:track("unheard"); c:flush(); assert_equal(#requests, before)
+					return
+				end
+				local calls = start(c, value); reply(200, bundle.golden.response); settled(calls, true)
+				for i = 1, 3 do
+					assert_true(c:track("heard")); c:flush(); assert_true(requests[#requests].url:find("/v1/events:batch", 1, true) ~= nil)
+					reply(202, '{"accepted":1}')
+				end
+				assert_equal(#requests, 5); assert_equal(mints, 1, "a token of the server's time is minted once")
+				socket.now = socket.now + 250; assert_true(c:track("later")); c:flush()
+				assert_equal(mints, 2, "and replaced before the server ends it")
+			end)
+		end
+	end
 	for _, mode in ipairs({ "failed mint", "dual failed mint" }) do
 		scene(mode .. " cannot use a publishable fallback", function(start)
 			local mints = 0
@@ -18482,23 +18525,24 @@ end)()
 			assert_equal(c.consent_state, "unknown"); assert_equal(c:snapshot().consent_recorded, 0)
 		end)
 	end
-	scene("deadline crossing during a synchronous mint sends nothing", function(start)
+	scene("a synchronous mint that takes too long answers the host and still sends the receipt", function(start, answer)
 		local c = new(config({ token_provider = function(cb) socket.now = socket.now + 3; cb("client-token-placeholder") end }))
 		local calls, ok, code = start(c)
-		assert_true(ok, code); settled(calls, false, "non_objection_timeout"); assert_equal(#requests, 0)
+		assert_true(ok, code); settled(calls, false, "non_objection_timeout"); assert_equal(#requests, 1)
+		answer(1); settled(calls, false, "non_objection_timeout"); assert_true(c.non_objection_admission.acknowledged)
 	end)
-	scene("asynchronous mint cannot dispatch after deadline", function(start)
+	scene("an asynchronous mint after the deadline still sends the receipt", function(start)
 		local mint
 		local c = new(config({ token_provider = function(cb) mint = cb end }))
 		local calls = start(c); assert_true(mint ~= nil); socket.now = socket.now + 3; c:update(0)
 		settled(calls, false, "non_objection_timeout"); mint("client-token-placeholder"); c:try_send_consent_outbox()
-		assert_equal(#requests, 0)
+		assert_equal(#requests, 1)
 	end)
-	scene("encoding deadline is checked before the real POST", function(start)
+	scene("a slow encoder answers the host and still sends the receipt", function(start)
 		local c, encode = new(), json.encode
 		json.encode = function(value) local encoded = encode(value); if value.admission_basis then socket.now = socket.now + 3 end; return encoded end
 		local ok, calls = pcall(start, c); json.encode = encode
-		assert_true(ok, calls); settled(calls, false, "non_objection_timeout"); assert_equal(#requests, 0)
+		assert_true(ok, calls); settled(calls, false, "non_objection_timeout"); assert_equal(#requests, 1)
 	end)
 	scene("completion reentrancy and duplicate transport answers", function(start, answer)
 		local c, calls, between = new(), {}, nil
@@ -18507,7 +18551,7 @@ end)()
 			between = { c:track("between_ack_episodes") }
 		end))
 		answer(1); assert_equal(#requests, 2); answer(1); assert_equal(#calls, 1)
-		assert_equal(between[1], false); assert_equal(between[2], "consent_unknown")
+		assert_equal(between[1], true, "the same declaration goes on with the same events")
 		answer(2); assert_equal(#calls, 2); assert_equal(calls[1], true); assert_equal(calls[2], true)
 	end)
 	scene("historic anonymous records never use the dual-mode key", function(start)
@@ -18643,10 +18687,10 @@ end)()
 			assert_equal(requests[1].method, bundle.method); assert_contains(requests[1].url, bundle.path)
 			assert_equal(requests[1].headers.Authorization, "Bearer sp_ingest_publishable_key")
 			assert_equal(encode_value(json_decode(requests[1].body)), encode_value(golden))
-			assert_equal(h:track("before_device_ack"), false); assert_equal(#calls, 0)
+			assert_true(h:track("before_device_ack")); h:flush(); assert_equal(#requests, 1, "it waits for the answer"); assert_equal(#calls, 0)
 			answer(1); settled(calls, true); assert_equal(h:get_consent_state(), "unknown")
 			assert_equal(c:snapshot().consent_recorded, 0); assert_true(h:track("after_device_ack"))
-			local durable, code = h:persist(); assert_equal(durable, false); assert_equal(code, "non_objection_memory_only")
+			assert_true(h:persist())
 			assert_true(h:track_ad_impression_revenue("impression", "network", 1, "USD"))
 			assert_true(h:flush(2)); assert_equal(#requests, 2)
 			assert_contains(requests[2].body, '"event_name":"ad_impression_revenue"')
@@ -18721,18 +18765,20 @@ end)()
 		assert_equal(h:track("late_device_ack"), false); assert_equal(c.non_objection_admission, nil)
 		assert_equal(json_decode(requests[2].body).categories.analytics, false)
 	end)
-	scene("public ACK precedes ordinary creation and delivery", function(start, answer)
+	scene("the declaration opens ordinary analytics and its answer delivers it", function(start, answer)
 		local h, c = public_client(); local calls, from_callback = {}, nil
+		local ok, code = h:track("before_declaration"); assert_equal(ok, false); assert_equal(code, "consent_unknown")
+		assert_equal(h:session_start(), false); h:observe_ping_ms(100); h:observe_disconnect("before"); h:update(1)
+		assert_equal(c:snapshot().enqueued, 0); assert_equal(c.session, nil); assert_equal(#requests, 0)
+		assert_equal(#c.perf.frames, 0); assert_equal(#c.network.pings, 0); assert_equal(c.network.disconnect_count, 0)
 		assert_true(h:record_non_objection(record(), function(value, err)
 			calls[#calls + 1] = { value, err }; if value then from_callback = h:track("in_ack_callback") end
 		end))
-		local ok, code = h:track("before_ack"); assert_equal(ok, false); assert_equal(code, "consent_unknown")
-		assert_equal(h:session_start(), false); h:observe_ping_ms(100); h:observe_disconnect("before"); h:update(1)
-		assert_equal(c:snapshot().enqueued, 0); assert_equal(c.session, nil); assert_equal(#requests, 1)
-		assert_equal(#c.perf.frames, 0); assert_equal(#c.network.pings, 0); assert_equal(c.network.disconnect_count, 0)
+		assert_true(h:track("before_ack")); for _ = 1, 5 do h:update(1) end
+		assert_equal(#requests, 1, "nothing but the declaration leaves before the answer")
 		answer(1); settled(calls, true); assert_true(from_callback); assert_true(h:track("after_ack")); assert_equal(h:get_consent_state(), "unknown")
 		h:observe_ping_ms(50); h:observe_disconnect("after"); h:update(0.1)
-		assert_equal(#c.perf.frames, 1); assert_equal(#c.network.pings, 1); assert_equal(c.network.disconnect_count, 1)
+		assert_equal(#c.perf.frames, 6, "five frames while waiting and one after"); assert_equal(#c.network.pings, 1); assert_equal(c.network.disconnect_count, 1)
 		assert_equal(c:snapshot().consent_recorded, 0); assert_equal((storage.load(c.config) or {}).consent_analytics, nil)
 		local delivered = {}; assert_true(h:flush(2, function(value, err) delivered[#delivered + 1] = { value, err } end))
 		assert_equal(#requests, 2); event_ack(answer, 2); h:update(0)
@@ -18754,15 +18800,198 @@ end)()
 		assert_equal(api.track("after_close"), false); assert_equal(api.get_consent_state(), "unknown")
 		assert_true(sdk.init(config())); assert_equal(api.track("relaunch_without_ack"), false); assert_equal(#requests, 2); api.shutdown()
 	end)
-	scene("basis events never spool without a grant", function(start, answer, held, stores)
+	scene("events of a declaration are saved without a grant, and a denial deletes them", function(start, answer, held, stores)
 		local h, c = public_client(config({ spool_enabled = true, flush_interval_seconds = 9999 }))
-		start(h); answer(1); assert_true(h:track("basis_memory_probe"))
-		local stored, reason = h:persist(); assert_equal(stored, false); assert_equal(reason, "non_objection_memory_only")
-		assert_not_contains(encode_value(stored_spool_record(stores) or {}), "basis_memory_probe")
-		assert_true(h:set_consent(true)); assert_true(h:track("grant_spool_control")); assert_equal(h:persist(), false)
-		assert_not_contains(encode_value(stored_spool_record(stores) or {}), "basis_memory_probe")
-		assert_contains(encode_value(stored_spool_record(stores)), "grant_spool_control", "same store can retain granted events")
-		assert_equal(h:get_consent_state(), "granted")
+		start(h); assert_true(h:track("saved_while_waiting")); assert_true(h:persist())
+		assert_contains(encode_value(stored_spool_record(stores)), "saved_while_waiting")
+		assert_true(h:set_consent(false)); assert_not_contains(encode_value(stored_spool_record(stores) or {}), "saved_while_waiting")
+		answer(1); h:update(1); for _, request in ipairs(requests) do assert_not_contains(request.body, "saved_while_waiting") end
+	end)
+	-- Launch 1 declares and gets no answer. What it saved belongs to that
+	-- declaration and that player.
+	for _, next_launch in ipairs({ "same", "other", "player", "refuses", "grants", "player grants", "undeclared" }) do
+		scene("a wait survives the end of the game: " .. next_launch, function(start, answer, held, stores)
+			local options = { spool_enabled = true, flush_interval_seconds = 9999, anonymous_id = "player-1" }
+			local h, c = public_client(config(options))
+			start(h); assert_true(h:track("launch_one_a")); socket.now = socket.now + 1; assert_true(h:track("launch_one_b"))
+			local saved = {}; for i, event in ipairs(c.queue.items) do saved[i] = { event.event_id, event.event_ts } end
+			assert_equal(select(2, c:flush()), "consent_receipt_pending"); assert_equal(#requests, 1)
+			local closed = {}; h:shutdown(2, function(value, code) closed[#closed + 1] = { value, code } end)
+			settled(closed, false, "pending"); local receipt = requests[1].body
+			assert_contains(encode_value(stored_spool_record(stores)), "launch_one_b")
+
+			socket.now = socket.now + 3600; storage.reset(); local before = #requests
+			if next_launch:find("player", 1, true) then options.anonymous_id = "player-2" end
+			h, c = public_client(config(options)); assert_equal(h:track("before_declaration"), false); h:flush(); h:update(1)
+			assert_equal(#requests, before); assert_contains(encode_value(stored_spool_record(stores)), "launch_one_a", "it waits for this launch's declaration")
+			if next_launch == "undeclared" then return end
+			if next_launch == "refuses" then assert_true(h:set_consent(false)); answer(#requests, 200, '{"recorded":true}')
+			elseif next_launch:find("grants", 1, true) then assert_true(h:set_consent(true)); answer(#requests, 200, '{"recorded":true}')
+			else
+				local value = record(); if next_launch == "other" then value.notice_version = "notice-2" end
+				local calls = start(h, value); assert_equal(#requests, before + 1)
+				assert_equal(requests[#requests].body == receipt, next_launch == "same", "the same receipt keeps the time of the first declaration")
+				assert_true(h:track("launch_two")); h:flush(); assert_equal(#requests, before + 1)
+				answer(#requests); settled(calls, true)
+			end
+			local sent = {}
+			for _ = 1, 4 do
+				local count = #requests; h:update(1); h:flush()
+				if #requests == count then break end
+				for _, event in ipairs(json_decode(requests[#requests].body).events or {}) do sent[#sent + 1] = event end
+				event_ack(answer, #requests)
+			end
+			local names, expected = {}, {}
+			for _, event in ipairs(sent) do
+				if event.event_name ~= "perf_summary" then names[#names + 1] = event.event_name end
+			end
+			if next_launch == "same" or next_launch == "grants" then expected = { "launch_one_a", "launch_one_b", "app.session_ended" } end
+			if next_launch == "same" or next_launch == "other" or next_launch == "player" then expected[#expected + 1] = "launch_two" end
+			assert_equal(table.concat(names, ","), table.concat(expected, ","))
+			for i = 1, expected[1] == "launch_one_a" and 2 or 0 do
+				assert_equal(sent[i].event_id, saved[i][1]); assert_equal(sent[i].event_ts, saved[i][2], "its true time")
+			end
+			h:update(1); assert_not_contains(encode_value(stored_spool_record(stores) or {}), "launch_one")
+		end)
+	end
+	for _, who in ipairs({ "player-1", "player-2" }) do
+		scene("a grant stored before the launch covers only its own player: " .. who, function(start, answer, held, stores)
+			local options = { spool_enabled = true, flush_interval_seconds = 9999, anonymous_id = "player-1" }
+			local h, c = public_client(config_mode_a(options)); start(h, record(publishable)); assert_true(h:track("launch_one")); assert_true(h:persist()); c:finish_teardown(); storage.reset()
+			local saved = encode_value(stored_spool_record(stores)); assert_contains(saved, "launch_one")
+			options.anonymous_id, options.spool_enabled = who, false
+			local kept, path = stored_spool_record(stores); h, c = public_client(config_mode_a(options)); assert_true(h:set_consent(true)); answer(#requests, 200, '{"recorded":true}')
+			c:finish_teardown(); storage.reset(); stores[path] = kept
+			options.spool_enabled = true; h, c = public_client(config_mode_a(options)); assert_equal(h:get_consent_state(), "granted")
+			local before = #requests; assert_true(h:track("launch_two")); h:flush(); h:update(1)
+			local body = ""; for i = before + 1, #requests do body = body .. requests[i].body end
+			assert_equal(body:find("launch_one", 1, true) ~= nil, who == "player-1")
+			assert_equal(encode_value(stored_spool_record(stores) or {}):find("launch_one", 1, true) ~= nil, who == "player-1")
+		end)
+	end
+	for _, order in ipairs({ "persist", "flush, persist", "persist, flush" }) do
+		scene("another player's grant ends what waited and keeps the fresh events: " .. order, function(start, answer, held, stores)
+			local options = { spool_enabled = true, flush_interval_seconds = 9999, anonymous_id = "player-1" }
+			local h, c = public_client(config_mode_a(options)); start(h, record(publishable)); assert_true(h:track("launch_one")); assert_true(h:persist()); c:finish_teardown(); storage.reset()
+			options.anonymous_id = "player-2"; h, c = public_client(config_mode_a(options)); local before = #requests
+			assert_true(h:set_consent(true)); assert_true(h:track("fresh_event"))
+			for step in order:gmatch("%a+") do h[step](h) end
+			local saved = encode_value(stored_spool_record(stores) or {})
+			assert_not_contains(saved, "launch_one"); assert_contains(saved, "fresh_event", "a fresh event of the granting player stays on disk")
+			answer(before + 1, 200, '{"recorded":true}'); h:flush()
+			local body = ""; for i = before + 1, #requests do body = body .. requests[i].body end
+			assert_contains(body, "fresh_event"); assert_not_contains(body, "launch_one")
+		end)
+	end
+	scene("a record that cannot be read is still cleared by a denial", function(start, answer)
+		local options = { spool_enabled = true, flush_interval_seconds = 9999, anonymous_id = "player-1" }
+		local h, c = public_client(config(options)); start(h); answer(1); assert_true(storage.load_non_objection(c.config) ~= nil)
+		local load = sys.load
+		sys.load = function(path) if path:find("non-objection", 1, true) then error("synthetic read refusal") end return load(path) end
+		local ok, err = pcall(h.set_consent, h, false); sys.load = load; assert_true(ok, err)
+		assert_equal(storage.load_non_objection(c.config), nil)
+	end)
+	scene("an ineligible player ends what an earlier launch saved", function(start, answer, held, stores)
+		local options = { spool_enabled = true, flush_interval_seconds = 9999, anonymous_id = "player-1" }
+		local h, c = public_client(config(options)); start(h); answer(1); assert_true(h:track("launch_one")); assert_true(h:persist()); c:finish_teardown(); storage.reset()
+		h, c = public_client(config(options)); assert_contains(encode_value(stored_spool_record(stores)), "launch_one"); assert_true(storage.load_non_objection(c.config) ~= nil)
+		c.outbox_write_held = function() return true end
+		local calls, accepted, code = start(h); assert_equal(accepted, false); assert_equal(code, "non_objection_ineligible"); settled(calls, false, code)
+		assert_not_contains(encode_value(stored_spool_record(stores) or {}), "launch_one"); assert_equal(storage.load_non_objection(c.config), nil)
+	end)
+	for _, change in ipairs({ "denial", "minor", "stored denial", "environment" }) do
+		scene("a recorded declaration ends with the choice: " .. change, function(start, answer)
+			local options = { spool_enabled = true, flush_interval_seconds = 9999, anonymous_id = "player-1" }
+			local h, c = public_client(config(options)); start(h); answer(1); assert_true(storage.load_non_objection(c.config) ~= nil)
+			local mark = storage.load_non_objection(c.config)
+			if change == "denial" then assert_true(h:set_consent(false)) elseif change == "minor" then assert_true(h:set_consent("denied_forced_minor"))
+			elseif change == "stored denial" then
+				assert_true(h:set_consent(false)); assert_true(storage.save_non_objection(c.config, mark)); c:finish_teardown(); storage.reset(); h, c = public_client(config(options))
+			else
+				c:finish_teardown(); storage.reset(); options.environment_key = "another-environment"; h, c = public_client(config(options))
+				local before = #requests; start(h); assert_true(h:track("elsewhere")); h:flush(); assert_equal(#requests, before + 1, "another environment waits for its own answer")
+				return
+			end
+			assert_equal(storage.load_non_objection(c.config), nil)
+		end)
+	end
+	for _, status in ipairs({ 200, 400 }) do
+		scene("a declaration recorded in an earlier launch sends at once, then " .. status, function(start, answer)
+			local options = { spool_enabled = true, flush_interval_seconds = 9999, anonymous_id = "player-1" }
+			local h, c = public_client(config(options)); start(h); answer(1); c:finish_teardown(); storage.reset()
+			h, c = public_client(config(options)); local calls = start(h); assert_equal(#requests, 2)
+			assert_true(h:track("at_once")); h:flush(); assert_equal(#requests, 3); assert_contains(requests[3].body, "at_once"); assert_equal(#calls, 0)
+			event_ack(answer, 3); answer(2, status); settled(calls, status == 200, status == 400 and "http_400" or nil)
+			assert_equal(h:track("after_the_answer"), status == 200); c:finish_teardown(); storage.reset()
+			h = public_client(config(options)); start(h); local count = #requests
+			assert_true(h:track("third_launch")); h:flush(); assert_equal(#requests > count, status == 200, "a refusal ends the earlier answer too")
+		end)
+	end
+	for _, back in ipairs({ 0, 600, 86400 }) do
+		scene("a clock set back by " .. back .. " s during a launch delays nothing", function(start, answer)
+			socket.now = served; local h, c = public_client(); h:update(1); start(h); assert_true(h:track("on_time")); answer(1, 503)
+			socket.now = socket.now - back
+			for _ = 1, 4 do socket.now = socket.now + 1; h:update(1) end
+			assert_equal(#requests, 2, "the receipt is tried again after its own pause"); answer(2); h:update(1)
+			assert_equal(#requests, 3); answer(3, 503, "{}")
+			socket.now = socket.now - back
+			for _ = 1, 4 do socket.now = socket.now + 1; h:update(1) end
+			assert_equal(#requests, 4, "and so is the batch"); assert_contains(requests[4].body, "on_time")
+		end)
+	end
+	scene("the server's clock stands when the device's is corrected", function()
+		socket.now = served + 3600; clock.unix_ms(); clock.learn(served); assert_equal(clock.server_ms(), served * 1000)
+		socket.now = served; assert_equal(clock.server_ms(), served * 1000, "corrected back by an hour")
+		assert_equal(clock.server_ms(clock.unix_ms() - 5000), (served - 5) * 1000)
+	end)
+	for _, healed in ipairs({ "at once", "at the next flush", "at persist", "at shutdown" }) do
+		scene("a recorded declaration the disk would not clear does not count: healed " .. healed, function(start, answer, held, stores)
+			local h, c = public_client(config({ spool_enabled = true, flush_interval_seconds = 9999, anonymous_id = "player-1" }))
+			local function saved() for path, value in pairs(stores) do if path:find("non-objection", 1, true) then return value.mark end end end
+			start(h); answer(1); assert_true(saved() ~= nil)
+			local save = sys.save
+			sys.save = function(path, value) if path:find("non-objection", 1, true) then return false end return save(path, value) end
+			start(h); answer(2, 400); assert_true(saved() ~= nil, "the disk refused the clear")
+			if healed == "at once" then sys.save = save end
+			start(h); assert_true(h:track("must_wait")); h:flush(); assert_equal(#requests, 3, "nothing leaves before the new answer")
+			if healed ~= "at once" then
+				sys.save = save
+				if healed == "at the next flush" then h:flush() elseif healed == "at persist" then h:persist() else h:shutdown() end
+			end
+			assert_equal(saved(), nil); sys.save = save
+		end)
+	end
+	scene("only a write that lands settles a clear that is owed", function(start, answer)
+		local h = public_client(config({ spool_enabled = true, flush_interval_seconds = 9999, anonymous_id = "player-1" }))
+		local other = record(); other.notice_version = "notice-2"
+		start(h); answer(1)
+		local save = sys.save
+		sys.save = function(path, value) if path:find("non-objection", 1, true) then return false end return save(path, value) end
+		start(h); answer(2, 400); start(h, other); answer(3); start(h); assert_true(h:track("must_wait")); h:flush()
+		assert_equal(#requests, 4, "the refused declaration waits for its own answer"); sys.save = save
+	end)
+	scene("an event taken right after a correction of the clock keeps its own age", function(start, answer)
+		socket.now = served; local h, c = public_client(); h:update(1); start(h); answer(1); h:update(1)
+		assert_true(h:track("before")); socket.now = socket.now - 8 * 86400
+		assert_true(h:track("after")); h:flush(); assert_equal(#requests, 2)
+		assert_contains(requests[2].body, "before"); assert_contains(requests[2].body, "after"); assert_equal(c:snapshot().spool_expired, 0)
+	end)
+	scene("the server's pause survives the end of the game for events that wait", function(start, answer, held)
+		local options = { spool_enabled = true, flush_interval_seconds = 9999, anonymous_id = "player-1" }
+		local h, c = public_client(config(options)); start(h); answer(1); assert_true(h:track("paused")); h:flush(); assert_equal(#requests, 2)
+		held[2](nil, nil, { status = 429, headers = { ["retry-after"] = "600" }, response = "{}" }); h:persist(); c:finish_teardown(); storage.reset()
+		socket.now = socket.now + 60; h, c = public_client(config(options)); start(h); assert_equal(#requests, 3); answer(3)
+		h:flush(); h:update(1); assert_equal(#requests, 3, "540 seconds are left of the pause")
+		socket.now = socket.now + 541; h:update(1); h:flush(); assert_equal(#requests, 4); assert_contains(requests[4].body, "paused")
+	end)
+	scene("the recording goes on after its callback ran out of time", function(start, answer)
+		local h, c = public_client(); local calls = start(h); assert_true(h:track("slow_network"))
+		socket.now = socket.now + 3; h:update(1); settled(calls, false, "non_objection_timeout")
+		answer(1, 503); assert_true(h:track("still_waiting"))
+		for _ = 1, 4 do socket.now = socket.now + 1; h:update(1) end
+		assert_equal(#requests, 2); assert_equal(requests[2].body, requests[1].body); answer(2)
+		h:update(1); assert_equal(#requests, 3); assert_contains(requests[3].body, "slow_network"); assert_contains(requests[3].body, "still_waiting")
+		settled(calls, false, "non_objection_timeout")
 	end)
 	for _, cause in ipairs({ "identity", "notice", "invalid", "scope", "denial", "minor", "teardown" }) do
 		scene("admitted episode invalidation " .. cause, function(start, answer)
@@ -18776,6 +19005,11 @@ end)()
 			elseif cause == "denial" then assert_true(h:set_consent(false)); expected = "consent_denied"
 			elseif cause == "minor" then assert_true(h:set_consent("denied_forced_minor")); expected = "consent_denied"
 			else c:finish_teardown(); expected = "shutdown" end
+			assert_equal(require("shardpilot.queue").size(c.queue), 0)
+			if cause == "notice" then
+				assert_true(h:track("new_episode")); h:flush(); assert_equal(#requests, 2, "the new declaration has no answer yet")
+				return
+			end
 			local ok, code = h:track("blocked_episode"); assert_equal(ok, false); assert_equal(code, expected)
 			assert_equal(c.non_objection_admission, nil); assert_equal(require("shardpilot.queue").size(c.queue), 0)
 			assert_equal(#c.network.pings, 0); assert_equal(#c.perf.frames, 0)
@@ -18785,8 +19019,8 @@ end)()
 	scene("new notice ACK fences the old response", function(start, answer)
 		local h, c = public_client(); local old = start(h)
 		local value = record(); value.notice_version = "notice-2"; local current = start(h, value)
-		settled(old, false, "non_objection_superseded"); answer(1); assert_equal(h:track("old_ack"), false)
-		assert_equal(c.non_objection_admission, nil); assert_equal(#current, 0)
+		settled(old, false, "non_objection_superseded"); answer(1); assert_true(h:track("old_ack")); h:flush()
+		assert_equal(c.non_objection_admission.acknowledged, false); assert_equal(#requests, 2); assert_equal(#current, 0)
 		answer(2); settled(current, true); assert_true(h:track("new_ack"))
 	end)
 	scene("invalid new attestation fences a pending ACK", function(start, answer)
@@ -18806,7 +19040,7 @@ end)()
 		end
 		local ok, err = pcall(answer, 1); json.decode = decode; assert_true(ok, err); assert_true(entered)
 		assert_equal(#requests, 2); settled(old, false, "non_objection_superseded")
-		assert_equal(h:track("decoder_old_ack"), false); assert_equal(c.non_objection_admission, nil)
+		assert_true(h:track("decoder_old_ack")); h:flush(); assert_equal(#requests, 2); assert_equal(c.non_objection_admission.acknowledged, false)
 		answer(2); settled(current, true); assert_true(h:track("decoder_current_ack"))
 	end)
 	for _, cause in ipairs({ "identity", "denial", "minor", "replacement" }) do
@@ -18814,9 +19048,9 @@ end)()
 			local h, c = public_client()
 			local function revenue(id) return h:track_ad_impression_revenue(id, "network", 1, "USD") end
 			local size = require("shardpilot.queue").size
-			start(h)
-			local ok, code = revenue("pre-ack")
+			local ok, code = revenue("pre-declaration")
 			assert_equal(ok, false); assert_equal(code, "consent_unknown"); assert_equal(size(c.queue), 0)
+			start(h); assert_true(revenue("retired-while-waiting"))
 			answer(1); assert_true(revenue("retired-impression")); assert_true(size(c.queue) > 0)
 			local expected = "consent_unknown"
 			if cause == "identity" then assert_true(h:identify("different-user"))
@@ -18828,8 +19062,10 @@ end)()
 				assert_true(h:set_consent(decision)); expected = "consent_denied"
 			end
 			assert_equal(size(c.queue), 0)
-			ok, code = revenue("stale-impression")
-			assert_equal(ok, false); assert_equal(code, expected)
+			if cause ~= "replacement" then
+				ok, code = revenue("stale-impression")
+				assert_equal(ok, false); assert_equal(code, expected)
+			end
 			if cause == "replacement" then
 				answer(2); assert_true(revenue("fresh-impression")); assert_true(h:flush(2))
 				assert_contains(requests[3].body, "fresh-impression"); event_ack(answer, 3)
@@ -18837,7 +19073,7 @@ end)()
 				h:flush(2)
 			end
 			for _, request in ipairs(requests) do
-				assert_not_contains(request.body, "retired-impression")
+				assert_not_contains(request.body, "retired-")
 				assert_not_contains(request.body, "stale-impression")
 			end
 		end)
@@ -18943,107 +19179,71 @@ end)()
 		event_ack(answer, 2); h:update(0); settled(closed, true); assert_equal(#requests, 2)
 		assert_equal(h:get_consent_state(), "unknown")
 	end)
-	-- Compile the production source with exactly this repair reversed. Local
-	-- byte comparison proves this inverse equals the reviewed client source.
-	local inspect_basis = require "test.inspect_client"
-	local basis_class = inspect_basis.class(require("shardpilot.client").new)
-	local basis_methods = { "enqueue_event", "write_spool_record", "spool_envelopes", "report_spool_capture" }
-	local basis_fixed = {}; for _, name in ipairs(basis_methods) do basis_fixed[name] = basis_class[name] end
-	local basis_file = assert(io.open("shardpilot/client.lua", "rb"))
-	local basis_source = basis_file:read("*a"); basis_file:close()
-	local basis_edits = {
-		{ "\t-- A current grant cannot make earlier basis-created events durable.\n\t-- Their creation stamp survives batches, envelopes and owed re-queues.", "\t-- Only a granted actor's envelopes are ever written to disk: denied purges\n\t-- the record, and a consent-first \"unknown\" client never captured anything\n\t-- to spool in the first place." },
-		{ "\t\t\tand (analytics_retry.memory_only(env) or not self.spool_index[event_id]) then\n\t\t\treturn false", "\t\t\tand not self.spool_index[event_id] then\n\t\t\treturn false" },
-		{ "\t\treturn self:report_spool_capture(envelopes, {})\n\t\t\tand (not self.delivery_clock_write_owed or self:fence_delivery_clocks())", "\t\treturn not self.delivery_clock_write_owed or self:fence_delivery_clocks()" },
-		{ "\t\tif type(event_id) == \"string\" and event_id ~= \"\" and not analytics_retry.memory_only(env) then\n\t\t\tif self.spool_settled[event_id] then", "\t\tif type(event_id) == \"string\" and event_id ~= \"\" then\n\t\t\tif self.spool_settled[event_id] then" },
-		{ "\tlocal target = {}\n\tfor i = 1, #events do\n\t\tlocal event = events[i]\n\t\tif type(event) == \"table\" and not self.spool_settled[event.event_id]\n\t\t\tand not analytics_retry.memory_only(event) then\n\t\t\ttarget[#target + 1] = event\n\t\tend\n\tend", "\tlocal target = events\n\tif next(self.spool_settled) ~= nil then\n\t\ttarget = {}\n\t\tfor i = 1, #events do\n\t\t\tif not self.spool_settled[events[i].event_id] then\n\t\t\t\ttarget[#target + 1] = events[i]\n\t\t\tend\n\t\tend\n\tend" },
-		{ "\t\tschema_version = schema_version,\n\t}\n\tanalytics_retry.admit(event, admission_basis)\n\tlocal admission_err", "\t\tschema_version = schema_version,\n\t}\n\tlocal admission_err" },
-		{ "\tlocal admission_basis = self.consent_state == \"granted\" and \"consent\" or \"advisory_non_objection\"\n\t-- Keep ASCII-only normalization identical at admission and on the wire.", "\t-- Keep ASCII-only normalization identical at admission and on the wire." },
-	}
-	for _, edit in ipairs(basis_edits) do
-		local first, last = basis_source:find(edit[1], 1, true)
-		assert_true(first ~= nil and not basis_source:find(edit[1], last + 1, true), "one applied inverse edit")
-		basis_source = basis_source:sub(1, first - 1) .. edit[2] .. basis_source:sub(last + 1)
-	end
-	local basis_before = inspect_basis.class(assert((loadstring or load)(basis_source, "@event-basis-reviewed-inverse"))().new)
+	-- Whatever way an undelivered event takes to the disk, one taken under a
+	-- declaration keeps its mark there, and the wire form stays unchanged.
 	for _, path in ipairs({ "persist_queue", "persist_retained", "persist_owed_direct", "owed_requeue",
 		"transient_failure", "flush_deadline", "shutdown", "shutdown_owed", "bounded_shutdown",
-		"bounded_shutdown_owed", "whole_record", "retry_rewrite", "clock_fence", "basis_only" }) do
-		for _, phase in ipairs({ "before", "fixed", "inverse", "restored" }) do
-			scene("durable basis " .. path .. " " .. phase, function(start, answer, held, stores)
-				local repaired = phase == "fixed" or phase == "restored"
-				for _, name in ipairs(basis_methods) do basis_class[name] = repaired and basis_fixed[name] or basis_before[name] end
-				local ok, err = pcall(function()
-					local is_owed = path == "persist_owed_direct" or path == "owed_requeue"
-						or path == "shutdown_owed" or path == "bounded_shutdown_owed"
-					local h, c = public_client(config({ source = "backend", spool_enabled = true,
-						buffer_size = is_owed and 1 or 20, flush_interval_seconds = 9999 }))
-					local calls, accepted = start(h); assert_true(accepted); answer(1); settled(calls, true)
-					assert_true(h:track("basis_disk_probe")); local a = c.queue.items[1]
-					if is_owed then
-						h:observe_ping_ms(10); c:enqueue_summaries()
-						assert_true(#c.owed_summaries > 0, "real sampling reached the full-queue owed path")
-						a = c.owed_summaries[1].event
-						require("shardpilot.queue").drain(c.queue, #c.queue.items)
-					elseif path == "persist_retained" then
-						assert_true(h:flush(2, function() end)); assert_true(c.publish_in_flight)
-					end
-					assert_true(h:set_consent(true)); assert_equal(h:get_consent_state(), "granted")
-					assert_equal(c.non_objection_admission, nil, "the original client-state guard is bypassed")
-					for index, request in ipairs(requests) do
-						if request.url:find("/v1/consent", 1, true) and index > 1 then answer(index, 200, "{}") end
-					end
-					if path == "basis_only" then
-						assert_equal(h:persist(), not repaired, "an uncaptured basis-only remnant is not durable")
-					end
-					if path == "owed_requeue" then
-						assert_true(c:drain_owed_summaries()); assert_equal(c.queue.items[1], a)
-						assert_true(h:flush(2, function() end)); assert_true(c.publish_in_flight)
-					end
-					assert_true(h:track("grant_disk_control")); local b = c.queue.items[#c.queue.items]
-					local retry = require "shardpilot.analytics_retry"
-					if repaired then
-						assert_true(retry.memory_only(a), "creation stamp survived grant and any re-queue")
-						assert_equal(retry.memory_only(b), false)
-					end
-					local function publish()
-						assert_true(h:flush(1, function() end)); local index = #requests
-						assert_contains(requests[index].url, "/v1/events:batch"); return index
-					end
-					if path == "transient_failure" then
-						answer(publish(), 503, "{}")
-					elseif path == "flush_deadline" then
-						publish(); socket.now = socket.now + 1.1; h:update(0)
-					elseif path == "shutdown" or path == "shutdown_owed" then
-						c:shutdown()
-					elseif path == "bounded_shutdown" or path == "bounded_shutdown_owed" then
-						assert_true(h:shutdown(1, function() end)); socket.now = socket.now + 2; h:update(0)
-					elseif path == "whole_record" then
-						local envelope = require "shardpilot.envelope"
-						assert_true(c:write_spool_record({ envelope.build(c.config, c, a), envelope.build(c.config, c, b) }))
-					else
-						h:persist()
-						if path == "retry_rewrite" then c.spool_rewrite_pending = true; assert_true(c:retry_spool_rewrite()) end
-						if path == "clock_fence" then c.delivery_clock_write_owed = true; assert_true(c:fence_delivery_clocks()) end
-					end
-					local disk = assert(stored_spool_record(stores), "a real spool write reached sys.save")
-					local a_stored, b_stored = false, false
-					for _, event in ipairs(disk.events) do
-						a_stored = a_stored or event.event_id == a.event_id
-						b_stored = b_stored or event.event_id == b.event_id
-						assert_equal(event.admission_basis, nil, "local stamp never changes the wire/storage format")
-					end
-					assert_true(b_stored, "event created after the grant proves the writer works")
-					local claim, cause = pcall(function() assert_equal(a_stored, false, "basis_event_reached_disk") end)
-					print("event basis " .. path .. " " .. phase .. ": A_disk=" .. tostring(a_stored) .. " B_disk=" .. tostring(b_stored))
-					assert_equal(claim, repaired)
-					if not repaired then assert_contains(tostring(cause), "basis_event_reached_disk") end
-					c:finish_teardown()
-				end)
-				for _, name in ipairs(basis_methods) do basis_class[name] = basis_fixed[name] end
-				assert_true(ok, err)
-			end)
-		end
+		"bounded_shutdown_owed", "whole_record", "retry_rewrite", "clock_fence", "declared_only" }) do
+		scene("saved with its mark: " .. path, function(start, answer, held, stores)
+			local is_owed = path == "persist_owed_direct" or path == "owed_requeue"
+				or path == "shutdown_owed" or path == "bounded_shutdown_owed"
+			local h, c = public_client(config({ source = "backend", spool_enabled = true,
+				buffer_size = is_owed and 1 or 20, flush_interval_seconds = 9999 }))
+			local calls, accepted = start(h); assert_true(accepted); answer(1); settled(calls, true)
+			assert_true(h:track("basis_disk_probe")); local a = c.queue.items[1]
+			if is_owed then
+				h:observe_ping_ms(10); c:enqueue_summaries()
+				assert_true(#c.owed_summaries > 0, "real sampling reached the full-queue owed path")
+				a = c.owed_summaries[1].event
+				require("shardpilot.queue").drain(c.queue, #c.queue.items)
+			elseif path == "persist_retained" then
+				assert_true(h:flush(2, function() end)); assert_true(c.publish_in_flight)
+			end
+			assert_true(h:set_consent(true)); assert_equal(h:get_consent_state(), "granted")
+			assert_equal(c.non_objection_admission, nil, "the original client-state guard is bypassed")
+			for index, request in ipairs(requests) do
+				if request.url:find("/v1/consent", 1, true) and index > 1 then answer(index, 200, "{}") end
+			end
+			if path == "declared_only" then assert_true(h:persist(), "a remnant without a grant is durable too") end
+			if path == "owed_requeue" then
+				assert_true(c:drain_owed_summaries()); assert_equal(c.queue.items[1], a)
+				assert_true(h:flush(2, function() end)); assert_true(c.publish_in_flight)
+			end
+			assert_true(h:track("grant_disk_control")); local b = c.queue.items[#c.queue.items]
+			local retry = require "shardpilot.analytics_retry"
+			assert_true(#retry.mark(a) == 32, "the mark survived the grant and any re-queue")
+			assert_equal(retry.mark(b), nil, "an event taken under a grant has no mark")
+			local function publish()
+				assert_true(h:flush(1, function() end)); local index = #requests
+				assert_contains(requests[index].url, "/v1/events:batch"); return index
+			end
+			if path == "transient_failure" then
+				answer(publish(), 503, "{}")
+			elseif path == "flush_deadline" then
+				publish(); socket.now = socket.now + 1.1; h:update(0)
+			elseif path == "shutdown" or path == "shutdown_owed" then
+				c:shutdown()
+			elseif path == "bounded_shutdown" or path == "bounded_shutdown_owed" then
+				assert_true(h:shutdown(1, function() end)); socket.now = socket.now + 2; h:update(0)
+			elseif path == "whole_record" then
+				local envelope = require "shardpilot.envelope"
+				assert_true(c:write_spool_record({ envelope.build(c.config, c, a), envelope.build(c.config, c, b) }))
+			else
+				h:persist()
+				if path == "retry_rewrite" then c.spool_rewrite_pending = true; assert_true(c:retry_spool_rewrite()) end
+				if path == "clock_fence" then c.delivery_clock_write_owed = true; assert_true(c:fence_delivery_clocks()) end
+			end
+			local disk = assert(stored_spool_record(stores), "a real spool write reached sys.save")
+			local a_stored, b_stored = false, false
+			for _, event in ipairs(disk.events) do
+				a_stored = a_stored or event.event_id == a.event_id
+				b_stored = b_stored or event.event_id == b.event_id
+				assert_equal(event.admission_basis, nil, "local stamp never changes the wire/storage format")
+			end
+			assert_true(a_stored and b_stored, "both undelivered events are on disk")
+			assert_equal(disk.delivery_age[a.event_id].mark, retry.mark(a)); assert_equal(disk.delivery_age[b.event_id].mark, nil)
+			c:finish_teardown()
+		end)
 	end
 	print(string.format("non-objection recording total: %d pass, %d fail", passed, #failures))
 	assert_equal(#failures, 0, table.concat(failures, "; "))

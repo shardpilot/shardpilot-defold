@@ -2504,6 +2504,47 @@ function M.clear_withdrawn_facts(scope)
 	return ok and saved == true
 end
 
+-- The mark of the last non-objection declaration the service recorded, or nil.
+-- A clear the storage refused stays owed: the old mark no longer counts, and
+-- every later look at it, write, flush and shutdown tries the clear again.
+local non_objection_memory, non_objection_clear_owed = {}, {}
+local function write_non_objection(ns, path, mark)
+	if not path then
+		non_objection_memory[ns] = { mark = mark }
+		return true
+	end
+	local ok, saved = pcall(sys.save, path, { mark = mark })
+	return ok and saved == true
+end
+
+function M.settle_non_objection(scope)
+	local ns = spool_namespace(scope)
+	if non_objection_clear_owed[ns] and write_non_objection(ns, save_path(ns, "non-objection"), nil) then
+		non_objection_clear_owed[ns] = nil
+	end
+	return not non_objection_clear_owed[ns]
+end
+
+-- The second value is false when the file could not be read.
+function M.load_non_objection(scope)
+	if not M.settle_non_objection(scope) then return nil, false end
+	local ns = spool_namespace(scope)
+	local path = save_path(ns, "non-objection")
+	local ok, record = true, non_objection_memory[ns]
+	if path then ok, record = pcall(sys.load, path) end
+	return ok and type(record) == "table" and type(record.mark) == "string" and record.mark or nil, ok
+end
+
+function M.save_non_objection(scope, mark)
+	local saved, readable = M.load_non_objection(scope)
+	if readable and saved == mark then return true end
+	local ns = spool_namespace(scope)
+	local written = write_non_objection(ns, save_path(ns, "non-objection"), mark)
+	-- Only a write that lands settles a clear that is owed.
+	if written then non_objection_clear_owed[ns] = nil elseif mark == nil then non_objection_clear_owed[ns] = true end
+	return written
+end
+
 -- Drop the cached experiment-assignment record: an empty record is written in
 -- its place (which loads as "no cache") and the in-memory fallback is cleared.
 -- Returns true when the clear landed.
@@ -2538,6 +2579,7 @@ function M.reset()
 	remote_config_memory = {}
 	experiments_memory = {}
 	experiments_clear_memory = {}
+	non_objection_memory, non_objection_clear_owed = {}, {}
 end
 
 return M

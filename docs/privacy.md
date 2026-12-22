@@ -573,8 +573,8 @@ actor (`kind = "anon"`), including after `identify()`. A configured token provid
 keeps precedence and never falls back to the publishable key. Device recording
 requires server enablement, a matching server-resolved `SOFT_OPT_OUT` country,
 and the workspace owner’s active acceptance for this basis. The host cannot
-choose its region by copying an advisory reference. A recording ACK permits
-local creation of future ordinary analytics; it does not promise server event
+choose its region by copying an advisory reference. A recording ACK releases
+what this declaration left waiting; it does not promise server event
 admission, which continues to check the basis and active acceptance.
 
 ```lua
@@ -595,31 +595,32 @@ client:record_non_objection(record, function(ok, code)
 end)
 ```
 
-The return value reports acceptance for recording, not admission. The bounded
+The return value reports acceptance for recording. The bounded
 callback reports `(true, nil, acknowledgement)` only after a valid server ACK
-for the same current host decision, identity and scope. Pending, failed or malformed replies keep the
-basis closed. Events and runtime samples before ACK are dropped at creation;
-the SDK admits future ordinary events, including ad impression revenue, along
-with session lifecycle and perf/network samples. Reporting revenue gives no
+for the same current host decision, identity and scope. From the call on the SDK
+takes ordinary events, including ad impression revenue, along with session
+lifecycle and perf/network samples, and holds them back: nothing of them is sent
+before the service has recorded the declaration. A pending reply keeps them
+waiting; a refused or malformed one deletes them. Reporting revenue gives no
 permission to target ads. Consent still reads `unknown` and the SDK counts no
 grant. Experiment assignment/facts, remote-config identity/attributes and diagnostics
 keep their own existing rules. No record is written implicitly by init, prepare,
 rendering, tracking or a restored file.
 
-A new recording call withdraws the old episode until its own ACK. Identity,
-notice or scope changes fence old work; a denial purges it immediately. A later
+A different declaration ends the old episode and deletes what it left waiting; the
+same one made again goes on with it. Identity, notice or scope changes fence old
+work; a denial purges it immediately and forgets the recorded declaration. A later
 strict, fallback or expired plan uses the host's existing bounded shutdown to
 stop new activity and drain already-admitted work, without synthesizing a grant
-or denial. Teardown clears the episode. Relaunch requires a fresh matching host
-attestation and ACK, even when a pending receipt was restored.
+or denial. Teardown clears the episode. A relaunch requires a fresh matching host
+attestation, even when a pending receipt was restored.
 
-**Durability trade-off:** basis events stay in memory and may be lost on a crash
-or kill, by design. Their creation-time basis follows retained batches and owed
-summaries and never becomes durable after a later explicit grant. Only events
-created under that grant become spoolable, including during retry, persist and
-shutdown capture. `persist()` reports `false, "non_objection_memory_only"` while
-the basis is the current admission; an undelivered basis remnant cannot be
-reported as durably captured after a grant. The receipt outbox is separate:
-its bounded records retain their original payload, time and key across retries.
-A no-storage shutdown explicitly retires undurable non-objection receipts with
-`shutdown_undurable`; it preserves denial receipts and callback fences.
+**What is kept on the device:** with `spool_enabled`, events of a declaration are
+saved like other offline events and within the same limits of number, size and
+age. Each carries a mark, two digests: of the player and of the declaration. A
+later launch sends them only after the same declaration for the same player is
+recorded, or after a grant of that player. A denial, another player, another
+declaration or a refusal of the service deletes them. The receipt outbox is
+separate: its bounded records retain their original payload, time and key across
+retries. A no-storage shutdown explicitly retires undurable non-objection receipts
+with `shutdown_undurable`; it preserves denial receipts and callback fences.

@@ -19,12 +19,12 @@ the deeper reference.
   `http.request`. JSON in, per-event outcomes surfaced back. No native
   extension — pure Lua source, written against Lua 5.1/LuaJIT (Defold's
   embedded runtime).
-- **Analytics admission**: an explicit grant or a fresh server non-objection
-  ACK admits future ordinary analytics, including ad impression revenue.
-  Consent stays unknown under this basis.
+- **Analytics admission**: an explicit grant or a host's non-objection
+  declaration admits ordinary analytics, including ad impression revenue. Events
+  of a declaration wait until the service has recorded it. Consent stays unknown.
   Recording uses the publishable key when no token provider is configured, with
   an anonymous actor and server enablement, region and workspace acceptance gates.
-  Basis-created events stay memory-only. See the [recording API](../../../docs/privacy.md#non-objection-recording);
+  What waits is saved with the offline events. See the [recording API](../../../docs/privacy.md#non-objection-recording);
   the quick start below keeps that path closed without independent host authority.
 - **Offline durability**: a bounded per-app durable event spool re-sends
   undelivered events on a later launch; consent receipts have their own
@@ -54,7 +54,7 @@ the deeper reference.
 
 ## Install
 
-Version pin (CI-checked): this skill matches shardpilot-defold `v0.25.1`.
+Version pin (CI-checked): this skill matches shardpilot-defold `v0.26.0`.
 
 This version includes request compression, a 15-second flush default, independent retry pacing, typed progression/ad verbs, and terminal rejection history; these were absent from `v0.10.1`.
 
@@ -69,10 +69,10 @@ Two supported paths:
 
 ```ini
 [project]
-dependencies#0 = https://github.com/shardpilot/shardpilot-defold/archive/refs/tags/v0.25.1.zip
+dependencies#0 = https://github.com/shardpilot/shardpilot-defold/archive/refs/tags/v0.26.0.zip
 ```
 
-`v0.25.1` is the version this skill matches, and it is the same pin the
+`v0.26.0` is the version this skill matches, and it is the same pin the
 README's Installation section carries.
 
 The earlier off-main `v0.10.1` tag still declares `0.10.0`; see the [changelog](../../../CHANGELOG.md).
@@ -829,7 +829,7 @@ auth credential. `init` returns `true`, or `false, err` with a specific code
 `batch_size = 25` (1–100), `buffer_size = 1000`,
 `flush_interval_seconds = 15` (partial batches wait; empty queues send nothing),
 full batches publish immediately, `flush()` runs on demand, and retries use their own clock,
-`http_timeout_seconds = 2`, `spool_enabled = true`,
+`http_timeout_seconds = 15`, `spool_enabled = true`,
 `spool_max_events = 500`, `spool_max_bytes = 262144` (max 393216),
 `request_compression_enabled = true`.
 

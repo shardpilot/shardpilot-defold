@@ -38,6 +38,13 @@ local function http_date(value)
 	return total * 86400 + hour * 3600 + minute * 60 + second
 end
 
+-- When the server sent a response, from its Date header, or nil.
+function M.served_at(response)
+	local headers = type(response) == "table" and type(response.headers) == "table" and response.headers or {}
+	local value = headers["date"] or headers["Date"]
+	return type(value) == "string" and #value <= 128 and http_date(value:match("^%s*(.-)%s*$")) or nil
+end
+
 -- The Retry-After of a response as whole seconds to wait, or nil when it is
 -- absent or unreadable. A past date asks for no wait. The real Defold http API
 -- lowercases response header names; other hosts may not.
@@ -52,7 +59,8 @@ function M.seconds(response)
 		seconds = tonumber(value:match("^%d+$"))
 		if not seconds then
 			local at = http_date(value)
-			if at then seconds = math.max(0, math.ceil(at - clock.unix_ms() / 1000)) end
+			local now = M.served_at(response) or clock.server_ms() / 1000
+			if at then seconds = math.max(0, math.ceil(at - now)) end
 		end
 	end
 	if not seconds or seconds ~= seconds or seconds < 0 then return nil end

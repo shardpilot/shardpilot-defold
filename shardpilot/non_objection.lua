@@ -86,6 +86,13 @@ function M.equal(left, right)
 	return true
 end
 
+-- One line for one snapshot. The other fields of its closed shape are constants.
+function M.key(value)
+	local advisory = value.advisory
+	return table.concat({ advisory.matrix.docs_commit, advisory.matrix.file_sha256, advisory.matrix.date, advisory.row_id,
+		advisory.jurisdiction, value.notice_version, value.notice_locale, value.policy_version }, "\n")
+end
+
 local response = object({ recorded = literal(true), admission_basis = literal("advisory_non_objection"),
 	replayed = function(value) if type(value) == "boolean" then return value end end })
 

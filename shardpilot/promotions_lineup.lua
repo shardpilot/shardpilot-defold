@@ -356,7 +356,7 @@ function Client:current(now_ms)
 end
 local function refresh_due(snap, now_ms)
 	return now_ms - snap.fetched_at_ms >= M.MAX_AGE_SECONDS * 1000
-		or (type(snap.lineup.resume_at) == "string" and clock.iso_utc(now_ms) >= snap.lineup.resume_at)
+		or (type(snap.lineup.resume_at) == "string" and clock.iso_utc(clock.server_ms(now_ms)) >= snap.lineup.resume_at)
 end
 function Client:needs_refresh(now_ms)
 	now_ms = now_ms or clock.unix_ms()

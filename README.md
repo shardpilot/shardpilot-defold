@@ -11,7 +11,7 @@ next free dependency index.
 
 ```ini
 [project]
-dependencies#0 = https://github.com/shardpilot/shardpilot-defold/archive/refs/tags/v0.25.1.zip
+dependencies#0 = https://github.com/shardpilot/shardpilot-defold/archive/refs/tags/v0.26.0.zip
 ```
 
 Use this archive after publication. Before a tag is available, copy
@@ -143,9 +143,9 @@ The SDK uses `POST {ingest_url}/v1/events:batch` for events,
 
 ## Version
 
-- **Version `0.25.1`.** `game.project`, `shardpilot/version.lua`, and the top
-  [`CHANGELOG.md`](CHANGELOG.md) entry all report `v0.25.1`; the `v0.25.1` tag
+- **Version `0.26.0`.** `game.project`, `shardpilot/version.lua`, and the top
+  [`CHANGELOG.md`](CHANGELOG.md) entry all report `v0.26.0`; the `v0.26.0` tag
   is created by the owner after the version-bump merge (pending until then).
 
-For a published tag's source archive — after owner tagging, the latest tag is `v0.25.1`:
-[download the source archive](https://github.com/shardpilot/shardpilot-defold/archive/refs/tags/v0.25.1.zip).
+For a published tag's source archive — after owner tagging, the latest tag is `v0.26.0`:
+[download the source archive](https://github.com/shardpilot/shardpilot-defold/archive/refs/tags/v0.26.0.zip).
