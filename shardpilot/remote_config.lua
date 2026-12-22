@@ -447,6 +447,7 @@ function M.new(config, identity, consent)
 		closed = {},
 		clear_owed = {},
 	}, RemoteConfig)
+	clock.follow(rc)
 	-- Serve the persisted last-known-good snapshot immediately after a
 	-- restart: getters work before (and without) any fetch when a cache for
 	-- this exact scope exists.
@@ -749,6 +750,11 @@ function RemoteConfig:install(seq, result, new_cache, scope, authoritative, serv
 	if self.torn_down or not self:scope_is_current(scope) or seq < (self.settled[scope] or 0) then return end
 	self.values = copy_value(result.values, 0)
 	self.version = result.version
+end
+
+-- The device clock was set back (clock.follow).
+function RemoteConfig:shift_times(back)
+	for _, paced in pairs(self.paced) do paced.until_ms = paced.until_ms - back end
 end
 
 -- Arm the scope's Retry-After window from a 429 or 5xx that carried the

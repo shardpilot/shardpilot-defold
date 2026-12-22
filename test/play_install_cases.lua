@@ -245,6 +245,17 @@ return function(config)
 	assert(c:set_play_attribution_consent(false, "withdraw"))
 	answer(replacement, 503)
 	c:update(0)
+	-- A withdrawal that has to wait does not wait longer on a clock that was set back.
+	for _, back in ipairs({ 30000, 86400000 }) do
+		answer(take(consent), 429, "", { ["retry-after"] = "600" })
+		now = now - back
+		c:update(0)
+		if back == 30000 then
+			assert(#requests == 0, "the pause holds on a clock that is only adjusted")
+			now = now + 632000
+			c:update(0)
+		end
+	end
 	answer(take(consent), 200, denial)
 	assert(grant(c, "yes-3"))
 	c:update(0)
@@ -252,6 +263,27 @@ return function(config)
 	c:update(0)
 	assert(#requests == 0 and starts == 3)
 	c:shutdown()
+
+	-- Hours after the first open the server asks for a pause; then the clock is set
+	-- back by some of them. The pause is over, and its old end does not reach the next one.
+	do
+		local client = assert(sdk.new(options("set-back-actor")))
+		assert(grant(client))
+		client:update(0)
+		answer(take(consent), 200, receipt)
+		client:update(0)
+		client:update(0)
+		local open = take(signal)
+		now = now + 10 * 3600000
+		answer(open, 429, "", { ["retry-after"] = "600" })
+		now = now - 5 * 3600000
+		client:update(0)
+		answer(take(signal), 503)
+		now = now + 6000
+		client:update(0)
+		assert(take(signal).body == open.body)
+		client:shutdown()
+	end
 
 	local function pending(actor)
 		local client = assert(sdk.new(options(actor)))

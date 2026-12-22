@@ -19036,6 +19036,18 @@ end)()
 		h:flush(); h:update(1); assert_equal(#requests, 3, "540 seconds are left of the pause")
 		socket.now = socket.now + 541; h:update(1); h:flush(); assert_equal(#requests, 4); assert_contains(requests[4].body, "paused")
 	end)
+	for _, back in ipairs({ 30, 86400 }) do
+		scene("the server's pause is over when the clock was set back behind it: " .. back .. " s", function(start, answer, held)
+			socket.now = served
+			local options = { spool_enabled = true, flush_interval_seconds = 9999, anonymous_id = "player-1" }
+			local h, c = public_client(config(options)); start(h); answer(1); assert_true(h:track("paused")); h:flush(); assert_equal(#requests, 2)
+			held[2](nil, nil, { status = 429, headers = { ["retry-after"] = "600" }, response = "{}" }); h:persist(); c:finish_teardown(); storage.reset()
+			socket.now = socket.now - back; h, c = public_client(config(options)); start(h); assert_equal(#requests, 3); answer(3)
+			for _ = 1, 3 do h:update(1); h:flush() end
+			assert_equal(#requests, back == 30 and 3 or 4, "a saved pause holds only on a clock that is not behind it")
+			if back ~= 30 then assert_contains(requests[4].body, "paused") end
+		end)
+	end
 	scene("the recording goes on after its callback ran out of time", function(start, answer)
 		local h, c = public_client(); local calls = start(h); assert_true(h:track("slow_network"))
 		socket.now = socket.now + 3; h:update(1); settled(calls, false, "non_objection_timeout")
@@ -19804,6 +19816,23 @@ local function test_anonymous_grant_403_recovery()
 		restore_fs(); storage.reset()
 	end
 
+	-- 1b. A restart on a clock that was set back behind the refusal does not wait: the end of the
+	-- pause would come that much too late, and no upper limit holds it.
+	for _, back in ipairs({ 30, 30 * 86400 }) do
+		reset(); storage.reset(); socket.now = 1790000000
+		local _, restore_fs = install_stub_sys_storage()
+		with_async_http(function(answer)
+			local cfg = config_mode_a({ flush_interval_seconds = 3600 })
+			local c1 = assert(sdk.new(cfg))
+			assert_true(c1:set_consent(true, notice))
+			answer(1, 403, refusal, { ["Retry-After"] = "7200" })
+			storage.reset(); socket.now = socket.now - back
+			local c2 = assert(sdk.new(cfg)); c2:update(1)
+			assert_equal(#requests, back == 30 and 1 or 2, "a clock set back by " .. back .. " s")
+		end)
+		restore_fs(); storage.reset()
+	end
+
 	-- 2. Subsequent denial bypasses deferred grant immediately and supersedes it across restart.
 	reset(); storage.reset(); socket.now = 1790000000
 	local _, restore_fs = install_stub_sys_storage()
@@ -20017,6 +20046,8 @@ end
 	expect("consent_required")
 	assert(client:fetch_purchase_reference(done))
 	local last = #held
+	socket.now = socket.now - 86400
+	client:update(0)
 	socket.now = socket.now + 10
 	client:update(0)
 	expect("offline")

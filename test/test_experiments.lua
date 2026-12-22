@@ -1006,6 +1006,63 @@ local function test_retry_after_paces_revalidation()
 		"the cadence must resume after the Retry-After window")
 end
 
+-- A device clock that is set back lengthens neither the server's window nor the cadence.
+function extra_tests.test_revalidation_keeps_its_times_on_a_clock_set_back()
+	for _, paced in ipairs({ true, false }) do
+		reset()
+		local client = granted_client()
+		next_response_body = assignment_body()
+		fetch(client, "exp-checkout")
+		local base = #assignment_requests()
+		if paced then
+			next_status, next_response_body = 429, nil
+			next_response_headers = { ["retry-after"] = "600" }
+			advance_seconds(400)
+			client:update(0.016)
+			assert_equal(#assignment_requests(), base + 1, "the cadence must have fired once")
+			next_status, next_response_headers = 200, nil
+			next_response_body = assignment_body()
+		else
+			client:update(0.016)
+		end
+		local before = #assignment_requests()
+		advance_seconds(-86400)
+		client:update(0.016)
+		assert_equal(#assignment_requests(), before, "nothing is due yet")
+		advance_seconds(paced and 610 or 400)
+		client:update(0.016)
+		assert_equal(#assignment_requests(), before + 1, paced and "the window ends when it should" or "the cadence goes on")
+		advance_seconds(86400)
+	end
+end
+
+-- Neither does it lengthen the time an exposure without an answer is held.
+function extra_tests.test_unanswered_exposure_is_repeated_on_a_clock_set_back()
+	reset()
+	local client = granted_client()
+	next_response_body = assignment_body()
+	fetch(client, "exp-checkout")
+	local asked = 0
+	responder = function(url)
+		if not url:find("/experiments/exposures", 1, true) then return false end
+		asked = asked + 1
+		return true
+	end
+	extra_tests.apply(client, "exp-checkout")
+	client.experiments:tick(0)
+	assert_equal(asked, 1, "the exposure asks for its fact once")
+	advance_seconds(-86400)
+	client.experiments:tick(0)
+	assert_equal(asked, 1, "its answer may still come")
+	advance_seconds(3)
+	client.experiments:tick(0)
+	advance_seconds(60)
+	client.experiments:tick(0)
+	assert_equal(asked, 2, "after its time and a delay the exposure asks again")
+	responder = nil
+	advance_seconds(86400)
+end
+
 -- The same window given as an HTTP date holds the cadence too.
 local function test_http_date_retry_after_paces_revalidation()
 	reset()
@@ -13528,6 +13585,8 @@ local tests = {
 	test_503_serves_stale_and_keeps_retrying,
 	test_offline_and_timeout_serve_stale,
 	test_retry_after_paces_revalidation,
+	extra_tests.test_revalidation_keeps_its_times_on_a_clock_set_back,
+	extra_tests.test_unanswered_exposure_is_repeated_on_a_clock_set_back,
 	test_http_date_retry_after_paces_revalidation,
 	test_retry_after_honored_on_5xx,
 	test_attribute_passthrough_trim_and_bounds,

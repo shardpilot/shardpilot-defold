@@ -385,9 +385,10 @@ local function read_pending_record(ns)
 	local raw_items = type(raw) == "table" and raw.items or nil
 	local raw_deadline = type(raw) == "table" and raw.retry_after_until_ms or nil
 	local raw_reserve = type(raw) == "table" and raw.reserve_until_ms or nil
+	local saved_ms = type(raw) == "table" and raw.saved_at_ms or nil
 	local items, changed = normalize_items(raw_items, current_ms)
-	local deadline = crash_deadline.normalize(raw_deadline, current_ms, max_pending_retry_after_ms)
-	local reserve = crash_deadline.normalize(raw_reserve, current_ms, max_pending_retry_after_ms)
+	local deadline = crash_deadline.normalize(clock.saved_wait(raw_deadline, saved_ms), current_ms, max_pending_retry_after_ms)
+	local reserve = crash_deadline.normalize(clock.saved_wait(raw_reserve, saved_ms), current_ms, max_pending_retry_after_ms)
 	if (deadline ~= raw_deadline and raw_deadline ~= nil) or (reserve ~= raw_reserve and raw_reserve ~= nil) then
 		-- A spent or absurd stored deadline self-cleans with the rewrite.
 		changed = true
@@ -403,7 +404,8 @@ end
 -- `reserve_until_ms` is the fatal-reserve window: it holds handled reports
 -- only, and every write of the record carries it over.
 function write_pending_list(ns, items, retry_after_until_ms, reserve_until_ms)
-	local record = { items = items, retry_after_until_ms = retry_after_until_ms, reserve_until_ms = reserve_until_ms }
+	local record = { items = items, retry_after_until_ms = retry_after_until_ms, reserve_until_ms = reserve_until_ms,
+		saved_at_ms = now_ms() }
 	local path = save_path(ns, "pending-crashes")
 	if not path then
 		-- No durable backend: the in-memory record IS the store. Update it and
@@ -832,6 +834,7 @@ local function write_spool(ns, events, retry_after_until_ms)
 	local record = {
 		events = events,
 		retry_after_until_ms = sanitize_deadline(retry_after_until_ms),
+		saved_at_ms = now_ms(),
 		delivery_age = analytics_retry.snapshot(events),
 	}
 	local path = save_path(ns, "spool")
@@ -882,7 +885,7 @@ function M.load_spool(scope)
 	end
 	local kept = sanitize_spool_events(record.events)
 	analytics_retry.restore(kept, type(record.delivery_age) == "table" and record.delivery_age or {})
-	return kept, sanitize_deadline(record.retry_after_until_ms), nil
+	return kept, sanitize_deadline(clock.saved_wait(record.retry_after_until_ms, record.saved_at_ms)), nil
 end
 
 -- The base of the byte estimate: what an empty record costs before any
@@ -1272,6 +1275,7 @@ local function sanitize_outbox_entries(entries)
 				anonymous_id = entry.anonymous_id,
 				superseded = entry.superseded == true or nil,
 				grant_retry_at_ms = entry.grant_retry_at_ms,
+				grant_retry_set_ms = type(entry.grant_retry_set_ms) == "number" and entry.grant_retry_set_ms or nil,
 				grant_retry_attempt = entry.grant_retry_attempt,
 				grant_emitted_kind = entry.grant_emitted_kind,
 			}
@@ -1706,6 +1710,7 @@ function M.defer_consent_grant(scope, idempotency_key, retry_at_ms, retry_attemp
 	local updated = {}
 	for k, v in pairs(current) do updated[k] = v end
 	updated.grant_retry_at_ms = retry_at_ms
+	updated.grant_retry_set_ms = now_ms()
 	updated.grant_retry_attempt = retry_attempt
 	updated.grant_emitted_kind = emitted_kind == true
 	local validated = sanitize_outbox_entries({ updated })

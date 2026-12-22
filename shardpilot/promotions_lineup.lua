@@ -335,9 +335,13 @@ local function restore_lineup(disk_scope, fingerprint, store)
 end
 
 function M.new(config)
-	return setmetatable({ config = config or {}, torn_down = false, fetch_seq = 0, settled_seq = 0,
+	local lineup = setmetatable({ config = config or {}, torn_down = false, fetch_seq = 0, settled_seq = 0,
 		scope_epoch = 0, scope = nil, snapshot = nil, closed_scope = false, paced_until_ms = 0, paced_error = nil }, Client)
+	clock.follow(lineup)
+	return lineup
 end
+-- The device clock was set back (clock.follow).
+function Client:shift_times(back) self.paced_until_ms = self.paced_until_ms - back end
 function Client:close() self.torn_down, self.snapshot = true, nil end
 function Client:reset_scope(discard)
 	if discard and self.disk_scope then storage.write_promotion_record(self.disk_scope, LINEUP_RECORD, false) end

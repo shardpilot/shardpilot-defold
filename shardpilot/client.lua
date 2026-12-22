@@ -4103,6 +4103,8 @@ function Client:shift_times(back)
 	for _, work in ipairs(timed) do
 		if work.deadline_ms then work.deadline_ms = work.deadline_ms - back end
 	end
+	feedback.shift_times(self, back)
+	purchase.shift_times(self, back)
 end
 
 function Client:update(dt)
@@ -5266,7 +5268,8 @@ end
 
 function Client:skip_consent_dispatch(receipt)
 	if self:skip_consent_for_this_start(receipt) then return true end
-	return receipt.grant_retry_at_ms ~= nil and receipt.grant_retry_at_ms > clock.unix_ms()
+	local retry_at_ms = clock.saved_wait(receipt.grant_retry_at_ms, receipt.grant_retry_set_ms)
+	return retry_at_ms ~= nil and retry_at_ms > clock.unix_ms()
 end
 
 -- True when some configured credential can lawfully carry this receipt's

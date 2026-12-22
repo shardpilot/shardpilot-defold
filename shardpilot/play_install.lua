@@ -68,6 +68,7 @@ local function restore(key, stored)
 	if not r or not wire.reference(r.choice) or type(r.granted) ~= "boolean"
 		or type(r.submitted) ~= "boolean" or type(r.captured) ~= "boolean"
 		or type(r.at) ~= "number" or r.at < 0 or type(r.due) ~= "number" or r.due < 0
+		or (r.due_set ~= nil and type(r.due_set) ~= "number")
 		or type(r.failures) ~= "number" or r.failures < 0 or r.failures > 10
 		or (r.first ~= "" and not wire.uuid(r.first)) or type(r.witness) ~= "string"
 		or type(r.play) ~= "string" or type(r.decision) ~= "string"
@@ -148,7 +149,8 @@ local function retry(job, now, after)
 	r.failures = math.min(10, r.failures + 1)
 	local delay = math.min(900, 2^r.failures)
 	local due = now + math.max(after or 0, delay) * 1000 + math.floor(random.unit() * delay * 500)
-	r.due = r.play ~= "" and math.max(r.due, due) or due
+	r.due = r.play ~= "" and math.max(clock.saved_wait(r.due, r.due_set) or 0, due) or due
+	r.due_set = now
 	save(job)
 end
 
@@ -232,7 +234,7 @@ local function tick(job)
 	if expired(job, now) then return finish(job) end
 	if job.flight then
 		if now >= job.flight.deadline then retry(job, now) end
-	elseif now >= r.due or (r.phase == "choice" and not r.submitted and r.failures == 0) then
+	elseif now >= (clock.saved_wait(r.due, r.due_set) or 0) or (r.phase == "choice" and not r.submitted and r.failures == 0) then
 		if r.phase == "install" and not r.captured then
 			capture(job, now)
 		else

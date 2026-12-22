@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+## v0.26.3
+
+- A pause ends when it should, also after the device clock was set back. The SDK keeps
+  the end of a pause as a clock time, so a clock that went back an hour made the pause an
+  hour longer. While the game runs, the pauses of remote config, experiments, promotions
+  and feedback now move with the clock, and so does the time a purchase reference or a
+  feedback answer may take.
+- A pause that was saved with events, crash reports, a consent answer or an install
+  attribution ends at the next launch when the clock is more than a minute behind the
+  moment the pause was saved. Before, a clock that was set back a month kept a consent
+  answer from the service for a month.
+
 ## v0.26.2
 
 - The first events of a player who did not object are accepted. The service takes an
