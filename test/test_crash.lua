@@ -6263,6 +6263,15 @@ end)()
   local _,deadline=storage.load_pending_entries(relaunched:pending_scope());assert_equal(deadline,nil)
   next_status=202;relaunched:resend_pending();assert_equal(#requests,2);assert_equal(requests[2].body,body)
  end)
+ for _,back in ipairs({30,7200})do
+  scene("relaunch with the clock set back by "..back.." s",function()
+   install_fake_sys_storage();next_status=404;next_response_body=disabled;next_response_headers={["retry-after"]="3600"}
+   local c=assert(crash.new(config({crash_sample_every=1})));c:emit_fatal(presymbolicated_event())
+   storage.reset();socket.now=socket.now-back;next_status=202
+   local relaunched=assert(crash.new(config({crash_sample_every=1})));relaunched:resend_pending()
+   assert_equal(#requests,back==30 and 1 or 2,"a saved floor holds only while the clock has not passed behind it")
+  end)
+ end
  scene("only server floor persists beside longer local backoff",function()
   install_fake_sys_storage();next_status=404;next_response_body=disabled
   local c=assert(crash.new(config({crash_sample_every=1})));c:emit_fatal(presymbolicated_event())

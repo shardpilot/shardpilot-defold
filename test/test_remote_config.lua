@@ -2210,6 +2210,24 @@ local function test_retry_after_paces_the_next_fetch()
 	end
 end
 
+local function test_retry_after_window_keeps_its_length_on_a_clock_set_back()
+	reset()
+	local client = assert(sdk.new(config()))
+	next_status = 429
+	next_response_body = nil
+	next_response_headers = { ["retry-after"] = "30" }
+	fetch(client)
+	next_status, next_response_headers = 200, nil
+	next_response_body = values_body({ a = 1 })
+	local before = #requests
+	socket.now = socket.now - 86400
+	fetch(client)
+	assert_equal(#requests, before, "the window still holds")
+	socket.now = socket.now + 31
+	fetch(client)
+	assert_equal(#requests, before + 1, "and ends when it should")
+end
+
 local function test_retry_after_window_without_cache_fails()
 	reset()
 	local client = assert(sdk.new(config()))
@@ -2936,6 +2954,7 @@ local tests = {
 	test_facade_serves_defaults_when_not_initialized,
 	test_facade_delegates_to_the_default_client,
 	test_retry_after_paces_the_next_fetch,
+	test_retry_after_window_keeps_its_length_on_a_clock_set_back,
 	test_retry_after_window_without_cache_fails,
 	test_retry_after_window_is_capped_at_a_day,
 	test_absent_or_unreadable_retry_after_does_not_pace,

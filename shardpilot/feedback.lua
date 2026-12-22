@@ -59,6 +59,15 @@ function M.clear(c)
 	end
 end
 
+-- The device clock was set back (clock.follow, through the client).
+function M.shift_times(c, back)
+	for _, entry in ipairs(c.feedback_queue or {}) do
+		for _, wait in ipairs({ "deadline", "retry_at" }) do
+			if entry[wait] then entry[wait] = entry[wait] - back end
+		end
+	end
+end
+
 -- Only the current attempt on the head may settle it. Neither the host's
 -- copy nor a late callback can change what a later request sends.
 function M.tick(c)

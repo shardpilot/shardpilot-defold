@@ -67,6 +67,12 @@ local function finish(c, op, response, err)
 	end
 end
 
+-- The device clock was set back (clock.follow, through the client).
+function M.shift_times(c, back)
+	local op = c.purchase_pending
+	if op then op.deadline = op.deadline - back end
+end
+
 function M.poll(c)
 	local op = c.purchase_pending
 	if not op then return end

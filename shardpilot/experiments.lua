@@ -1183,6 +1183,7 @@ function M.new(config, deps)
 		-- captures this counter and stops when it moves.
 		cache_generation = 0,
 	}, Experiments)
+	clock.follow(ex)
 	-- Serve the persisted last-known-good assignments immediately after a
 	-- restart when a stored subject id exists and the record matches this
 	-- exact scope. Restoration records no application and mints no subject.
@@ -3473,6 +3474,18 @@ function Experiments:install(seq, scope, experiment_key, outcome, auth_epoch, re
 		self:arm_revalidation(clock.unix_ms())
 		-- Fetch installs serving state only. The host records an application.
 
+	end
+end
+
+-- The device clock was set back (clock.follow).
+function Experiments:shift_times(back)
+	for _, wait in ipairs({ "retry_after_ms", "revalidate_at_ms" }) do
+		if self[wait] then self[wait] = self[wait] - back end
+	end
+	for _, list in pairs(self.pending_exposure) do
+		for _, record in ipairs(list) do
+			if record.deadline then record.deadline = record.deadline - back end
+		end
 	end
 end
 

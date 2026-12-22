@@ -159,4 +159,30 @@ now = now + 120
 client:update(0)
 assert(#delivered == 3 and delivered[2] == fresh and delivered[3] == fresh)
 client:shutdown()
+
+-- A device clock that is set back lengthens neither the delay after a refusal
+-- nor the time an unanswered attempt may take.
+storage.reset()
+local attempts, answers = 0, {}
+client = assert(sdk.new(config(function(_, done)
+	attempts = attempts + 1
+	answers[attempts] = done
+end)))
+assert(client:set_consent(true))
+assert(client:submit_feedback(labels))
+client:update(0)
+answers[1](false)
+now = now - 86400
+client:update(0)
+now = now + 1
+client:update(0)
+assert(attempts == 2, "the delay grew with the clock")
+now = now - 86400
+client:update(0)
+now = now + 120
+client:update(0)
+now = now + 2
+client:update(0)
+assert(attempts == 3, "the unanswered attempt was held with the clock")
+client:shutdown()
 print("feedback categories, consent, retry, capacity and lifecycle passed")

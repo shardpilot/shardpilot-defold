@@ -121,6 +121,8 @@ run(function()
 	assert(c:fetch(function(r) got = r end) and got.ok and got.from_cache and got.error == "rate_limited")
 	local ok_p, err_p = c:fetch(function(r) got = r end)
 	assert(not ok_p and err_p == "rate_limited" and got.ok and got.from_cache and #requests == 2)
+	socket.now = socket.now - 86400
+	assert(not c:fetch(function(r) got = r end) and #requests == 2, "the pause still holds on a clock set back")
 	socket.now = socket.now + 61
 	next_response = { status = 200, response = golden.holdout.body, headers = golden.holdout.headers }
 	assert(c:fetch(function(r) got = r end) and got.ok and got.lineup.delivery == "holdout")
