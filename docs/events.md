@@ -27,14 +27,28 @@ Do not use legacy public SDK fields: `project_id`, `game_id`, `env`,
 Built-in helpers enqueue (wire `event_name`, with the helper in parentheses
 where it differs):
 
-- `level_start`, `level_complete`, `level_fail` (from the typed progression
-  verbs `track_level_start()`, `track_level_complete()`, `track_level_fail()`)
+- `app.screen_view` (from `screen()` with automatic `previous_screen_name`, and
+  the existing `screen_view()` helper)
+- `app.feature_used` (from `feature()`)
+- `level_start`, `level_complete`, `level_fail` (from the existing typed
+  progression verbs `track_level_start()`, `track_level_complete()`,
+  `track_level_fail()`)
 - `ad_impression_revenue` (from `track_ad_impression_revenue()`)
 - `app.session_started` (from the `session_start()` helper)
 - `app.session_ended` (from the `session_end()` helper)
-- `app.screen_view` (from the `screen_view()` helper)
 - `perf_summary`
 - `network_summary`
+
+The optional `shardpilot.gameplay` module additionally enqueues:
+
+- `progression_start`, `progression_end` (v1 from a game client, v2 from a
+  backend source; from `gameplay.start()` / `gameplay.resume()` and
+  `:complete()`, `:fail()`, `:draw()`, `:abandon()`, `:finish()`)
+- `tutorial_start`, `tutorial_step_complete`, `tutorial_complete`,
+  `tutorial_skip` (v1; from `gameplay.tutorial()` and `:step()`, `:complete()`,
+  `:skip()`)
+- `economy_tx` (v3 from a game client, v2 from a backend source; from
+  `gameplay.earn()` / `gameplay.spend()`)
 
 Every name on this list is registered in the platform's schema registry, as
 measured on 2026-08-29. Ingest refuses an event name with no registered schema
@@ -131,31 +145,33 @@ an already-expired background pause first, emitting one `idle_timeout` end at
 its deadline and opening no replacement. End events require no duration prop,
 and are suppressed unless analytics consent is granted.
 
-## Removed: `tutorial_start`, `tutorial_step_complete`, `tutorial_complete`
+## Optional Gameplay Layer (`shardpilot.gameplay`) and core `screen` / `feature`
 
-These three helpers were removed in 2026-08-29. They emitted event names with no
-schema in the registry, so their events already produced no fact anywhere, and
-ingest now refuses each of them per event (a whole-batch `400` only for a batch
-of nothing but unregistered events).
+The core SDK keeps `screen(name, props)` (`app.screen_view` v1 with automatic
+`previous_screen_name`; never emits `mobile_screen_view`) and
+`feature(key, props)` (`app.feature_used` v1) domain-neutral.
 
-They were not renamed, because no registered equivalent exists, and no schema was
-minted for them: game-specific names and tracking helpers belong in a game's own
-adapter rather than in a universal telemetry SDK, and the other four ShardPilot
-SDKs already work that way — Defold was the only one shipping typed game verbs.
+Games can require `shardpilot.gameplay` (verified against
+`conformance/gameplay-v1.json`) for:
 
-**That reasoning does not cover the progression verbs added in 2026-09-02**, and
-the sentence above should be read with this paragraph. `level_start`,
-`level_complete` and `level_fail` are REGISTERED canonical schemas
-(analytics.level_start.v1 / level_complete.v1 / level_fail.v1) with facts behind
-them, which is exactly what the tutorial names lacked; and every ShardPilot SDK
-now ships the same three typed verbs, so the parity argument now points the
-other way. A verb is worth having when it builds a registered event and
-validates the schema's own bounds before anything is queued — not when it wraps
-a name the platform never heard of.
+- **Progressions**: `gameplay.start(kind, name, options)` and
+  `gameplay.resume(id, kind, name, elapsed_ms, options)` return a stateful
+  object that measures foreground duration (excluding background pauses from
+  `on_window_event`), supports arbitrary concurrent or nested (`parent`)
+  progressions, and ends at most once via `:complete()`, `:fail()`, `:draw()`,
+  `:abandon()`, or `:finish()` (`result = "ended"`).
+- **Tutorials / onboarding**: `gameplay.tutorial(id, options)` returns a
+  stateful object with `:step(step_id, props)`, `:complete(props)`, and
+  `:skip(props)`, tracking `step_order`, last reached `step_id`, and foreground
+  `duration_ms`.
+- **Resources**: `gameplay.earn()` and `gameplay.spend()` emit `economy_tx` v3
+  from a game client (or v2 from a backend source) with positive finite floating
+  point `amount` (supporting idle-game magnitudes such as `1.5e33`) and optional
+  `balance_after`, `item_type`, `item_id`, and `progression` (`progression_id`).
 
-**Migration:** call `track()` directly with whatever name your analytics contract
-registers — `client:track("your_event", { … })`. The removed helpers did nothing
-but wrap that call.
+All existing helpers (`track_level_start`, `track_level_complete`,
+`track_level_fail`, `track_ad_impression_revenue`, `screen_view`) and arbitrary
+custom events via `track()` remain unchanged.
 
 `perf_summary` aggregates frame samples from `update(dt)` and uses
 `avg_fps`, `p50_frame_time_ms`, `p95_frame_time_ms`, `max_frame_time_ms`,

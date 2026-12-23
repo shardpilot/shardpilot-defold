@@ -964,11 +964,81 @@ the persisted state stays denied until the purge lands — so retry
 
 ## Sending analytics events
 
+### Core app helpers and optional Gameplay Layer
+
+Every app has two core helpers on `shardpilot.sdk` (no game concepts in core):
+
+- `shardpilot.screen(name[, props])` — emits `app.screen_view` v1 with
+  `screen_name` and automatic `previous_screen_name` (omitted on the first
+  screen; `mobile_screen_view` is never emitted).
+- `shardpilot.feature(key[, props])` — emits `app.feature_used` v1 with
+  `feature_key`.
+
+Games can additionally require the **optional** `shardpilot.gameplay` module
+(or `gameplay.new(client)` when using `shardpilot.new(config)`):
+
+<!-- doc-region: none -- optional gameplay layer and core screen/feature examples -->
+```lua
+local shardpilot = require "shardpilot.sdk"
+local gameplay = require "shardpilot.gameplay"
+
+-- Core app calls
+shardpilot.screen("home", { tab = "play" })
+shardpilot.feature("dark_mode", { enabled = true })
+
+-- 1. Progressions (any studio-defined kind: [a-z0-9_], 1..40 chars)
+local match = gameplay.start("match", "dust_arena", { mode = "5v5", id = "match_001" })
+local round = gameplay.start("round", "round_1", { parent = match })
+round:draw(0.5)                           -- complete / fail / draw / abandon / finish
+match:complete(3, { placement = 1 })      -- second end answers false, "already_ended"
+
+-- Resume an interrupted progression after restart (emits no start event)
+local quest = gameplay.resume("quest_escort_01", "quest", "escort_merchant", 20000)
+quest:complete(500)
+
+-- 2. Tutorial / onboarding objects
+local tut = gameplay.tutorial("onboarding_v1") -- pass { resume = true, step_order = ..., last_step_id = ..., elapsed_ms = ... } after restart
+tut:step("connect_account")                    -- automatic step_order + step duration_ms
+tut:skip({ trigger = "skip_button" })          -- or tut:complete()
+
+-- 3. Resources (coins, energy, lives, idle scales such as 1.5e33)
+gameplay.earn("coins", 50, "level_reward", { balance_after = 350, progression = match })
+gameplay.spend("stardust", 1.5e33, "prestige_upgrade", {
+  item_type = "upgrade",
+  item_id = "quantum_reactor",
+  balance_after = 2.5e32,
+})
+```
+
+- **Wire versions**: `progression_start` and `progression_end` use schema
+  version `1` from a game client (`2` from a backend source); `economy_tx` uses
+  schema version `3` from a game client (`2` from a backend source);
+  `tutorial_start`, `tutorial_step_complete`, `tutorial_complete`,
+  `tutorial_skip`, `app.screen_view`, and `app.feature_used` use schema version
+  `1`.
+- **Foreground timing**: progression and tutorial handles measure active
+  foreground milliseconds excluding background intervals reported via
+  `on_window_event`, and preserve elapsed time across backward clock jumps. Pass
+  `{ duration_ms = ms }` (or call `prog:set_duration_ms(ms)`) to override. A
+  killed process emits no implicit end event.
+- **Lua verb spelling**: `end` is a Lua keyword, so use
+  `prog:finish(score, props)` for progressions with no win condition (emits
+  `result = "ended"`).
+- **Rules**: every call accepts custom `props` where typed keys win; no call
+  throws, blocks a frame, or allocates per frame; without consent, progression
+  and tutorial handles still work locally and send nothing while refused
+  emissions return `false` with the reason code (`consent_unknown` or
+  `consent_denied`). Custom events continue through `shardpilot.track()`.
+  Purchases stay server-reported or store-connected, and crashes use
+  `shardpilot.crash`.
+
+### General tracking and legacy level verbs
+
 <!-- doc-region: none -- the consent API surface, listed call by call -->
 ```lua
 shardpilot.set_consent(true)                    -- prerequisite: nothing flows before this
 shardpilot.session_start()                      -- emits app.session_started
-shardpilot.screen_view("menu")                  -- emits app.screen_view
+shardpilot.screen("menu")                       -- emits app.screen_view with previous_screen_name
 shardpilot.track("play_cta_click", { cta_source = "main_menu" })
 shardpilot.observe_ping_ms(42)                  -- feeds network_summary
 ```

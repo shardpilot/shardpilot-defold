@@ -114,6 +114,59 @@ Only a grant starts a session. The SDK reports `app.session_started` for
 you. For mobile delivery, forward window events from your existing listener
 to `shardpilot.on_window_event(event)`. See [session handling](docs/sdk-reference.md#offline-durability-event-spool).
 
+## Screens, features, and optional Gameplay Layer
+
+Every app can call `shardpilot.screen(name, props)` (emitting `app.screen_view`
+v1 with automatic `previous_screen_name`) and `shardpilot.feature(key, props)`
+(emitting `app.feature_used` v1). Games can also require the optional
+`shardpilot.gameplay` module for stateful progression handles, tutorials, and
+resource transactions:
+
+<!-- doc-region: none -- optional gameplay module and core screen/feature overview -->
+```lua
+local shardpilot = require "shardpilot.sdk"
+local gameplay = require "shardpilot.gameplay"
+
+-- Core app calls (available without requiring shardpilot.gameplay)
+shardpilot.screen("world_map", { tab = "campaign" })
+shardpilot.feature("daily_spin", { source = "banner" })
+
+-- 1. Progression objects: any studio-defined kind ([a-z0-9_], 1..40 chars).
+--    Any number can be open at once; pass parent = outer to nest progressions.
+local level = gameplay.start("level", "world_1_level_3", { attempt = 1, mode = "campaign" })
+level:complete(1250, { stars = 3 })       -- also :fail(reason, score, props), :draw(score, props),
+                                          -- :abandon(reason, props), :finish(score, props)
+-- Continue after a restart without emitting a new start event:
+local quest = gameplay.resume("quest_escort_01", "quest", "escort_merchant", 20000)
+
+-- 2. Tutorial / onboarding objects (automatic step_order and foreground timing)
+local tut = gameplay.tutorial("onboarding_v1")
+tut:step("move_camera")
+tut:complete()                            -- or tut:skip({ trigger = "skip_button" })
+
+-- 3. Resources (any currency or resource; positive finite number including idle scales)
+gameplay.earn("coins", 50, "level_reward", { balance_after = 350, progression = level })
+gameplay.spend("stardust", 1.5e33, "prestige_upgrade", {
+    item_type = "upgrade",
+    item_id = "quantum_reactor",
+    balance_after = 2.5e32,
+})
+```
+
+- Progression and tutorial handles measure active foreground time automatically
+  (excluding background pauses forwarded through `on_window_event`); pass
+  `{ duration_ms = ... }` or call `handle:set_duration_ms(ms)` to supply your
+  own length. Ending a handle more than once returns `false, "already_ended"`.
+- In Lua, `end` is a reserved keyword, so the non-win ending verb is
+  `handle:finish(score, props)` (emitting `result = "ended"`).
+- Without consent, progression and tutorial handles still work locally and send
+  nothing; refused emissions return `false` with the reason code.
+- If you use `shardpilot.new(config)` instead of the module singleton, bind a
+  gameplay instance with `local gp = gameplay.new(client)`.
+- Existing helpers (`track_level_start`, `track_level_complete`,
+  `track_level_fail`, `track_ad_impression_revenue`, `screen_view`) and custom
+  `track(name, props)` calls keep their existing behavior.
+
 ## See the event
 
 Open **Data → DebugView** in the same app and environment and look for

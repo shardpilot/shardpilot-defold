@@ -20,6 +20,7 @@ local queue = require "shardpilot.queue"
 local remote_config_mod = require "shardpilot.remote_config"
 local purchase = require "shardpilot.purchase_reference"
 local feedback = require "shardpilot.feedback"
+local lifecycle = require "shardpilot.internal.lifecycle"
 local sampling = require "shardpilot.sampling"
 local storage = require "shardpilot.storage"
 local transport = require "shardpilot.transport"
@@ -3053,6 +3054,7 @@ function Client:set_consent(decision, notice)
 		-- published when it delivers), so this wipe is the point where an
 		-- owed summary becomes a real, terminal loss.
 		self:reset_samplers()
+		self.last_screen_name = nil
 		if #self.owed_summaries > 0 then
 			self.stats.dropped = self.stats.dropped + #self.owed_summaries
 		end
@@ -3417,6 +3419,9 @@ function Client:on_window_event(event)
 		local entering = not self.backgrounded
 		self.backgrounded = true
 		self.promotions:pause()
+		if entering then
+			lifecycle.pause(self, clock.unix_ms())
+		end
 		local session = self.session
 		if session and (not self.paused or self.paused.session ~= session) then
 			local now = clock.unix_ms()
@@ -3439,8 +3444,12 @@ function Client:on_window_event(event)
 		return saved, err
 	end
 	if signal == "foreground" then
+		local now = self.backgrounded and clock.unix_ms() or nil
+		if self.backgrounded then
+			lifecycle.resume(self, now)
+		end
 		if self.backgrounded and self.session then
-			self.session.active_since_ms = clock.unix_ms()
+			self.session.active_since_ms = now
 			self.session.active_since_frames = self.frame_seconds
 			self.session.background_reported = false
 		end
@@ -3526,6 +3535,71 @@ function Client:screen_view(screen_name, props)
 	end
 	out.screen_name = screen_name
 	return self:track("app.screen_view", out)
+end
+
+local function trim_non_empty_ascii(value)
+	if type(value) ~= "string" then
+		return nil
+	end
+	local trimmed = value:match("^[ \t\n\v\f\r]*(.-)[ \t\n\v\f\r]*$")
+	if trimmed == "" then
+		return nil
+	end
+	return trimmed
+end
+
+function Client:screen(name, props)
+	if not self.initialized or self.closing then
+		return self:_record_refusal("shutdown")
+	end
+	if not self:_require_client_source() then
+		return self:_record_refusal("source_not_client")
+	end
+	local clean_name = trim_non_empty_ascii(name)
+	if not clean_name then
+		return self:_record_refusal("invalid_screen_name")
+	end
+	if props ~= nil and type(props) ~= "table" then
+		return self:_record_refusal("invalid_props")
+	end
+	local out = {}
+	if props ~= nil then
+		for key, value in pairs(props) do
+			out[key] = value
+		end
+	end
+	out.screen_name = clean_name
+	out.previous_screen_name = self.last_screen_name
+	local ok, err = self:track("app.screen_view", out)
+	if not ok then
+		return false, err
+	end
+	self.last_screen_name = clean_name
+	return true
+end
+
+function Client:feature(key, props)
+	if not self.initialized or self.closing then
+		return self:_record_refusal("shutdown")
+	end
+	if not self:_require_client_source() then
+		return self:_record_refusal("source_not_client")
+	end
+	local clean_key = trim_non_empty_ascii(key)
+	if not clean_key then
+		return self:_record_refusal("invalid_feature_key")
+	end
+	if props ~= nil and type(props) ~= "table" then
+		return self:_record_refusal("invalid_props")
+	end
+	local out = {}
+	if props ~= nil then
+		for k, value in pairs(props) do
+			out[k] = value
+		end
+	end
+	out.feature_key = clean_key
+	return self:track("app.feature_used", out)
 end
 
 -- The progression schemas' bounds: attempt is a count from 1 that fits 16
@@ -4105,6 +4179,7 @@ function Client:shift_times(back)
 	end
 	feedback.shift_times(self, back)
 	purchase.shift_times(self, back)
+	lifecycle.shift_times(self, back)
 end
 
 function Client:update(dt)
@@ -4295,6 +4370,7 @@ function Client:enqueue_summaries(flush_ids)
 	-- belt-and-suspenders clear is only reachable already-empty).
 	if not self:analytics_admitted() then
 		self:reset_samplers()
+		self.last_screen_name = nil
 		self.owed_summaries = {}
 		return
 	end
@@ -7672,6 +7748,7 @@ function Client:bounded_shutdown(timeout_seconds, callback)
 	self.closing = closing
 	play.stop(self)
 	feedback.clear(self)
+	self.last_screen_name = nil
 	purchase.poll(self)
 	self.promotions:close()
 	non_objection_recording.poll(self, "shutdown")
@@ -7808,6 +7885,7 @@ end
 function Client:shutdown()
 	play.stop(self)
 	feedback.clear(self)
+	self.last_screen_name = nil
 	self.promotions:close()
 	self.non_objection_closing = true
 	purchase.poll(self)
@@ -8055,6 +8133,7 @@ end
 function Client:finish_teardown()
 	play.stop(self)
 	feedback.clear(self)
+	self.last_screen_name = nil
 	self.non_objection_closing = true
 	purchase.invalidate(self)
 	purchase.poll(self)
