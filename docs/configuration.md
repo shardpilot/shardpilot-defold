@@ -127,7 +127,9 @@ After an idle boundary, the next meaningful event starts a new session.
 Use `mark_activity()` for player input without an event. It refreshes an active
 session only. For periodic host telemetry, use the fourth argument of `track()`
 with `session_activity = false`. You can include `schema_version` in that same
-table. SDK sampling, summaries and delivery retries do not count as activity.
+table. SDK sampling, summaries and delivery retries do not count as activity. An
+accepted `gameplay.earn()` or `gameplay.spend()` counts at its call; the later
+delivery of its sum does not.
 
 Canonical analytics scope configuration was introduced in `v0.13.0` and requires an
 ingest consumer that accepts it. Source releases are published after owner tagging. Its values

@@ -193,11 +193,17 @@ Games can require `shardpilot.gameplay` (verified against
   included, whose calls answer `"queue_full"` and give a working object. A start
   goes out as it was called, with those props and that time (a late one with the
   time of the consent answer), and whatever names its object (an end, a step, a
-  resource call, a child) follows it. As many
-  starts wait as the queue holds events, and at least 1000; one past that gives an
-  object that refuses. What waits leaves a tenth of the queue to new calls, so it
-  does not keep the end of another round out. While the queue is full, a frame
-  builds nothing for what waits.
+  resource call, a child) follows it. As many starts wait as the queue holds
+  events, and at least 1000; one past that gives an object that refuses. What
+  waits leaves a tenth of the queue to new calls, so it does not keep the end of
+  another round out. While the queue is full, a frame builds nothing for what
+  waits.
+- **Sessions**: an accepted `earn()` or `spend()` opens or renews the session at
+  its call, as an event does. Its sum belongs to that session, with the time of
+  the last call in it, and leaves ahead of the session end. If only the end finds
+  a place, the sum goes out later, still in the old session. The same holds for a
+  start that waits. Neither opens a session to be delivered; what found no open
+  session at its call belongs to the next one.
 - **Another player or a new answer**: before `identify()`,
   `set_anonymous_id()` or `set_consent(true)` takes effect, the SDK sends what
   the queue has room for. A start that still waits is then dropped, counted once

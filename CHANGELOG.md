@@ -18,6 +18,9 @@
 - What waits belongs to the player and the consent answer it was taken under. On
   `identify`, `set_anonymous_id` or a new consent answer a start that still waits
   is dropped and never sent under the new one; a sum goes out for its own player.
+- An `earn` or `spend` opens or renews the session at its call. Its sum stays in
+  that session and leaves ahead of the end. The delivery of a sum no longer
+  renews a session or opens a new one.
 - `shutdown` sends waiting sums and starts before the session end, as long as its
   deadline allows and also after a failed delivery, and leaves the rest to the
   durable spool.

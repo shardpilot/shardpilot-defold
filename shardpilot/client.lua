@@ -3273,6 +3273,7 @@ end
 -- nothing to roll back, because nothing was touched.
 function Client:start_session(props, fact)
 	local replaced = self.session
+	if replaced then lifecycle.flush_session(self, replaced, 2) end
 	local fresh = fact and fact.prepared_session or new_session("session-" .. id.uuid())
 	local first = replaced == nil and self.ended_session == nil
 	if first then
@@ -3343,6 +3344,7 @@ function Client:session_end(reason)
 	if type(reason) ~= "string" or reason == "" then
 		reason = "session_end"
 	end
+	lifecycle.flush_session(self, self.session, 1)
 	local ok, err = self:enqueue_event("app.session_ended", { reason = reason })
 	if not ok then
 		return false, err
@@ -3495,6 +3497,7 @@ function Client:begin_session_clock(session)
 	session.active_since_ms, session.active_since_frames, session.active_ms = now, self.frame_seconds, 0
 	self:record_activity(now)
 	self.paused = self.backgrounded and { session = session, wall_ms = now, frames = self.frame_seconds } or nil
+	lifecycle.session_opened(self, session)
 end
 
 function Client:record_activity(now)
@@ -3544,6 +3547,7 @@ function Client:run_boundary(deadline)
 		return true
 	end
 	local closing = self.session
+	lifecycle.flush_session(self, closing, 1)
 	local stamp_ms = session_boundary_ms(closing, math.min(deadline, clock.unix_ms()))
 	local end_ts = clock.iso_utc(stamp_ms)
 	local ok, err = self:enqueue_event("app.session_ended", { reason = "idle_timeout" }, nil,
@@ -4014,10 +4018,16 @@ function Client:open_owed_session(fact, prepared_session, deadline)
 end
 
 -- An explicit application is host activity even before its fact is sealed.
--- Pin the initial lazy session now; background delivery must not choose it.
 function Client:open_experiment_application_session()
+	return self:open_session_for_activity({ omit_user_id = true })
+end
+
+-- Host activity whose event goes out later: an experiment application, a gameplay
+-- resource call. It opens or renews the session as the event itself would. Pin
+-- the initial lazy session now; background delivery must not choose it.
+function Client:open_session_for_activity(fact)
 	if self.config.source == "backend" then return true end
-	local opened, err = self:open_owed_session({ omit_user_id = true }, nil, self:session_deadline())
+	local opened, err = self:open_owed_session(fact, nil, self:session_deadline())
 	if not opened then return false, err end
 	if self.session == nil and self.ended_session == nil then
 		local lazy = new_session("session-" .. id.uuid())
@@ -4149,8 +4159,8 @@ function Client:enqueue_event(event_name, props, context, fact, host_event, opti
 	-- wire timestamp cannot precede a prior event on this session stream.
 	if fact and fact.promotion_ms then now_ms = session_boundary_ms(stream, fact.promotion_ms) end
 	if fact and fact.taken_ms then
-		-- A gameplay start that waited keeps the time of its call. It never looks
-		-- taken later than now, also when the device clock was set back since.
+		-- A gameplay start or sum that waited keeps the time of its (last) call. It
+		-- never looks taken later than now, also when the clock was set back since.
 		now_ms = math.min(now_ms, session_boundary_ms(stream, fact.taken_ms))
 	end
 	local event = {
@@ -7996,8 +8006,8 @@ function Client:shutdown()
 	local session_end_owed = false
 	if not suppress_wire then
 		-- Gameplay starts and sums that waited for room go before the session
-		-- end, here and in the loop below: after it each would open a session of
-		-- its own. While some still wait the queue is full and refuses the end.
+		-- end, here and in the loop below. While some still wait the queue is full
+		-- and refuses the end.
 		lifecycle.flush_resources(self)
 	end
 	if self.session_active then

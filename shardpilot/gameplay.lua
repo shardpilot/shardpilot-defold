@@ -277,7 +277,7 @@ local function may_send(client, bucket)
 end
 
 -- Sends a sum as it was taken: for the player of its calls, whoever plays now.
-function ClientState:emit_bucket(bucket, sharing)
+function ClientState:emit_bucket(bucket, spare)
 	local client = self.client
 	if not may_send(client, bucket) then
 		return false, "consent_changed"
@@ -285,7 +285,7 @@ function ClientState:emit_bucket(bucket, sharing)
 	if not client.initialized then
 		return false, "shutdown"
 	end
-	if lifecycle.is_queue_full(client, sharing) then
+	if lifecycle.is_queue_full(client, bucket.fact, spare) then
 		return false, "queue_full"
 	end
 	local named = bucket.progression_id and self.open_by_id[bucket.progression_id]
@@ -326,7 +326,7 @@ function ClientState:remove_bucket(target)
 	end
 end
 
-function ClientState:flush_due_buckets(now_ms, sharing)
+function ClientState:flush_due_buckets(now_ms, spare)
 	local q = self.bucket_queue
 	if #q == 0 then
 		return
@@ -335,36 +335,40 @@ function ClientState:flush_due_buckets(now_ms, sharing)
 	while i <= #q do
 		local bucket = q[i]
 		if bucket and (bucket.due or (now_ms - bucket.opened_at_ms) >= RESOURCE_FLUSH_INTERVAL_MS) then
-			local ok, err = self:emit_bucket(bucket, sharing)
+			local ok, err = self:emit_bucket(bucket, spare)
 			if not ok and err == "queue_full" then
 				bucket.due = true
 				return
 			end
-			self:remove_bucket_at(i)
+			-- That can have ended an old session, which sends sums of its own.
+			self:remove_bucket(bucket)
+			i = 1
 		else
 			i = i + 1
 		end
 	end
 end
 
--- Sends the sums of one progression, or all of them, oldest first. Once the
--- queue is full the rest of them stay and are due.
-function ClientState:flush_buckets(prog_id)
+-- Sends the sums of one progression or of one session, or all of them, oldest
+-- first. Once the queue is full the rest of them stay and are due.
+function ClientState:flush_buckets(prog_id, session, spare)
 	local q = self.bucket_queue
 	local full = false
 	local i = 1
 	while i <= #q do
 		local bucket = q[i]
-		if prog_id == nil or bucket.progression_id == prog_id then
+		if (prog_id == nil or bucket.progression_id == prog_id)
+			and (session == nil or bucket.fact.session_table == session) then
 			if not full then
-				local ok, err = self:emit_bucket(bucket)
+				local ok, err = self:emit_bucket(bucket, spare)
 				full = not ok and err == "queue_full"
 			end
 			if full then
 				bucket.due = true
 				i = i + 1
 			else
-				self:remove_bucket_at(i)
+				self:remove_bucket(bucket)
+				i = 1
 			end
 		else
 			i = i + 1
@@ -455,6 +459,16 @@ function ClientState:on_flush_resources()
 	self:flush_buckets()
 end
 
+function ClientState:on_session_opened(session)
+	for i = 1, #self.bucket_queue do
+		lifecycle.belong_to(self.bucket_queue[i].fact, session)
+	end
+end
+
+function ClientState:on_session_ending(session, spare)
+	self:flush_buckets(nil, session, spare)
+end
+
 function ClientState:has_owed_work()
 	return #self.bucket_queue > 0
 end
@@ -463,7 +477,7 @@ function ClientState:on_tick(now_ms)
 	if #self.bucket_queue == 0 then
 		return
 	end
-	self:flush_due_buckets(now_ms or clock.unix_ms(), true)
+	self:flush_due_buckets(now_ms or clock.unix_ms(), lifecycle.shared_places(self.client))
 end
 
 function ClientState:on_before_shutdown()
@@ -870,6 +884,18 @@ local function current_progression_impl(bound_target, kind, name)
 	return newest
 end
 
+-- One more call in a sum that is open. It renews the session, as an event would.
+local function add_call(client, bucket, amount, balance_after)
+	client:mark_activity()
+	bucket.fact.taken_ms = clock.unix_ms()
+	bucket.amount = amount
+	bucket.count = bucket.count + 1
+	if balance_after ~= nil then
+		bucket.balance_after = balance_after
+	end
+	return true
+end
+
 local function track_resource(bound_target, direction, resource, amount, reason, options)
 	local client = client_for(bound_target)
 	if not client or not client.initialized or client.closing then
@@ -954,6 +980,12 @@ local function track_resource(bound_target, direction, resource, amount, reason,
 			.. "\0" .. (item_id or "")
 			.. "\0" .. (prog_id or "")
 		local bucket = state.active_by_key[key]
+		if bucket and (client:session_deadline(now_ms) or bucket.fact.session_table ~= client.session) then
+			-- Its session is over: this call opens a sum of the next one.
+			bucket.due = true
+			state.active_by_key[key] = nil
+			bucket = nil
+		end
 		if bucket then
 			local expired = bucket.due or (now_ms - bucket.opened_at_ms) >= RESOURCE_FLUSH_INTERVAL_MS
 			local next_sum = bucket.amount + amount
@@ -976,22 +1008,12 @@ local function track_resource(bound_target, direction, resource, amount, reason,
 				local ok, err = state:emit_bucket(bucket)
 				if not ok and err == "queue_full" then
 					bucket.due = true
-					bucket.amount = next_sum
-					bucket.count = bucket.count + 1
-					if balance_after ~= nil then
-						bucket.balance_after = balance_after
-					end
-					return true
+					return add_call(client, bucket, next_sum, balance_after)
 				end
 				state:remove_bucket(bucket)
 				bucket = nil
 			else
-				bucket.amount = next_sum
-				bucket.count = bucket.count + 1
-				if balance_after ~= nil then
-					bucket.balance_after = balance_after
-				end
-				return true
+				return add_call(client, bucket, next_sum, balance_after)
 			end
 		end
 		if #state.bucket_queue >= MAX_RESOURCE_BUCKETS then
@@ -1000,9 +1022,10 @@ local function track_resource(bound_target, direction, resource, amount, reason,
 				return record_client_refusal(client, "queue_full")
 			end
 		end
+		lifecycle.open_session(client)
 		local new_bucket = {
 			key = key,
-			fact = lifecycle.delayed_fact(client),
+			fact = lifecycle.pin(client, lifecycle.delayed_fact(client)),
 			direction = direction,
 			currency_type = clean_resource,
 			amount = amount,

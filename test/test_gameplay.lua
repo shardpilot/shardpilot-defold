@@ -970,6 +970,7 @@ end
 -- 2c. What waits behind a full queue: whose it is, when it goes out and when it is dropped.
 do
 	local lifecycle = require("shardpilot.internal.lifecycle")
+	local iso = require("shardpilot.clock").iso_utc
 	local big = { text = string.rep("x", 3000) }
 	socket.now = 26000
 
@@ -1042,6 +1043,28 @@ do
 		scene(saved_events)
 		sys.get_save_file, sys.save, sys.load = nil, nil, nil
 		return saved_events()
+	end
+
+	-- Everything that was sent since the last look, the session events included.
+	local function sent_events()
+		local out = {}
+		for _, request in ipairs(requests) do
+			for _, ev in ipairs(decode_json(request.body).events or {}) do
+				if ev.event_name ~= "filler" then
+					out[#out + 1] = ev
+				end
+			end
+		end
+		requests = {}
+		return out
+	end
+
+	local function names(events)
+		local out = {}
+		for i, ev in ipairs(events) do
+			out[i] = ev.event_name:gsub("^app%.", "")
+		end
+		return table.concat(out, " ")
 	end
 
 	local function new_declaration()
@@ -1142,7 +1165,6 @@ do
 
 	-- A start that waited goes out as it was called, with those props and that time. A late
 	-- one has the props of its call and the time of the answer.
-	local iso = require("shardpilot.clock").iso_utc
 	for _, answered in ipairs({ true, false }) do
 		local c, gp = new_client("app_as_it_was_called_" .. tostring(answered), nil, answered)
 		if answered then
@@ -1227,19 +1249,221 @@ do
 		assert(c:set_consent(false) and c:shutdown())
 	end
 
-	-- Accepted sums outlive a change of the player, each for its own one.
-	do
-		local c, gp = new_client("app_sums_of_two_players")
+	-- Sums that wait at a sign-in go out for the earlier player: before the sign-in counts if
+	-- there is room, and otherwise later, but still as theirs.
+	for _, room in ipairs({ true, false }) do
+		local c, gp = new_client("app_sums_of_two_players_" .. tostring(room), room and { buffer_size = 50, batch_size = 50 } or nil)
 		assert(c:identify("user-a"))
-		fill(c)
+		if not room then
+			fill(c)
+		end
 		assert(gp:earn("coins", 10, "loot"))
 		assert(c:identify("user-b"))
+		if room then
+			assert(c:track("first_of_b"))
+		end
 		assert(gp:earn("coins", 5, "loot"))
 		socket.now = socket.now + 61
 		local evs = deliver(c)
+		if room then
+			assert(evs[2].event_name == "first_of_b", "the sum of the earlier player leaves before the sign-in counts")
+			table.remove(evs, 2)
+		end
 		assert(#evs == 2, "two players make two sums, got " .. #evs)
 		assert(evs[1].user_id == "user-a" and evs[1].props.amount == 10)
 		assert(evs[2].user_id == "user-b" and evs[2].props.amount == 5)
+		c:shutdown()
+	end
+
+	-- A sum belongs to the session it was made in and leaves ahead of its end, with the time
+	-- of its last call. No session opens to carry it.
+	for ending, call in pairs({
+		idle = function()
+			socket.now = socket.now + 20
+		end,
+		ended = function(c)
+			return assert(c:session_end())
+		end,
+		replaced = function(c)
+			return assert(c:session_start())
+		end,
+	}) do
+		local c, gp = new_client("app_sum_then_" .. ending, { buffer_size = 50, batch_size = 50, foreground_idle_timeout_seconds = 30 })
+		assert(c:session_start() and gp:earn("coins", 1, "loot"))
+		socket.now = socket.now + 10
+		assert(gp:earn("coins", 2, "loot"))
+		local called = socket.now
+		socket.now = socket.now + 10
+		call(c)
+		for _ = 1, 3 do
+			socket.now = socket.now + 20
+			c:update(0)
+		end
+		assert(c:flush(10))
+		local evs = sent_events()
+		local expected = "session_started economy_tx session_ended" .. (ending == "replaced" and " session_started session_ended" or "")
+		assert(names(evs) == expected, ending .. ": " .. names(evs))
+		assert(evs[2].props.amount == 3 and evs[2].session_id == evs[1].session_id and evs[3].session_id == evs[1].session_id)
+		assert(evs[2].event_ts == iso(called * 1000), ending .. ": the time of the last call")
+		c:shutdown()
+	end
+
+	-- When the queue has a place for the end only, the end goes in and the sum or the start
+	-- goes out after it, still in the old session and with a time inside it. The next call
+	-- opens a sum of the next session.
+	for _, what in ipairs({ "sum", "start" }) do
+		local c, gp, internal = new_client("app_late_" .. what, { batch_size = 1 })
+		assert(c:session_start() and c:flush(10))
+		local old = sent_events()[1].session_id
+		local saved_http, held = http.request, {}
+		http.request = function(url, method, callback, headers, body)
+			requests[#requests + 1] = { url = url, body = body }
+			held[#held + 1] = callback
+		end
+		fill(c)
+		if what == "sum" then
+			assert(gp:earn("coins", 10, "loot"))
+		else
+			assert(select(2, gp:start_progression("level", "late")) == "queue_full")
+		end
+		c:flush(10) -- one of two events is on its way, one place is free
+		local last = socket.now
+		assert(c:session_end(), "what waits must not push the end of the session out")
+		assert(internal.queue.items[2].event_name == "app.session_ended")
+		http.request = saved_http
+		for i = 1, #held do
+			held[i](nil, nil, { status = 202, response = '{"accepted":1}' })
+		end
+		if what == "sum" then
+			assert(c:flush(10) and gp:earn("coins", 5, "loot"))
+		end
+		socket.now = socket.now + 61
+		for _ = 1, 4 do
+			c:update(0)
+			assert(c:flush(10))
+		end
+		local evs = sent_events()
+		assert(names(evs) == (what == "sum" and "session_ended session_started economy_tx economy_tx" or "session_ended progression_start"),
+			what .. ": " .. names(evs))
+		local late, next_sum
+		for _, ev in ipairs(evs) do
+			if ev.event_name == "progression_start" or ev.props and ev.props.amount == 10 then
+				late = ev
+			elseif ev.props and ev.props.amount == 5 then
+				next_sum = ev
+			end
+		end
+		assert(late.session_id == old and late.event_ts == iso(last * 1000), what .. " belongs to the old session")
+		assert(what == "start" or next_sum.session_id ~= old, "the next call belongs to the next session")
+		c:shutdown()
+	end
+
+	-- A start that found no open session belongs to the next one, however short that is.
+	do
+		local c, gp = new_client("app_start_of_a_short_session", { batch_size = 1 })
+		assert(c:session_start() and c:flush(10) and c:track("filler") and c:session_end())
+		requests = {}
+		assert(select(2, gp:start_progression("level", "between")) == "queue_full")
+		local saved_http, held = http.request, {}
+		http.request = function(url, method, callback, headers, body)
+			requests[#requests + 1] = { url = url, body = body }
+			held[#held + 1] = callback
+		end
+		-- Each delivery frees one place, and the session itself takes it.
+		for _, call in ipairs({ "session_start", "session_end" }) do
+			assert(c:flush(10) and c[call](c), call)
+			table.remove(held)(nil, nil, { status = 202, response = '{"accepted":1}' })
+		end
+		http.request = saved_http
+		for _ = 1, 4 do
+			c:update(0)
+			assert(c:flush(10))
+		end
+		local evs = sent_events()
+		assert(names(evs) == "session_ended session_started session_ended progression_start", names(evs))
+		assert(evs[4].session_id == evs[2].session_id)
+		c:shutdown()
+	end
+
+	-- It needs one place then, not one more for a session, so a queue of one is enough. And a
+	-- replacement gets the two places of its own.
+	do
+		local c, gp = new_client("app_late_sum_in_one_place", { buffer_size = 1, batch_size = 1 })
+		assert(c:session_start() and c:flush(10))
+		assert(gp:earn("coins", 10, "loot") and c:session_end())
+		socket.now = socket.now + 61
+		for _ = 1, 3 do
+			assert(c:flush(10))
+			c:update(0)
+		end
+		local evs = sent_events()
+		assert(names(evs) == "session_started session_ended economy_tx", names(evs))
+		assert(evs[3].session_id == evs[1].session_id)
+		c:shutdown()
+
+		c, gp = new_client("app_replaced_in_three_places", { buffer_size = 3, batch_size = 3 })
+		assert(c:session_start() and c:flush(10) and c:track("filler") and gp:earn("coins", 10, "loot"))
+		assert(c:session_start(), "what waits must not push a replacement out")
+		c:shutdown()
+	end
+
+	-- A resource call is activity, the later delivery of its sum is not: the session ends one
+	-- idle timeout after the last call. A game that does nothing else stays in its session.
+	do
+		local c, gp = new_client("app_resource_calls_are_activity", { buffer_size = 50, batch_size = 50, foreground_idle_timeout_seconds = 90 })
+		assert(c:session_start())
+		for _ = 1, 30 do
+			assert(gp:earn("coins", 1, "loot"))
+			socket.now = socket.now + 20
+			c:update(0)
+		end
+		local last_call = socket.now - 20
+		for _ = 1, 30 do
+			socket.now = socket.now + 10
+			c:update(0)
+		end
+		assert(c:flush(10))
+		local evs = sent_events()
+		local last = evs[#evs]
+		assert(names(evs):find("session_started", 2, true) == nil and last.event_name == "app.session_ended", names(evs))
+		assert(last.event_ts == iso((last_call + 90) * 1000), "ended at " .. last.event_ts .. ", not at " .. iso((last_call + 90) * 1000))
+
+		-- After that end the next call opens the next session, at its own time.
+		assert(gp:earn("coins", 7, "loot"))
+		local called = socket.now
+		socket.now = socket.now + 61
+		c:update(0)
+		assert(c:flush(10))
+		evs = sent_events()
+		assert(names(evs) == "session_started economy_tx" and evs[1].event_ts == iso(called * 1000), names(evs) .. " " .. evs[1].event_ts)
+		assert(evs[2].session_id == evs[1].session_id and evs[1].session_id ~= last.session_id)
+		c:shutdown()
+	end
+
+	-- With a full queue neither that end nor the next start finds a place. What is called
+	-- then belongs to the next session, although the old one is still open.
+	do
+		local c, gp = new_client("app_called_after_an_expired_session", { foreground_idle_timeout_seconds = 30 })
+		assert(c:session_start() and c:flush(10))
+		local old = sent_events()[1].session_id
+		fill(c)
+		socket.now = socket.now + 40
+		local dropped = c:snapshot().dropped
+		assert(gp:earn("coins", 7, "loot") and select(2, gp:start_progression("level", "next")) == "queue_full")
+		assert(c:snapshot().dropped == dropped, "an accepted call and a start that waits are no drops")
+		for _ = 1, 8 do
+			socket.now = socket.now + 10
+			c:update(0)
+			assert(c:flush(10))
+		end
+		local evs = sent_events()
+		assert(names(evs):find("^session_ended session_started "), names(evs))
+		local seen = {}
+		for _, ev in ipairs(evs) do
+			seen[ev.event_name] = ev
+		end
+		assert(evs[1].session_id == old and seen.economy_tx.session_id == evs[2].session_id
+			and seen.progression_start.session_id == evs[2].session_id and evs[2].session_id ~= old)
 		c:shutdown()
 	end
 
@@ -1364,6 +1588,68 @@ do
 		c:shutdown()
 	end
 
+	-- Sending the first event of the next session ends the old one, and that sends what the old
+	-- one still holds. Each sum and each start goes out once all the same.
+	for _, what in ipairs({ "sum", "due_sum", "start" }) do
+		local c, gp = new_client("app_ends_the_old_one_with_a_" .. what,
+			{ buffer_size = what == "start" and 3 or 6, batch_size = 3, foreground_idle_timeout_seconds = 30 })
+		local round = assert(gp:start_progression("round", "one"))
+		assert(c:flush(10))
+		requests = {}
+		fill(c)
+		local waits
+		if what == "start" then
+			gp:start_progression("level", "of_the_old_session")
+		else
+			assert(gp:earn("coins", 1, "loot"))
+		end
+		socket.now = socket.now + 40
+		if what == "start" then
+			waits = gp:start_progression("level", "of_the_next_session")
+		else
+			assert(gp:earn("gems", 2, "loot", { progression = round }))
+		end
+		if what == "due_sum" then
+			refuses("queue_full", round:finish("success"))
+		end
+		assert(c:flush(10)) -- room, but no frame that could end the session
+		if what == "due_sum" then
+			assert(c:flush(10))
+		end
+		if what == "start" then
+			refuses("queue_full", waits:finish("success"))
+		else
+			assert(round:finish("success"))
+		end
+		for _ = 1, 4 do
+			socket.now = socket.now + 20
+			c:update(0)
+			assert(c:flush(10))
+		end
+		local evs = sent_events()
+		assert(names(evs) == (what == "start"
+			and "progression_start session_ended session_started progression_start session_ended"
+			or "economy_tx session_ended session_started economy_tx progression_end session_ended"), what .. ": " .. names(evs))
+		c:shutdown()
+	end
+
+	-- A round that was finished before a sign-in and denied after it is over for good.
+	for label, change in pairs({
+		user = function(c) return c:identify("user-b") end,
+		device = function(c) return c:set_anonymous_id("device-b") end,
+	}) do
+		local c, gp = new_client("app_finished_then_another_" .. label, { buffer_size = 50 })
+		assert(c:identify("user-a"))
+		local round = assert(gp:start_progression("round", "one"))
+		assert(round:finish("failure") and change(c) and c:set_consent(false))
+		refuses("consent_denied", round:reopen())
+		assert(c:set_consent(true))
+		refuses("consent_denied", round:reopen())
+		refuses("consent_denied", gp:earn("coins", 1, "loot", { progression = round }))
+		assert(gp:current_progression("round") == nil)
+		c:shutdown()
+	end
+
 	-- Held through a denial, or started, restored or resumed under one: consent_denied for
 	-- good, also after a later yes, and dead by name as well: in earn, in spend and as a
 	-- parent. Restoring again after that yes gives an object that works.
@@ -1466,8 +1752,7 @@ do
 		assert(c:session_start() and c:flush(10) and c:session_end())
 		requests = {}
 		local _, p_err = gp:start_progression("level", "needs_two")
-		assert(p_err == "queue_full" and gp:earn("coins", 3, "loot"))
-		socket.now = socket.now + 61
+		assert(p_err == "queue_full")
 		local dropped, built, enqueue_event = c:snapshot().dropped, 0, internal.enqueue_event
 		internal.enqueue_event = function(...)
 			built = built + 1
@@ -1479,7 +1764,7 @@ do
 		internal.enqueue_event = nil
 		assert(built == 0 and c:snapshot().dropped == dropped, "built " .. built .. " events in 50 frames")
 		local evs = deliver(c)
-		assert(#evs == 2 and evs[1].event_name == "progression_start" and evs[2].event_name == "economy_tx")
+		assert(#evs == 1 and evs[1].event_name == "progression_start")
 		c:shutdown()
 	end
 
