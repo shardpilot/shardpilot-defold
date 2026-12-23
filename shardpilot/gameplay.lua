@@ -231,10 +231,11 @@ local function get_state(client)
 		state = setmetatable({
 			client = client,
 			denial_epoch = 0,
+			pending_start_count = 0,
 			open_list = {},
 			open_by_id = {},
-			buckets = {},
-			bucket_order = {},
+			active_by_key = {},
+			bucket_queue = {},
 		}, ClientState)
 		client._gameplay_state = state
 		lifecycle.observe(client, state)
@@ -289,34 +290,58 @@ function ClientState:emit_bucket(bucket)
 	return self.client:enqueue_event("economy_tx", out, nil, BUCKET_RETRY_FACT, false, ECONOMY_V3_OPTIONS)
 end
 
-function ClientState:remove_bucket_key(key)
-	self.buckets[key] = nil
-	local order = self.bucket_order
-	for i = 1, #order do
-		if order[i] == key then
-			table.remove(order, i)
+function ClientState:remove_bucket_at(index)
+	local bucket = self.bucket_queue[index]
+	if bucket and self.active_by_key[bucket.key] == bucket then
+		self.active_by_key[bucket.key] = nil
+	end
+	table.remove(self.bucket_queue, index)
+end
+
+function ClientState:remove_bucket(target)
+	local q = self.bucket_queue
+	for i = 1, #q do
+		if q[i] == target then
+			self:remove_bucket_at(i)
 			break
 		end
 	end
 end
 
+function ClientState:flush_pending_starts(allow_closing)
+	if self.pending_start_count <= 0 then
+		return
+	end
+	if lifecycle.is_queue_full(self.client) then
+		return
+	end
+	local list = self.open_list
+	for i = 1, #list do
+		local prog = list[i]
+		if prog._pending_queue_start then
+			local ok, err = prog:_flush_pending_queue_start(allow_closing)
+			if not ok and err == "queue_full" then
+				return
+			end
+		end
+	end
+end
+
 function ClientState:flush_due_buckets(now_ms)
-	local order = self.bucket_order
-	if #order == 0 then
+	local q = self.bucket_queue
+	if #q == 0 then
 		return
 	end
 	local i = 1
-	while i <= #order do
-		local key = order[i]
-		local bucket = self.buckets[key]
+	while i <= #q do
+		local bucket = q[i]
 		if bucket and (bucket.due or (now_ms - bucket.opened_at_ms) >= RESOURCE_FLUSH_INTERVAL_MS) then
 			local ok, err = self:emit_bucket(bucket)
 			if not ok and err == "queue_full" then
 				bucket.due = true
 				return
 			end
-			self.buckets[key] = nil
-			table.remove(order, i)
+			self:remove_bucket_at(i)
 		else
 			i = i + 1
 		end
@@ -324,15 +349,14 @@ function ClientState:flush_due_buckets(now_ms)
 end
 
 function ClientState:flush_progression_buckets(prog_id)
-	local order = self.bucket_order
-	if #order == 0 or not prog_id then
+	local q = self.bucket_queue
+	if #q == 0 or not prog_id then
 		return
 	end
 	local full = false
 	local i = 1
-	while i <= #order do
-		local key = order[i]
-		local bucket = self.buckets[key]
+	while i <= #q do
+		local bucket = q[i]
 		if bucket and bucket.progression_id == prog_id then
 			if full then
 				bucket.due = true
@@ -344,8 +368,7 @@ function ClientState:flush_progression_buckets(prog_id)
 					full = true
 					i = i + 1
 				else
-					self.buckets[key] = nil
-					table.remove(order, i)
+					self:remove_bucket_at(i)
 				end
 			end
 		else
@@ -355,15 +378,14 @@ function ClientState:flush_progression_buckets(prog_id)
 end
 
 function ClientState:flush_all_buckets()
-	local order = self.bucket_order
-	if #order == 0 then
+	local q = self.bucket_queue
+	if #q == 0 then
 		return
 	end
 	local full = false
 	local i = 1
-	while i <= #order do
-		local key = order[i]
-		local bucket = self.buckets[key]
+	while i <= #q do
+		local bucket = q[i]
 		if bucket then
 			if full then
 				bucket.due = true
@@ -375,27 +397,29 @@ function ClientState:flush_all_buckets()
 					full = true
 					i = i + 1
 				else
-					self.buckets[key] = nil
-					table.remove(order, i)
+					self:remove_bucket_at(i)
 				end
 			end
 		else
-			table.remove(order, i)
+			table.remove(q, i)
 		end
 	end
 end
 
 function ClientState:clear_buckets()
-	local order = self.bucket_order
-	for i = #order, 1, -1 do
-		local key = order[i]
-		self.buckets[key] = nil
-		order[i] = nil
+	local q = self.bucket_queue
+	for i = #q, 1, -1 do
+		local bucket = q[i]
+		if bucket then
+			self.active_by_key[bucket.key] = nil
+		end
+		q[i] = nil
 	end
 end
 
 function ClientState:on_pause(now_ms)
 	now_ms = now_ms or clock.unix_ms()
+	self:flush_pending_starts(false)
 	self:flush_all_buckets()
 	local list = self.open_list
 	for i = 1, #list do
@@ -416,9 +440,9 @@ function ClientState:on_shift_times(back_ms)
 	for i = 1, #list do
 		shift_timer(list[i]._timer, back_ms)
 	end
-	local order = self.bucket_order
-	for i = 1, #order do
-		local bucket = self.buckets[order[i]]
+	local q = self.bucket_queue
+	for i = 1, #q do
+		local bucket = q[i]
 		if bucket then
 			bucket.opened_at_ms = bucket.opened_at_ms - back_ms
 		end
@@ -434,11 +458,13 @@ end
 
 function ClientState:on_denied()
 	self.denial_epoch = self.denial_epoch + 1
+	self.pending_start_count = 0
 	self:clear_buckets()
 	local list = self.open_list
 	for i = #list, 1, -1 do
 		local prog = list[i]
 		prog._pending_late_start = false
+		prog._pending_queue_start = false
 		prog._ended = true
 		prog._denied = true
 		self.open_by_id[prog.id] = nil
@@ -447,6 +473,7 @@ function ClientState:on_denied()
 end
 
 function ClientState:on_flush_resources()
+	self:flush_pending_starts(true)
 	self:flush_all_buckets()
 end
 
@@ -454,8 +481,15 @@ function ClientState:on_clear_resources()
 	self:clear_buckets()
 end
 
+function ClientState:has_owed_work()
+	return #self.bucket_queue > 0 or self.pending_start_count > 0
+end
+
 function ClientState:on_tick(now_ms)
-	if #self.bucket_order == 0 then
+	if self.pending_start_count > 0 then
+		self:flush_pending_starts(false)
+	end
+	if #self.bucket_queue == 0 then
 		return
 	end
 	self:flush_due_buckets(now_ms or clock.unix_ms())
@@ -463,15 +497,19 @@ end
 
 function ClientState:on_before_shutdown()
 	if lifecycle.is_admitted(self.client) then
+		self:flush_pending_starts(true)
 		self:flush_all_buckets()
 	else
 		self:clear_buckets()
+		self.pending_start_count = 0
 	end
 	local list = self.open_list
 	for i = #list, 1, -1 do
 		local prog = list[i]
-		self.open_by_id[prog.id] = nil
-		list[i] = nil
+		if not prog._pending_queue_start then
+			self.open_by_id[prog.id] = nil
+			table.remove(list, i)
+		end
 	end
 end
 
@@ -560,6 +598,46 @@ function Progression:_emit_late_start()
 	end
 end
 
+function Progression:_flush_pending_queue_start(allow_closing)
+	if not self._pending_queue_start or self._ended then
+		return true
+	end
+	local client = self._client
+	if not client or not client.initialized or (not allow_closing and client.closing) then
+		return false, "shutdown"
+	end
+	if lifecycle.is_queue_full(client) then
+		return false, "queue_full"
+	end
+	local out = copy_props(self._start_props) or {}
+	out.progression_id = self.id
+	out.kind = self.kind
+	out.name = self.name
+	out.index = self.index
+	out.attempt = self.attempt
+	out.mode = self.mode
+	out.parent_id = self.parent_id
+	out.late = nil
+	local version = progression_schema_version(client)
+	local ok, err
+	if allow_closing then
+		local opts = version ~= 1 and { schema_version = version } or nil
+		ok, err = client:enqueue_event("progression_start", out, nil, BUCKET_RETRY_FACT, false, opts)
+	else
+		ok, err = track_event(client, "progression_start", out, version)
+	end
+	if ok or err ~= "queue_full" then
+		self._pending_queue_start = false
+		if self._state and self._state.pending_start_count > 0 then
+			self._state.pending_start_count = self._state.pending_start_count - 1
+		end
+	end
+	if ok then
+		return true
+	end
+	return false, err
+end
+
 function Progression:reopen()
 	if self._refused then
 		return false, self._refusal_reason
@@ -632,9 +710,15 @@ function Progression:finish(result, options)
 		duration_ms = read_timer_ms(self._timer, self._client, clock.unix_ms())
 	end
 
+	if self._pending_queue_start then
+		local qok, qerr = self:_flush_pending_queue_start(false)
+		if not qok and qerr == "queue_full" then
+			return false, "queue_full"
+		end
+	end
+
 	if self._state then
 		self._state:flush_progression_buckets(self.id)
-		self._state:unregister_open(self)
 	end
 
 	out.progression_id = self.id
@@ -651,12 +735,19 @@ function Progression:finish(result, options)
 	out.reason = clean_reason
 	out.continues = self._continues > 0 and self._continues or nil
 
+	local version = progression_schema_version(self._client)
+	local ok, err = track_event(self._client, "progression_end", out, version)
+	if not ok and err == "queue_full" then
+		return false, "queue_full"
+	end
+
+	if self._state then
+		self._state:unregister_open(self)
+	end
 	self._pending_late_start = false
 	self._ended = true
 	self._final_duration_ms = duration_ms
 
-	local version = progression_schema_version(self._client)
-	local ok, err = track_event(self._client, "progression_end", out, version)
 	if not ok and err == "consent_unknown" then
 		return false, "consent_pending"
 	end
@@ -789,6 +880,7 @@ local function build_progression(bound_target, kind, name, options, restored, pr
 		_timer = new_timer(client, now_ms, initial_elapsed_ms),
 		_start_props = start_props,
 		_pending_late_start = false,
+		_pending_queue_start = false,
 		_late = false,
 		_continues = 0,
 		_refused = false,
@@ -829,6 +921,11 @@ local function build_progression(bound_target, kind, name, options, restored, pr
 	local ok, err = track_event(client, "progression_start", out, version)
 	if ok then
 		return obj, nil
+	end
+	if err == "queue_full" then
+		obj._pending_queue_start = true
+		state.pending_start_count = state.pending_start_count + 1
+		return obj, "queue_full"
 	end
 	if err == "consent_unknown" then
 		obj._pending_late_start = true
@@ -961,26 +1058,37 @@ local function track_resource(bound_target, direction, resource, amount, reason,
 			.. "\0" .. (item_type or "")
 			.. "\0" .. (item_id or "")
 			.. "\0" .. (prog_id or "")
-		local bucket = state.buckets[key]
+		local bucket = state.active_by_key[key]
 		if bucket then
 			local expired = bucket.due or (now_ms - bucket.opened_at_ms) >= RESOURCE_FLUSH_INTERVAL_MS
 			local next_sum = bucket.amount + amount
 			local overflow = not is_finite_number(next_sum)
-			if expired or overflow then
+			if overflow then
+				local ok, err = state:emit_bucket(bucket)
+				if not ok and err == "queue_full" then
+					-- Two sums of one key that together pass 1e308 stay two separate buckets,
+					-- subject to the 64-bucket cap.
+					if #state.bucket_queue >= MAX_RESOURCE_BUCKETS then
+						return record_client_refusal(client, "queue_full")
+					end
+					bucket.due = true
+					state.active_by_key[key] = nil
+				else
+					state:remove_bucket(bucket)
+				end
+				bucket = nil
+			elseif expired then
 				local ok, err = state:emit_bucket(bucket)
 				if not ok and err == "queue_full" then
 					bucket.due = true
-					if not overflow then
-						bucket.amount = next_sum
-						bucket.count = bucket.count + 1
-						if balance_after ~= nil then
-							bucket.balance_after = balance_after
-						end
-						return true
+					bucket.amount = next_sum
+					bucket.count = bucket.count + 1
+					if balance_after ~= nil then
+						bucket.balance_after = balance_after
 					end
-					return false, "queue_full"
+					return true
 				end
-				state:remove_bucket_key(key)
+				state:remove_bucket(bucket)
 				bucket = nil
 			else
 				bucket.amount = next_sum
@@ -991,13 +1099,14 @@ local function track_resource(bound_target, direction, resource, amount, reason,
 				return true
 			end
 		end
-		if #state.bucket_order >= MAX_RESOURCE_BUCKETS then
+		if #state.bucket_queue >= MAX_RESOURCE_BUCKETS then
 			state:flush_due_buckets(now_ms)
-			if #state.bucket_order >= MAX_RESOURCE_BUCKETS then
+			if #state.bucket_queue >= MAX_RESOURCE_BUCKETS then
 				return record_client_refusal(client, "queue_full")
 			end
 		end
-		state.buckets[key] = {
+		local new_bucket = {
+			key = key,
 			admission_mark = admission_mark,
 			direction = direction,
 			currency_type = clean_resource,
@@ -1010,7 +1119,8 @@ local function track_resource(bound_target, direction, resource, amount, reason,
 			progression_id = prog_id,
 			opened_at_ms = now_ms,
 		}
-		state.bucket_order[#state.bucket_order + 1] = key
+		state.active_by_key[key] = new_bucket
+		state.bucket_queue[#state.bucket_queue + 1] = new_bucket
 		return true
 	end
 

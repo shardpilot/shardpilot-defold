@@ -125,6 +125,8 @@ end
 local Tutorial = {}
 Tutorial.__index = Tutorial
 
+local QUEUE_START_FACT = { activity = true, retryable = true, retained_errors = { queue_full = true } }
+
 local function make_refused(reason)
 	return setmetatable({
 		id = nil,
@@ -133,6 +135,7 @@ local function make_refused(reason)
 		_ended = true,
 		_denied = false,
 		_pending_late_start = false,
+		_pending_queue_start = false,
 	}, Tutorial)
 end
 
@@ -201,8 +204,64 @@ function Tutorial:on_admitted()
 	self._client:track("tutorial_start", out)
 end
 
+function Tutorial:_flush_pending_queue_start(allow_closing)
+	if not self._pending_queue_start or self._ended then
+		return true
+	end
+	local client = self._client
+	if not client or not client.initialized or (not allow_closing and client.closing) then
+		return false, "shutdown"
+	end
+	if lifecycle.is_queue_full(client) then
+		return false, "queue_full"
+	end
+	local out = copy_props(self._start_props) or {}
+	out.tutorial_id = self.id
+	out.late = nil
+	local ok, err
+	if allow_closing then
+		ok, err = client:enqueue_event("tutorial_start", out, nil, QUEUE_START_FACT, false)
+	else
+		ok, err = client:track("tutorial_start", out)
+	end
+	if ok then
+		self._pending_queue_start = false
+		return true
+	end
+	if err ~= "queue_full" then
+		self._pending_queue_start = false
+	end
+	return false, err
+end
+
+function Tutorial:on_tick()
+	if not self._pending_queue_start or self._ended then
+		return
+	end
+	self:_flush_pending_queue_start(false)
+end
+
+function Tutorial:on_flush_resources()
+	if not self._pending_queue_start or self._ended then
+		return
+	end
+	self:_flush_pending_queue_start(true)
+end
+
+function Tutorial:on_before_shutdown()
+	if not self._pending_queue_start or self._ended then
+		return
+	end
+	self:_flush_pending_queue_start(true)
+end
+
+function Tutorial:has_owed_work()
+	return self._pending_queue_start == true and not self._ended
+end
+
 function Tutorial:on_denied()
 	self._pending_late_start = false
+	self._pending_queue_start = false
 	self._ended = true
 	self._denied = true
 	lifecycle.unobserve(self._client, self)
@@ -233,6 +292,13 @@ function Tutorial:step(step_name, index, props, options)
 		return record_client_refusal(self._client, props_err)
 	end
 
+	if self._pending_queue_start then
+		local qok, qerr = self:_flush_pending_queue_start(false)
+		if not qok and qerr == "queue_full" then
+			return false, "queue_full"
+		end
+	end
+
 	local now_ms = clock.unix_ms()
 	local duration_ms = nil
 	if options and options.duration_ms ~= nil then
@@ -244,15 +310,19 @@ function Tutorial:step(step_name, index, props, options)
 		duration_ms = read_timer_ms(self._step_timer, self._client, now_ms)
 	end
 
-	self._last_step_id = clean_step
-	self._step_timer = new_timer(self._client, now_ms, 0)
-
 	out.tutorial_id = self.id
 	out.step_id = clean_step
 	out.step_order = index
 	out.duration_ms = duration_ms
 
 	local ok, err = self._client:track("tutorial_step_complete", out)
+	if not ok and err == "queue_full" then
+		return false, "queue_full"
+	end
+
+	self._last_step_id = clean_step
+	self._step_timer = new_timer(self._client, now_ms, 0)
+
 	if not ok and err == "consent_unknown" then
 		return false, "consent_pending"
 	end
@@ -277,6 +347,13 @@ local function settle_tutorial(self, event_name, include_last_step, props, optio
 		return record_client_refusal(self._client, props_err)
 	end
 
+	if self._pending_queue_start then
+		local qok, qerr = self:_flush_pending_queue_start(false)
+		if not qok and qerr == "queue_full" then
+			return false, "queue_full"
+		end
+	end
+
 	local now_ms = clock.unix_ms()
 	local duration_ms = nil
 	if options and options.duration_ms ~= nil then
@@ -296,12 +373,17 @@ local function settle_tutorial(self, event_name, include_last_step, props, optio
 		out.step_id = nil
 	end
 
+	local ok, err = self._client:track(event_name, out)
+	if not ok and err == "queue_full" then
+		return false, "queue_full"
+	end
+
 	self._pending_late_start = false
+	self._pending_queue_start = false
 	self._ended = true
 	self._final_duration_ms = duration_ms
 	lifecycle.unobserve(self._client, self)
 
-	local ok, err = self._client:track(event_name, out)
 	if not ok and err == "consent_unknown" then
 		return false, "consent_pending"
 	end
@@ -405,6 +487,7 @@ function M.start(client, tutorial_id, options)
 		_step_timer = new_timer(client, now_ms, 0),
 		_start_props = start_props,
 		_pending_late_start = false,
+		_pending_queue_start = false,
 		_resumed = resumed,
 		_last_step_id = last_step,
 		_refused = false,
@@ -424,6 +507,10 @@ function M.start(client, tutorial_id, options)
 	local ok, err = client:track("tutorial_start", out)
 	if ok then
 		return obj, nil
+	end
+	if err == "queue_full" then
+		obj._pending_queue_start = true
+		return obj, "queue_full"
 	end
 	if err == "consent_unknown" then
 		return obj, "consent_pending"

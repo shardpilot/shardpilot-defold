@@ -787,7 +787,7 @@ do
 			lifecycle.tick(internal_cap, tick_now_ms)
 		end
 	end
-	run_ticks(100) -- warm up LuaJIT trace on this exact loop
+	run_ticks(500) -- warm up LuaJIT trace on this exact loop
 	collectgarbage("collect")
 	collectgarbage("stop")
 	local mem_0 = collectgarbage("count")
@@ -817,6 +817,141 @@ do
 	assert(delivered["res_65"] == nil, "refused 65th bucket must never be emitted")
 	assert(delivered["res_1"] and delivered["res_1"].amount == 11 and delivered["res_1"].count == 2)
 	c_cap:shutdown()
+
+	-- (h) Point 10 full-queue semantics:
+	--     1. finish() on full queue returns queue_full and leaves progression OPEN with clock running; retry succeeds.
+	--     2. tutorial step(), complete(), skip() on full queue return queue_full and leave tutorial unchanged; retry succeeds.
+	--     3. start_progression() and start_tutorial() on full queue return working objects whose start emits once room frees (without late).
+	--     4. Two sums of one key that together pass 1e308 stay two separate buckets while queue is full.
+	--     5. shutdown() drains all accepted buckets across as many passes as needed (buffer_size=2, 10 buckets -> all 10 sent).
+	socket.now = 20000
+	local c_p10 = make_client({
+		app_key = "app_point_10_full_queue",
+		buffer_size = 2,
+		batch_size = 2,
+		flush_interval_seconds = 9999,
+	}, true)
+	local gp_p10 = gameplay.new(c_p10)
+	assert(c_p10:track("p10_warmup"))
+	assert(c_p10:flush(10))
+	requests = {}
+
+	-- 10.1: finish() on full queue leaves progression open with clock running
+	local p_retry = assert(gp_p10:start_progression("level", "retry_lvl"))
+	assert(c_p10:flush(10))
+	requests = {}
+	socket.now = 20005
+	assert(c_p10:track("p10_f1"))
+	assert(c_p10:track("p10_f2"))
+	local fin1_ok, fin1_err = p_retry:finish("success", { score = 500 })
+	assert(fin1_ok == false and fin1_err == "queue_full", "expected queue_full on finish, got " .. tostring(fin1_err))
+	assert(not p_retry:is_ended(), "progression refused by queue_full must stay OPEN")
+	assert(gp_p10:current_progression("level") == p_retry, "progression refused by queue_full must stay in current_progression")
+	assert(#flush_events(c_p10) == 2) -- free room
+	socket.now = 20008 -- clock kept running (8000ms total)
+	assert(p_retry:finish("success", { score = 500 }))
+	assert(p_retry:is_ended())
+	local retry_fin_evs = flush_events(c_p10)
+	assert(#retry_fin_evs == 1 and retry_fin_evs[1].event_name == "progression_end" and retry_fin_evs[1].props.duration_ms == 8000)
+
+	-- 10.2: tutorial step(), complete(), skip() on full queue leave tutorial unchanged
+	socket.now = 21000
+	local tut_r = assert(c_p10:start_tutorial("tut_retry"))
+	assert(c_p10:flush(10))
+	requests = {}
+	socket.now = 21003
+	assert(c_p10:track("p10_t1"))
+	assert(c_p10:track("p10_t2"))
+	local ts_ok, ts_err = tut_r:step("step_one", 1)
+	assert(ts_ok == false and ts_err == "queue_full")
+	assert(#flush_events(c_p10) == 2)
+	socket.now = 21005 -- step timer never reset (5000ms)
+	assert(tut_r:step("step_one", 1))
+	local step_evs = flush_events(c_p10)
+	assert(#step_evs == 1 and step_evs[1].event_name == "tutorial_step_complete" and step_evs[1].props.duration_ms == 5000)
+
+	assert(c_p10:track("p10_t3"))
+	assert(c_p10:track("p10_t4"))
+	socket.now = 21007
+	local tc_ok, tc_err = tut_r:complete()
+	assert(tc_ok == false and tc_err == "queue_full")
+	assert(not tut_r:is_ended(), "tutorial complete refused by queue_full must stay OPEN")
+	assert(#flush_events(c_p10) == 2)
+	socket.now = 21009 -- total 9000ms
+	assert(tut_r:complete())
+	assert(tut_r:is_ended())
+	local comp_evs = flush_events(c_p10)
+	assert(#comp_evs == 1 and comp_evs[1].event_name == "tutorial_complete" and comp_evs[1].props.duration_ms == 9000)
+
+	-- skip() on full queue leaves tutorial open
+	local tut_sk = assert(c_p10:start_tutorial("tut_skip_retry"))
+	assert(c_p10:flush(10))
+	requests = {}
+	assert(c_p10:track("p10_s1"))
+	assert(c_p10:track("p10_s2"))
+	local sk_ok, sk_err = tut_sk:skip()
+	assert(sk_ok == false and sk_err == "queue_full")
+	assert(not tut_sk:is_ended())
+	assert(#flush_events(c_p10) == 2)
+	assert(tut_sk:skip())
+	assert(tut_sk:is_ended())
+	local sk_evs = flush_events(c_p10)
+	assert(#sk_evs == 1 and sk_evs[1].event_name == "tutorial_skip")
+
+	-- 10.3: start_progression() and start_tutorial() on full queue return working objects whose start emits once room frees (no late)
+	socket.now = 22000
+	assert(c_p10:track("p10_st1"))
+	assert(c_p10:track("p10_st2"))
+	local p_qstart, pqs_err = gp_p10:start_progression("quest", "queued_q")
+	assert(p_qstart ~= nil and not p_qstart:is_refused() and pqs_err == "queue_full")
+	assert(gp_p10:current_progression("quest") == p_qstart)
+	local t_qstart, tqs_err = c_p10:start_tutorial("queued_tut")
+	assert(t_qstart ~= nil and not t_qstart:is_refused() and tqs_err == "queue_full")
+	assert(#flush_events(c_p10) == 2) -- free room
+	c_p10:update(0) -- flushes pending queue-full starts
+	local qs_evs = flush_events(c_p10)
+	assert(#qs_evs == 2, "expected 2 queued starts once room freed, got " .. #qs_evs)
+	local qs_by_name = {}
+	for _, ev in ipairs(qs_evs) do
+		qs_by_name[ev.event_name] = ev
+	end
+	assert(qs_by_name["progression_start"] and qs_by_name["progression_start"].props.name == "queued_q" and qs_by_name["progression_start"].props.late == nil)
+	assert(qs_by_name["tutorial_start"] and qs_by_name["tutorial_start"].props.tutorial_id == "queued_tut" and qs_by_name["tutorial_start"].props.late == nil)
+	assert(p_qstart:finish("success"))
+	assert(t_qstart:complete())
+	assert(#flush_events(c_p10) == 2)
+
+	-- 10.4: two sums of one key that together pass 1e308 stay two separate buckets while queue is full
+	socket.now = 23000
+	assert(c_p10:track("p10_ov1"))
+	assert(c_p10:track("p10_ov2"))
+	assert(gp_p10:earn("stardust", 1e308, "prestige_ov", { balance_after = 1e308 }))
+	assert(gp_p10:earn("stardust", 1e308, "prestige_ov", { balance_after = 1e308 }))
+	assert(#flush_events(c_p10) == 2) -- drain fillers
+	socket.now = 23065
+	c_p10:update(0)
+	local ov_evs = flush_events(c_p10)
+	assert(#ov_evs == 2, "expected 2 separate economy_tx events when sum exceeds 1e308, got " .. #ov_evs)
+	assert(ov_evs[1].event_name == "economy_tx" and ov_evs[1].props.amount == 1e308)
+	assert(ov_evs[2].event_name == "economy_tx" and ov_evs[2].props.amount == 1e308)
+
+	-- 10.5: shutdown() drains all accepted buckets across as many passes as needed (buffer_size=2, 10 buckets -> all 10 sent)
+	socket.now = 24000
+	assert(c_p10:track("p10_sh1"))
+	assert(c_p10:track("p10_sh2"))
+	for i = 1, 10 do
+		assert(gp_p10:earn("exit_res_" .. i, i * 10, "exit_multi"))
+	end
+	requests = {}
+	assert(c_p10:shutdown())
+	local multi_shut = drain_requests()
+	local multi_seen = 0
+	for _, ev in ipairs(multi_shut) do
+		if ev.event_name == "economy_tx" and ev.props.reason == "exit_multi" then
+			multi_seen = multi_seen + 1
+		end
+	end
+	assert(multi_seen == 10, "shutdown must deliver all 10 accepted buckets across multiple passes, got " .. multi_seen)
 end
 
 -- 3. Canonical conformance runner against verbatim conformance/gameplay-v1.json

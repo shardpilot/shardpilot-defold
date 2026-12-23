@@ -8109,6 +8109,7 @@ function Client:shutdown()
 		-- purge/consent canon governs those snapshots, not the exit path).
 		local still_owed = (owed_session_end and self.session_active)
 			or (self:analytics_admitted() and #self.owed_summaries > 0)
+			or (not suppress_wire and lifecycle.has_owed_work(self))
 			or (self.consent_state == "granted" and self.experiments ~= nil
 				and self.experiments:has_owed_exposures())
 		if enqueued_any then
@@ -8130,6 +8131,9 @@ function Client:shutdown()
 		end
 		if not still_owed then
 			break
+		end
+		if self.closing and self.closing.deadline_ms and clock.unix_ms() >= self.closing.deadline_ms then
+			return false, self:flush_deadline_code()
 		end
 		if not enqueued_any then
 			-- A full pass moved nothing into the queue while something is

@@ -177,6 +177,19 @@ function M.clear_resources(client)
 	end
 end
 
+function M.has_owed_work(client)
+	local set = client and observers_by_client[client]
+	if not set then
+		return false
+	end
+	for observer in pairs(set) do
+		if observer.has_owed_work and observer:has_owed_work() then
+			return true
+		end
+	end
+	return false
+end
+
 function M.source(client)
 	if client and client.config and client.config.source then
 		return client.config.source
