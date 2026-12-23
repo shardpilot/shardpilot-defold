@@ -264,6 +264,10 @@ During the close, experiment cache writes and owed facts continue draining, whil
 assignment revalidation starts no further request. Each key rechecks this state if
 a synchronous host hook begins shutdown during a revalidation tick. Mismatch
 corrections and grammar retries are fenced too; closing never remints for a retry.
+Retained gameplay resource buckets (up to 64 waiting buckets per client) and
+deferred progression or tutorial starts also count as owed work during `shutdown()`
+and drain across repeated passes until empty or the shutdown deadline arrives; see
+[`docs/events.md`](events.md) for the full-queue retry and open-state rules.
 
 The callback runs once, on the main loop, with `true` or `false` and a code:
 

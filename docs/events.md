@@ -171,10 +171,22 @@ Games can require `shardpilot.gameplay` (verified against
 - **Resources**: `gameplay.earn()` and `gameplay.spend()` accept positive finite
   floating-point amounts (including idle scales such as `1.5e33`). On a game
   client, calls without own `props` aggregate by direction, resource, reason,
-  item, and progression and emit `economy_tx` v3 (with summed `amount`, `count`,
-  and last `balance_after`) once per minute, at progression finish, before
-  background, and on clean shutdown; calls with own `props` emit standalone.
-  Backend sources emit `economy_tx` v2.
+  item, and progression and emit `economy_tx` v3 (with summed `amount`, `count`
+  omitted when `1`, and last `balance_after`) once per minute, at progression
+  finish, before background, and on clean shutdown; calls with own `props` emit
+  standalone. At most 64 distinct resource buckets wait at once; a call that
+  would open a 65th bucket returns `false, "queue_full"` without storing it,
+  while existing buckets keep folding (two same-key sums exceeding `1e308` stay
+  two separate buckets within the 64-bucket limit). Backend sources emit
+  `economy_tx` v2.
+- **Full queue behavior**: accepted resource buckets refused by a full event
+  queue are retained and retried once queue capacity frees (the per-frame tick
+  probes only the oldest due bucket without allocating while full, and shutdown
+  drains retained buckets and deferred starts until empty or its deadline). When
+  the event queue is full, `finish()`, `step()`, `complete()`, and `skip()`
+  return `false, "queue_full"` and leave the progression or tutorial open and
+  unchanged with its clock running; `start_progression()` and `start_tutorial()`
+  return working handles whose start event emits once room frees.
 - **Custom props**: keys beginning with `sp_` are refused, and typed keys always
   win over custom props.
 

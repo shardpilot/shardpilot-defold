@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- Core `screen_view` (automatic `previous_screen_name`), `feature_used`,
+  `start_tutorial`, and the optional `shardpilot.gameplay` module (`start_progression`,
+  `current_progression`, `restore_progression`, `:finish`, `:reopen`, `earn`,
+  `spend`).
+- Full-queue handling for gameplay resources, progressions, and tutorials: up to
+  64 distinct aggregated resource buckets wait at once (a 65th distinct bucket
+  returns `false, "queue_full"` and keeps nothing; same-key sums exceeding
+  `1e308` split into two buckets within the 64 limit), buckets refused by
+  `queue_full` are retained and retried when room frees (including across
+  multi-pass shutdown until deadline, with zero-allocation oldest-only tick
+  probing while full), `finish`/`step`/`complete`/`skip` leave objects open and
+  unchanged on `queue_full`, and `start_progression`/`start_tutorial` defer
+  their start event until queue capacity frees.
+
 ## v0.27.0
 
 - The first consent-policy request sent to the network in each launch now
