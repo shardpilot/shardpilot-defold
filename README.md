@@ -114,6 +114,74 @@ Only a grant starts a session. The SDK reports `app.session_started` for
 you. For mobile delivery, forward window events from your existing listener
 to `shardpilot.on_window_event(event)`. See [session handling](docs/sdk-reference.md#offline-durability-event-spool).
 
+## Screens, features, tutorials, and optional Gameplay Layer
+
+Every app can call `shardpilot.screen_view(name, props)` (emitting
+`app.screen_view` v1 with automatic `previous_screen_name`),
+`shardpilot.feature_used(key, props)` (emitting `app.feature_used` v1), and
+`shardpilot.start_tutorial(id, options)` (returning a tutorial handle with
+`:step(name, index, props)`, `:complete(props)`, and `:skip(props)`). Games can
+also require the optional `shardpilot.gameplay` module for stateful progression
+handles and resource accounting:
+
+<!-- doc-region: none -- optional gameplay module and core screen_view/feature_used/start_tutorial overview -->
+```lua
+local shardpilot = require "shardpilot.sdk"
+local gameplay = require "shardpilot.gameplay"
+
+-- Core app calls (available without requiring shardpilot.gameplay)
+shardpilot.screen_view("world_map", { tab = "campaign" })
+shardpilot.feature_used("daily_spin", { source = "banner" })
+
+local tut = shardpilot.start_tutorial("onboarding_v1")
+tut:step("move_camera", 1)
+tut:complete()                            -- or tut:skip({ trigger = "skip_button" })
+
+-- 1. Progression objects: kind is [a-z_], 1..40 chars (no digits).
+--    Any number can be open at once; pass parent = outer to nest progressions.
+local level = gameplay.start_progression("level", "world_1_level_3", {
+    index = 3,
+    attempt = 1,
+    mode = "campaign",
+})
+level:finish("failure", { score = 820, reason = "out_of_moves" })
+level:reopen()                            -- continue the same try (increments continues)
+level:finish("success", { score = 1450, props = { stars = 3 } })
+
+-- Look up newest open progression or restore one after restart (emits no start):
+local current = gameplay.current_progression("level")
+local quest = gameplay.restore_progression(saved_uuid, "quest", "escort_merchant", {
+    elapsed_ms = 20000,
+})
+
+-- 2. Resources (coins, energy, lives, idle scales such as 1.5e33).
+--    Calls without own props aggregate per minute, at progression finish, and before background.
+gameplay.earn("coins", 50, "level_reward", { balance_after = 350, progression = level })
+gameplay.spend("stardust", 1.5e33, "prestige_upgrade", {
+    item_type = "upgrade",
+    item_id = "quantum_reactor",
+    balance_after = 2.5e32,
+})
+```
+
+- `start_progression` and `start_tutorial` never return `nil`: a refused call
+  returns a refused handle whose methods return `false` with the reason code.
+- Progression and tutorial handles measure active foreground time automatically
+  (excluding background pauses forwarded through `on_window_event`); pass
+  `duration_ms` in `finish(result, options)` or call `handle:set_duration_ms(ms)`
+  to supply your own length. Valid `result` values are `success`, `failure`,
+  `draw`, `abandoned`, and `ended`.
+- Started before consent and still open when consent is granted: the SDK emits
+  the start event then with `late = true`. Ended before consent: never sent.
+  Consent denial empties open progressions and tutorials and drops pending
+  resource buckets.
+- Custom `props` keys may not begin with `sp_`, and typed keys win over custom
+  props. If you use `shardpilot.new(config)` instead of the module singleton,
+  bind a gameplay instance with `local gp = gameplay.new(client)`.
+- Existing helpers (`track_level_start`, `track_level_complete`,
+  `track_level_fail`, `track_ad_impression_revenue`) and custom
+  `track(name, props)` calls keep their existing behavior.
+
 ## See the event
 
 Open **Data → DebugView** in the same app and environment and look for

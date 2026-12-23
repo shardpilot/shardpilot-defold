@@ -1,0 +1,903 @@
+package.path = "./?.lua;./?/init.lua;" .. package.path
+
+socket = {
+	now = 1000,
+	gettime = function()
+		return socket.now
+	end,
+}
+
+sys = {
+	get_sys_info = function()
+		return { system_name = "Linux" }
+	end,
+}
+
+window = {
+	WINDOW_EVENT_ICONIFIED = 1,
+	WINDOW_EVENT_DEICONIFIED = 2,
+	WINDOW_EVENT_FOCUS_LOST = 3,
+	WINDOW_EVENT_FOCUS_GAINED = 4,
+}
+
+local requests = {}
+
+http = {
+	request = function(url, method, callback, headers, body, options)
+		requests[#requests + 1] = {
+			url = url,
+			method = method,
+			headers = headers,
+			body = body,
+			options = options,
+		}
+		callback(nil, nil, { status = 202, response = '{"accepted":1}' })
+	end,
+}
+
+local function encode_string(value)
+	return '"' .. tostring(value):gsub("\\", "\\\\"):gsub('"', '\\"') .. '"'
+end
+
+local function encode_value(value)
+	local value_type = type(value)
+	if value_type == "table" then
+		local is_array = true
+		local max = 0
+		for key in pairs(value) do
+			if type(key) ~= "number" then
+				is_array = false
+				break
+			end
+			if key > max then
+				max = key
+			end
+		end
+		local parts = {}
+		if is_array then
+			for i = 1, max do
+				parts[#parts + 1] = encode_value(value[i])
+			end
+			return "[" .. table.concat(parts, ",") .. "]"
+		end
+		local keys = {}
+		for key in pairs(value) do
+			keys[#keys + 1] = key
+		end
+		table.sort(keys)
+		for _, key in ipairs(keys) do
+			if value[key] ~= nil then
+				parts[#parts + 1] = encode_string(key) .. ":" .. encode_value(value[key])
+			end
+		end
+		return "{" .. table.concat(parts, ",") .. "}"
+	elseif value_type == "string" then
+		return encode_string(value)
+	elseif value_type == "number" or value_type == "boolean" then
+		return tostring(value)
+	elseif value == nil then
+		return "null"
+	end
+	error("unsupported type: " .. value_type)
+end
+
+local function decode_json(text)
+	local pos = 1
+	local len = #text
+
+	local function skip_ws()
+		while pos <= len do
+			local ch = text:sub(pos, pos)
+			if ch == " " or ch == "\t" or ch == "\n" or ch == "\r" then
+				pos = pos + 1
+			else
+				break
+			end
+		end
+	end
+
+	local parse_value
+
+	local function parse_string()
+		pos = pos + 1
+		local out = {}
+		while pos <= len do
+			local ch = text:sub(pos, pos)
+			if ch == '"' then
+				pos = pos + 1
+				return table.concat(out)
+			elseif ch == "\\" then
+				local nxt = text:sub(pos + 1, pos + 1)
+				if nxt == "n" then
+					out[#out + 1] = "\n"
+				elseif nxt == "r" then
+					out[#out + 1] = "\r"
+				elseif nxt == "t" then
+					out[#out + 1] = "\t"
+				else
+					out[#out + 1] = nxt
+				end
+				pos = pos + 2
+			else
+				out[#out + 1] = ch
+				pos = pos + 1
+			end
+		end
+		error("unterminated string")
+	end
+
+	local function parse_array()
+		pos = pos + 1
+		local arr = {}
+		skip_ws()
+		if text:sub(pos, pos) == "]" then
+			pos = pos + 1
+			return arr
+		end
+		while pos <= len do
+			arr[#arr + 1] = parse_value()
+			skip_ws()
+			local ch = text:sub(pos, pos)
+			if ch == "]" then
+				pos = pos + 1
+				return arr
+			elseif ch == "," then
+				pos = pos + 1
+			else
+				error("expected , or ] at " .. pos)
+			end
+		end
+		error("unterminated array")
+	end
+
+	local function parse_object()
+		pos = pos + 1
+		local obj = {}
+		skip_ws()
+		if text:sub(pos, pos) == "}" then
+			pos = pos + 1
+			return obj
+		end
+		while pos <= len do
+			skip_ws()
+			local key = parse_string()
+			skip_ws()
+			assert(text:sub(pos, pos) == ":", "expected : at " .. pos)
+			pos = pos + 1
+			obj[key] = parse_value()
+			skip_ws()
+			local ch = text:sub(pos, pos)
+			if ch == "}" then
+				pos = pos + 1
+				return obj
+			elseif ch == "," then
+				pos = pos + 1
+			else
+				error("expected , or } at " .. pos)
+			end
+		end
+		error("unterminated object")
+	end
+
+	parse_value = function()
+		skip_ws()
+		local ch = text:sub(pos, pos)
+		if ch == '"' then
+			return parse_string()
+		elseif ch == "[" then
+			return parse_array()
+		elseif ch == "{" then
+			return parse_object()
+		elseif text:sub(pos, pos + 3) == "true" then
+			pos = pos + 4
+			return true
+		elseif text:sub(pos, pos + 4) == "false" then
+			pos = pos + 5
+			return false
+		elseif text:sub(pos, pos + 3) == "null" then
+			pos = pos + 4
+			return nil
+		else
+			local num = text:match("^%-?%d+%.?%d*[eE]?[%+%-]?%d*", pos)
+			assert(num and num ~= "", "invalid token at " .. pos .. ": " .. text:sub(pos, pos + 20))
+			pos = pos + #num
+			return tonumber(num)
+		end
+	end
+
+	return parse_value()
+end
+
+json = {
+	encode = encode_value,
+	decode = decode_json,
+}
+
+local sdk = require "shardpilot.sdk"
+local gameplay = require "shardpilot.gameplay"
+
+local function make_client(overrides, grant)
+	local cfg = {
+		ingest_url = "https://ingest.example.test",
+		publishable_key = "sp_ingest_test_key",
+		workspace_key = "ws_test",
+		app_key = "app_test",
+		environment_key = "prod",
+		app_version = "1.0.0",
+		spool_enabled = false,
+		request_compression_enabled = false,
+		platform = "android",
+		session_timeout_seconds = 600,
+	}
+	if overrides then
+		for k, v in pairs(overrides) do
+			cfg[k] = v
+		end
+	end
+	local client, err = sdk.new(cfg)
+	assert(client, "sdk.new failed: " .. tostring(err))
+	if grant ~= false then
+		local ok, cerr = client:set_consent(true)
+		assert(ok, "set_consent failed: " .. tostring(cerr))
+	end
+	requests = {}
+	return client
+end
+
+local function drain_requests()
+	local out = {}
+	for _, req in ipairs(requests) do
+		if req.url:find("/v1/events:batch", 1, true) then
+			local payload = decode_json(req.body)
+			for _, ev in ipairs(payload.events or {}) do
+				if ev.event_name ~= "app.session_started"
+					and ev.event_name ~= "app.session_ended"
+					and ev.event_name ~= "app.backgrounded" then
+					out[#out + 1] = ev
+				end
+			end
+		end
+	end
+	requests = {}
+	return out
+end
+
+local function flush_events(client)
+	local ok, err = client:flush(10)
+	assert(ok, "flush failed: " .. tostring(err))
+	return drain_requests()
+end
+
+local function numbers_equal(a, b)
+	if type(a) == "number" and type(b) == "number" then
+		if a == b then
+			return true
+		end
+		-- Whole numbers are compared exactly; fractional sums agree within relative 1e-9.
+		if math.floor(a) == a and math.floor(b) == b and math.abs(a) < 9007199254740992 and math.abs(b) < 9007199254740992 then
+			return a == b
+		end
+		local scale = math.max(math.abs(a), math.abs(b), 1)
+		return math.abs(a - b) <= scale * 1e-9
+	end
+	return a == b
+end
+
+-- Core exposes screen_view, feature_used, start_tutorial and names nothing of games.
+assert(sdk.start_progression == nil and sdk.current_progression == nil and sdk.restore_progression == nil)
+assert(sdk.earn == nil and sdk.spend == nil and sdk.screen == nil and sdk.feature == nil)
+assert(type(sdk.screen_view) == "function" and type(sdk.feature_used) == "function" and type(sdk.start_tutorial) == "function")
+assert(type(sdk.track_level_start) == "function" and type(sdk.track_ad_impression_revenue) == "function")
+
+-- 1. Part C rulings: 3-state consent, newest-by-start-time after reopen, server v2 rules, resumed tutorial duration omission
+do
+	-- 1a. Consent pending vs denied: pre-consent tutorial & resources refused with consent_pending and NOT kept;
+	--     pre-consent progression finished before answer emits 0 events on grant; held progression across denial
+	--     answers consent_denied for good even after later grant.
+	socket.now = 2000
+	local client = make_client({ app_key = "app_part_c_consent" }, false)
+	local gp = gameplay.new(client)
+
+	local s_ok, s_err = client:screen_view("splash")
+	assert(s_ok == false and s_err == "consent_pending")
+	local f_ok, f_err = client:feature_used("tips")
+	assert(f_ok == false and f_err == "consent_pending")
+	local e_ok, e_err = gp:earn("coins", 10, "bonus")
+	assert(e_ok == false and e_err == "consent_pending")
+
+	-- Point 9: tutorial begun before answer works locally; if still open on grant -> late tutorial_start;
+	-- pre-consent step/end never sent, but step timer and start timer carry across consent!
+	local tut_pending, terr = client:start_tutorial("onboard_pending", { props = { lane = "a" } })
+	assert(tut_pending ~= nil and not tut_pending:is_refused() and terr == "consent_pending")
+	socket.now = 2002
+	local st_ok, st_err = tut_pending:step("s1", 1)
+	assert(st_ok == false and st_err == "consent_pending")
+
+	local tut_early, teerr = client:start_tutorial("onboard_early")
+	assert(tut_early ~= nil and teerr == "consent_pending")
+	local tec_ok, tec_err = tut_early:complete()
+	assert(tec_ok == false and tec_err == "consent_pending" and tut_early:is_ended())
+
+	-- Progression started and finished BEFORE consent -> 0 events when consent is later granted
+	local p_early, perr = gp:start_progression("level", "early_level")
+	assert(p_early ~= nil and not p_early:is_refused() and perr == "consent_pending")
+	socket.now = 2003
+	local pe_ok, pe_err = p_early:finish("success", { score = 100 })
+	assert(pe_ok == false and pe_err == "consent_pending" and p_early:is_ended())
+
+	-- Progression started BEFORE consent and kept open -> late start when consent is granted
+	local p_late, plerr = gp:start_progression("level", "late_level", { props = { start_only = "yes" } })
+	assert(p_late ~= nil and not p_late:is_refused() and plerr == "consent_pending")
+	socket.now = 2006
+	assert(client:set_consent(true))
+	local after_grant = flush_events(client)
+	assert(#after_grant == 2, "expected 2 late starts (tutorial + progression), got " .. #after_grant)
+	assert(after_grant[1].event_name == "tutorial_start" and after_grant[1].props.tutorial_id == "onboard_pending")
+	assert(after_grant[1].props.late == true and after_grant[1].props.lane == "a")
+	assert(after_grant[2].event_name == "progression_start" and after_grant[2].props.name == "late_level")
+	assert(after_grant[2].props.late == true and after_grant[2].props.start_only == "yes")
+
+	-- Step 2 duration counts from pre-consent step 1 (2002 -> 2007 = 5000ms); complete counts from start (2000 -> 2007 = 7000ms)
+	socket.now = 2007
+	assert(tut_pending:step("s2", 2))
+	assert(tut_pending:complete())
+	local tut_evs = flush_events(client)
+	assert(#tut_evs == 2)
+	assert(tut_evs[1].event_name == "tutorial_step_complete" and tut_evs[1].props.step_id == "s2" and tut_evs[1].props.step_order == 2 and tut_evs[1].props.duration_ms == 5000)
+	assert(tut_evs[2].event_name == "tutorial_complete" and tut_evs[2].props.duration_ms == 7000)
+
+	-- Finish repeats typed fields but NOT start's own props
+	assert(p_late:finish("success"))
+	local end_evs = flush_events(client)
+	assert(#end_evs == 1 and end_evs[1].event_name == "progression_end")
+	assert(end_evs[1].props.late == true and end_evs[1].props.start_only == nil)
+
+	-- Held progression across denial answers consent_denied for good even after re-grant
+	local held = assert(gp:start_progression("level", "held_through_deny"))
+	assert(client:set_consent(false))
+	assert(gp:current_progression("level") == nil)
+	-- Started while denied: returns non-nil object, error consent_denied, not kept
+	local while_denied, wd_err = gp:start_progression("level", "during_deny")
+	assert(while_denied ~= nil and wd_err == "consent_denied")
+	assert(gp:current_progression("level") == nil)
+	assert(client:set_consent(true))
+	local h_ok, h_err = held:finish("success")
+	assert(h_ok == false and h_err == "consent_denied")
+	local wd_ok, wd_ferr = while_denied:finish("success")
+	assert(wd_ok == false and wd_ferr == "consent_denied")
+	assert(#flush_events(client) == 0)
+
+	-- 1b. "Newest" in current_progression is by start time, also after reopen
+	local first = assert(gp:start_progression("quest", "q_first"))
+	local second = assert(gp:start_progression("quest", "q_second"))
+	assert(gp:current_progression("quest") == second)
+	assert(first:finish("failure"))
+	assert(first:reopen())
+	assert(gp:current_progression("quest") == second, "newest must remain by start time even after older reopen")
+	assert(second:finish("success"))
+	assert(gp:current_progression("quest") == first)
+	assert(first:finish("success"))
+	assert(gp:current_progression("quest") == nil)
+	flush_events(client)
+
+	-- 1c. Resumed tutorial omits duration_ms on complete and skip; step duration is active time since prev step
+	socket.now = 3000
+	local rt = assert(client:start_tutorial("ftue_resumed", { resumed = true }))
+	socket.now = 3004
+	assert(rt:step("combat", 2))
+	socket.now = 3009
+	assert(rt:complete())
+	local rt_evs = flush_events(client)
+	assert(#rt_evs == 2)
+	assert(rt_evs[1].event_name == "tutorial_step_complete" and rt_evs[1].props.duration_ms == 4000 and rt_evs[1].props.step_order == 2)
+	assert(rt_evs[2].event_name == "tutorial_complete" and rt_evs[2].props.duration_ms == nil)
+
+	local rt2 = assert(client:start_tutorial("ftue_resumed_skip", { resumed = true }))
+	assert(rt2:step("craft", 3))
+	assert(rt2:skip())
+	local rt2_evs = flush_events(client)
+	assert(#rt2_evs == 2 and rt2_evs[2].event_name == "tutorial_skip" and rt2_evs[2].props.step_id == "craft" and rt2_evs[2].props.duration_ms == nil)
+	client:shutdown()
+
+	-- 1d. Server resources (economy_tx v2): integer >= 1, match_id rules, shop_purchase forbids match_id
+	local srv = make_client({ app_key = "app_part_c_server", source = "backend" })
+	local srv_gp = gameplay.new(srv)
+	local m = assert(srv_gp:start_progression("match", "arena", { uuid = "8c1f6b1e-0a7e-4d53-9d0e-3b1f2a6c7d99" }))
+	local ok, err = srv_gp:earn("gold", 1.5, "match_reward", { progression = m })
+	assert(ok == false and err == "invalid_amount")
+	ok, err = srv_gp:earn("gold", 10, "match_reward")
+	assert(ok == false and err == "invalid_progression")
+	ok, err = srv_gp:spend("gold", 10, "tower_upgrade")
+	assert(ok == false and err == "invalid_progression")
+	assert(srv_gp:earn("gold", 10, "match_reward", { progression = m }))
+	assert(srv_gp:spend("gold", 5, "shop_purchase", { progression = m, props = { match_id = "must_be_stripped" } }))
+	assert(srv_gp:earn("gems", 3, "daily_bonus", { progression = m }))
+	local s_evs = flush_events(srv)
+	assert(#s_evs == 4) -- progression_start + 3 economy_tx v2
+	assert(s_evs[2].event_name == "economy_tx" and s_evs[2].schema_version == 2 and s_evs[2].props.match_id == m.id and s_evs[2].props.count == nil)
+	assert(s_evs[3].event_name == "economy_tx" and s_evs[3].schema_version == 2 and s_evs[3].props.match_id == nil and s_evs[3].props.progression_id == m.id)
+	assert(s_evs[4].event_name == "economy_tx" and s_evs[4].schema_version == 2 and s_evs[4].props.match_id == nil and s_evs[4].props.progression_id == m.id)
+	srv:shutdown()
+end
+
+-- 2. Singleton module, backward clock shift, 1-minute/background/shutdown resource flush, and own-props standalone
+do
+	socket.now = 10000
+	local uninit_p, uerr = gameplay.start_progression("level")
+	assert(uninit_p ~= nil and uninit_p:is_refused() and uerr == "client_not_initialized")
+	local ufin_ok, ufin_err = uninit_p:finish("success")
+	assert(ufin_ok == false and ufin_err == "client_not_initialized")
+	local uninit_t, uterr = sdk.start_tutorial("intro")
+	assert(uninit_t ~= nil and uninit_t:is_refused() and uterr == "not_initialized")
+
+	assert(sdk.init({
+		ingest_url = "https://ingest.example.test",
+		publishable_key = "sp_ingest_test_key",
+		workspace_key = "ws_test",
+		app_key = "app_singleton",
+		environment_key = "prod",
+		app_version = "1.0.0",
+		spool_enabled = false,
+		request_compression_enabled = false,
+		platform = "android",
+	}))
+	assert(sdk.set_consent(true))
+	requests = {}
+
+	-- Validation checks on singleton
+	local ok, rerr = sdk.screen_view("home", { sp_internal = true })
+	assert(ok == false and rerr == "reserved_prop_prefix")
+	ok, rerr = sdk.feature_used("search", { sp_flag = 1 })
+	assert(ok == false and rerr == "reserved_prop_prefix")
+	ok, rerr = gameplay.earn("coins", 10, "reward", { props = { sp_extra = 2 } })
+	assert(ok == false and rerr == "reserved_prop_prefix")
+	ok, rerr = gameplay.earn("", 10, "reward")
+	assert(ok == false and rerr == "invalid_resource")
+
+	local live = assert(gameplay.start_progression("wave", "wave_five", { index = 5 }))
+	assert(gameplay.current_progression("wave") == live)
+	ok, rerr = live:reopen()
+	assert(ok == false and rerr == "not_ended")
+	ok, rerr = live:finish(nil)
+	assert(ok == false and rerr == "invalid_result")
+
+	-- Clock backward shift preserves foreground elapsed time
+	socket.now = 10004
+	sdk.update(0)
+	socket.now = 9994
+	sdk.update(0)
+	socket.now = 9997
+	assert(live:finish("success", { score = 700 }))
+	assert(sdk.flush(10))
+	local got = drain_requests()
+	assert(#got == 2 and got[2].event_name == "progression_end" and got[2].props.duration_ms == 7000)
+
+	-- 1-minute resource bucket flush + own-props standalone (count omitted when 1)
+	assert(gameplay.spend("energy", 3, "craft", { balance_after = 47 }))
+	assert(gameplay.spend("energy", 2, "craft", { balance_after = 45 }))
+	assert(gameplay.spend("energy", 1, "craft", { balance_after = 44, props = { slot = 2 } }))
+	assert(sdk.flush(10))
+	local mid = drain_requests()
+	assert(#mid == 1, "expected only standalone own-props spend immediately, got " .. #mid)
+	assert(mid[1].event_name == "economy_tx" and mid[1].schema_version == 3)
+	assert(mid[1].props.amount == 1 and mid[1].props.count == nil and mid[1].props.slot == 2)
+
+	socket.now = 10057 -- +60s
+	sdk.update(0)
+	assert(sdk.flush(10))
+	local after_min = drain_requests()
+	assert(#after_min == 1 and after_min[1].props.amount == 5 and after_min[1].props.count == 2 and after_min[1].props.balance_after == 45)
+
+	-- Before-background flush (count omitted when 1)
+	assert(gameplay.earn("gems", 7, "quest", { balance_after = 7 }))
+	sdk.on_window_event(window.WINDOW_EVENT_FOCUS_LOST)
+	local bg_events = drain_requests()
+	assert(#bg_events == 1 and bg_events[1].props.amount == 7 and bg_events[1].props.count == nil)
+	sdk.on_window_event(window.WINDOW_EVENT_FOCUS_GAINED)
+
+	-- Clean shutdown flush
+	assert(gameplay.earn("gems", 15, "daily_login", { balance_after = 22 }))
+	assert(gameplay.earn("gems", 10, "daily_login", { balance_after = 32 }))
+	sdk.shutdown()
+	local shut_events = drain_requests()
+	assert(#shut_events == 1 and shut_events[1].props.amount == 25 and shut_events[1].props.count == 2 and shut_events[1].props.balance_after == 32)
+end
+
+-- 2b. Regression tests: denied_forced_minor, reopen after denial/shutdown, omitted typed-key spoofing,
+--     non-objection admission basis preservation, and client GC reclamation.
+do
+	-- (a) denied_forced_minor treated as consent_denied everywhere; never leaks late tutorial_start
+	socket.now = 12000
+	local c_minor = make_client({ app_key = "app_forced_minor" }, false)
+	assert(c_minor:set_consent("denied_forced_minor"))
+	local gp_minor = gameplay.new(c_minor)
+
+	local t_minor, tm_err = c_minor:start_tutorial("minor_tut")
+	assert(t_minor ~= nil and tm_err == "consent_denied", "expected consent_denied for start_tutorial under denied_forced_minor, got " .. tostring(tm_err))
+	local r_minor, rm_err = gp_minor:restore_progression("0195c000-0000-7000-8000-000000000501", "quest", "minor_q")
+	assert(r_minor ~= nil and rm_err == "consent_denied", "expected consent_denied for restore_progression under denied_forced_minor, got " .. tostring(rm_err))
+	assert(gp_minor:current_progression("quest") == nil, "restored progression under denied_forced_minor must not be open")
+	local e_ok, e_err = gp_minor:earn("coins", 10, "bonus")
+	assert(e_ok == false and e_err == "consent_denied", "expected consent_denied for earn under denied_forced_minor, got " .. tostring(e_err))
+	assert(c_minor:set_anonymous_id("rotated-adult-actor"))
+	assert(c_minor:set_consent(true))
+	assert(#flush_events(c_minor) == 0, "denied_forced_minor tutorial must never emit late start after actor rotation + grant")
+	c_minor:shutdown()
+
+	-- (b) reopen refused on already-finished handle after denial (even after re-grant) and after shutdown
+	socket.now = 13000
+	local c_reopen = make_client({ app_key = "app_reopen_guards" }, true)
+	local gp_reopen = gameplay.new(c_reopen)
+	local p_pre = assert(gp_reopen:start_progression("level", "pre_deny"))
+	assert(p_pre:finish("failure"))
+	assert(c_reopen:set_consent(false))
+	local ro_ok, ro_err = p_pre:reopen()
+	assert(ro_ok == false and ro_err == "consent_denied", "reopen during denial must refuse with consent_denied, got " .. tostring(ro_err))
+	assert(c_reopen:set_consent(true))
+	local ro2_ok, ro2_err = p_pre:reopen()
+	assert(ro2_ok == false and ro2_err == "consent_denied", "reopen on pre-denial handle after re-grant must refuse with consent_denied, got " .. tostring(ro2_err))
+	assert(gp_reopen:current_progression("level") == nil)
+
+	local p_shut = assert(gp_reopen:start_progression("level", "pre_shut"))
+	assert(p_shut:finish("failure"))
+	c_reopen:shutdown()
+	local rs_ok, rs_err = p_shut:reopen()
+	assert(rs_ok == false and rs_err == "shutdown", "reopen after shutdown must refuse with shutdown, got " .. tostring(rs_err))
+
+	-- (c) custom props cannot spoof omitted typed keys (count, match_id, continues, late, step_id)
+	socket.now = 14000
+	local c_spoof = make_client({ app_key = "app_spoof_guard" }, true)
+	local gp_spoof = gameplay.new(c_spoof)
+	local p_sp = assert(gp_spoof:start_progression("level", "clean_lvl", { props = { late = true, extra = 1 } }))
+	assert(p_sp:finish("success", { props = { continues = 7, done = true } }))
+	assert(gp_spoof:spend("coins", 5, "buy", { props = { count = 99, tag = "x" } }))
+	local t_sp = assert(c_spoof:start_tutorial("clean_tut", { props = { late = true, a = 1 } }))
+	assert(t_sp:step("s1", 1))
+	assert(t_sp:complete({ step_id = "spoof_step", b = 2 }))
+	local sp_evs = flush_events(c_spoof)
+	assert(#sp_evs == 6, "expected 6 events, got " .. #sp_evs)
+	assert(sp_evs[1].event_name == "progression_start" and sp_evs[1].props.late == nil and sp_evs[1].props.extra == 1)
+	assert(sp_evs[2].event_name == "progression_end" and sp_evs[2].props.continues == nil and sp_evs[2].props.done == true)
+	assert(sp_evs[3].event_name == "economy_tx" and sp_evs[3].props.count == nil and sp_evs[3].props.tag == "x")
+	assert(sp_evs[4].event_name == "tutorial_start" and sp_evs[4].props.late == nil and sp_evs[4].props.a == 1)
+	assert(sp_evs[6].event_name == "tutorial_complete" and sp_evs[6].props.step_id == nil and sp_evs[6].props.b == 2)
+	c_spoof:shutdown()
+
+	local srv_sp = make_client({ app_key = "app_spoof_server", source = "backend" }, true)
+	local srv_sp_gp = gameplay.new(srv_sp)
+	local sm = assert(srv_sp_gp:start_progression("match", "m1", { uuid = "8c1f6b1e-0a7e-4d53-9d0e-3b1f2a6c7d88" }))
+	assert(srv_sp_gp:earn("gems", 5, "daily_bonus", { progression = sm, props = { count = 99, match_id = "spoof_m" } }))
+	local srv_evs = flush_events(srv_sp)
+	assert(#srv_evs == 2 and srv_evs[2].event_name == "economy_tx" and srv_evs[2].schema_version == 2)
+	assert(srv_evs[2].props.count == nil, "server economy_tx v2 must strip spoofed count")
+	assert(srv_evs[2].props.match_id == nil, "server economy_tx v2 non-match reason must strip spoofed match_id")
+	srv_sp:shutdown()
+
+	-- (d) buffered resource calls under non-objection preserve their admission basis across later grant or revocation
+	socket.now = 15000
+	local gfile = assert(io.open("test/golden/advisory-non-objection.publishable.v1.json", "rb"))
+	local gbundle = decode_json(gfile:read("*a"))
+	gfile:close()
+	local greq = decode_json(gbundle.golden.request)
+	local no_rec = {}
+	for _, k in ipairs({ "advisory", "age_evidence_class", "attestation", "notice_version", "notice_locale", "policy_version" }) do
+		no_rec[k] = greq[k]
+	end
+	local saved_http = http.request
+	local held_cbs = {}
+	http.request = function(url, method, callback, headers, body, options)
+		held_cbs[#held_cbs + 1] = { url = url, body = body, cb = callback }
+	end
+	local c_no = make_client({
+		app_key = "app_non_obj_res",
+		flush_interval_seconds = 9999,
+	}, false)
+	local gp_no = gameplay.new(c_no)
+	local no_ok, no_err = c_no:record_non_objection(no_rec, function() end)
+	assert(no_ok, "record_non_objection failed: " .. tostring(no_err))
+	assert(gp_no:earn("coins", 40, "level_drop", { balance_after = 40 }))
+	-- Grant consent while the non-objection receipt is still unacknowledged: the buffered earn must flush
+	-- BEFORE consent flips to granted so it stays marked under non_objection rather than joining granted events.
+	local internal_client = require("shardpilot.internal.lifecycle").resolve(c_no)
+	local analytics_retry = require("shardpilot.analytics_retry")
+	assert(c_no:set_consent(true))
+	local found_marked = false
+	for _, item in ipairs(internal_client.queue.items) do
+		if item.event_name == "economy_tx" and item.props and item.props.amount == 40 then
+			assert(analytics_retry.mark(item) ~= nil, "pre-grant non-objection resource bucket must keep its non-objection admission mark")
+			found_marked = true
+		end
+	end
+	assert(found_marked, "pre-grant non-objection resource bucket must flush under its non-objection admission before grant")
+	http.request = saved_http
+	c_no:shutdown()
+
+	-- Revocation of non-objection drops buffered resource buckets so a later grant never emits them
+	socket.now = 16000
+	local c_no2 = make_client({
+		app_key = "app_non_obj_revoke",
+		flush_interval_seconds = 9999,
+	}, false)
+	local gp_no2 = gameplay.new(c_no2)
+	local held2 = {}
+	http.request = function(url, method, callback, headers, body, options)
+		held2[#held2 + 1] = callback
+	end
+	assert(c_no2:record_non_objection(no_rec, function() end))
+	assert(gp_no2:earn("coins", 99, "revoked_drop"))
+	-- Server refuses declaration with 403 -> revokes admission and drops buffered bucket
+	assert(#held2 >= 1)
+	held2[1](nil, nil, { status = 403, response = '{"error":{"code":"forbidden"}}' })
+	http.request = saved_http
+	assert(c_no2:set_consent(true))
+	socket.now = 16070
+	c_no2:update(0)
+	local rev_evs = flush_events(c_no2)
+	assert(#rev_evs == 0, "revoked non-objection resource bucket must be dropped, got " .. #rev_evs)
+	c_no2:shutdown()
+
+	-- (e) Dropping an un-shutdown client after gameplay calls allows GC reclamation (no Lua 5.1 weak-key cycle)
+	socket.now = 17000
+	do
+		local temp = make_client({ app_key = "app_gc_reclaim" }, true)
+		local temp_gp = gameplay.new(temp)
+		assert(temp_gp:start_progression("level", "gc_lvl"))
+		assert(temp_gp:earn("coins", 10, "gc_earn"))
+	end
+	collectgarbage("collect")
+	collectgarbage("collect")
+	local reclaimed = make_client({ app_key = "app_gc_reclaim" }, true)
+	reclaimed:shutdown()
+end
+
+-- 3. Canonical conformance runner against verbatim conformance/gameplay-v1.json
+do
+	local file = assert(io.open("conformance/gameplay-v1.json", "r"), "missing conformance/gameplay-v1.json")
+	local raw = file:read("*a")
+	file:close()
+	local spec = decode_json(raw)
+	assert(spec.spec_version == "gameplay-v1" and spec.contract_name == "gameplay-layer")
+	assert(spec.modules.defold.module == "shardpilot.gameplay")
+
+	local total_events_verified = 0
+
+	local function verify_events(emitted, expected_list, handles, label)
+		assert(#emitted == #expected_list, label .. " expected " .. #expected_list .. " events, got " .. #emitted)
+		for idx, exp_ev in ipairs(expected_list) do
+			local ev = emitted[idx]
+			assert(ev.event_name == exp_ev.event_name, label .. " event[" .. idx .. "] name mismatch: got " .. tostring(ev.event_name) .. " expected " .. tostring(exp_ev.event_name))
+			assert(ev.schema_version == exp_ev.schema_version, label .. " event[" .. idx .. "] schema_version mismatch: got " .. tostring(ev.schema_version))
+			for key, val in pairs(exp_ev.props or {}) do
+				assert(numbers_equal(ev.props[key], val),
+					label .. " event[" .. idx .. "] prop " .. key .. " mismatch: got " .. tostring(ev.props[key]) .. " expected " .. tostring(val))
+			end
+			for _, key in ipairs(exp_ev.omitted_props or {}) do
+				assert(ev.props[key] == nil, label .. " event[" .. idx .. "] prop " .. key .. " must be omitted, got " .. tostring(ev.props[key]))
+			end
+			for key, kind in pairs(exp_ev.generated_props or {}) do
+				local val = ev.props[key]
+				assert(type(val) == "string" and #val > 0, label .. " generated prop " .. key .. " missing")
+				if kind == "non_empty_uuid" then
+					assert(val:match("^%x%x%x%x%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%x%x%x%x%x%x%x%x$") ~= nil,
+						label .. " generated prop " .. key .. " is not UUID: " .. tostring(val))
+				end
+			end
+			for key, ref_handle in pairs(exp_ev.same_handle_prop or {}) do
+				local ref_id = handles[ref_handle] and handles[ref_handle].id
+				assert(ref_id ~= nil and ev.props[key] == ref_id,
+					label .. " prop " .. key .. " must match handle " .. ref_handle .. " (" .. tostring(ref_id) .. "), got " .. tostring(ev.props[key]))
+			end
+			for key, ref_handle in pairs(exp_ev.distinct_handle_prop or {}) do
+				local ref_id = handles[ref_handle] and handles[ref_handle].id
+				assert(ref_id ~= nil and ev.props[key] ~= ref_id,
+					label .. " prop " .. key .. " must differ from handle " .. ref_handle)
+			end
+			total_events_verified = total_events_verified + 1
+		end
+	end
+
+	local function run_case(case_def, case_index)
+		socket.now = 50000 + case_index * 10000
+		local initial_grant = (case_def.initial_consent ~= "unknown")
+		local client = make_client({ app_key = "conf_client_" .. case_index, source = "client" }, initial_grant)
+		local server = make_client({ app_key = "conf_server_" .. case_index, source = "backend" }, true)
+		local client_gp = gameplay.new(client)
+		local server_gp = gameplay.new(server)
+		local handles = {}
+
+		local function actor_pair(actor)
+			if actor == "server" then
+				return server, server_gp
+			end
+			return client, client_gp
+		end
+
+		local function resolve_handle(ref)
+			if type(ref) == "string" and handles[ref] ~= nil then
+				return handles[ref]
+			end
+			return ref
+		end
+
+		for idx, step in ipairs(case_def.steps) do
+			local label = case_def.id .. "[" .. idx .. "]"
+			local c, gp = actor_pair(step.actor)
+
+			if step.action == "advance_clock_ms" then
+				socket.now = socket.now + (step.ms / 1000)
+				if step.expect_events then
+					c:update(0)
+					local emitted = flush_events(c)
+					verify_events(emitted, step.expect_events, handles, label)
+				end
+			elseif step.action == "background" then
+				c:on_window_event(window.WINDOW_EVENT_FOCUS_LOST)
+				local emitted = drain_requests()
+				if step.expect_events then
+					verify_events(emitted, step.expect_events, handles, label)
+				end
+			elseif step.action == "foreground" then
+				c:on_window_event(window.WINDOW_EVENT_FOCUS_GAINED)
+				requests = {}
+			elseif step.action == "identify" then
+				assert(c:identify(step.user_id))
+				requests = {}
+			elseif step.action == "set_consent" then
+				assert(c:set_consent(step.granted))
+				if step.expect_events then
+					local emitted = step.granted and flush_events(c) or drain_requests()
+					verify_events(emitted, step.expect_events, handles, label)
+				else
+					requests = {}
+				end
+			elseif step.action == "restart" then
+				local emitted = flush_events(client)
+				assert(#emitted == (step.expect_events or 0), label .. " restart emitted unexpected events: " .. #emitted)
+				client:shutdown()
+				requests = {}
+				client = make_client({ app_key = "conf_client_relaunch_" .. case_index, source = "client" }, true)
+				client_gp = gameplay.new(client)
+			elseif step.action == "call" then
+				local args = step.args or {}
+				local exp = step.expect
+				local repeat_n = step["repeat"] or 1
+				local ok, err, obj
+
+				for _ = 1, repeat_n do
+					if step.call == "progression.start" then
+						obj, err = gp:start_progression(args.kind, args.name, {
+							index = args.index,
+							attempt = args.attempt,
+							mode = args.mode,
+							uuid = args.uuid,
+							parent = resolve_handle(args.parent),
+							props = args.props,
+						})
+						ok = (obj ~= nil and not obj:is_refused() and err == nil)
+						if step.handle then
+							handles[step.handle] = obj
+						end
+					elseif step.call == "progression.current" then
+						obj = gp:current_progression(args.kind, args.name)
+						ok = true
+						err = nil
+						if step.handle then
+							handles[step.handle] = obj
+						end
+					elseif step.call == "progression.restore" then
+						obj, err = gp:restore_progression(args.id, args.kind, args.name, {
+							index = args.index,
+							attempt = args.attempt,
+							mode = args.mode,
+							parent = resolve_handle(args.parent),
+							elapsed_ms = args.elapsed_ms,
+							props = args.props,
+						})
+						ok = (obj ~= nil and not obj:is_refused() and err == nil)
+						if step.handle then
+							handles[step.handle] = obj
+						end
+					elseif step.call == "progression.finish" then
+						local target = assert(handles[step.target], label .. " missing target " .. tostring(step.target))
+						ok, err = target:finish(args.result, {
+							score = args.score,
+							reason = args.reason,
+							duration_ms = args.duration_ms,
+							props = args.props,
+						})
+						obj = target
+					elseif step.call == "progression.reopen" then
+						local target = assert(handles[step.target], label .. " missing target " .. tostring(step.target))
+						ok, err = target:reopen()
+						obj = target
+					elseif step.call == "resources.earn" then
+						ok, err = gp:earn(args.resource, args.amount, args.reason, {
+							item_type = args.item_type,
+							item_id = args.item_id,
+							balance_after = args.balance_after,
+							progression = resolve_handle(args.progression),
+							props = args.props,
+						})
+					elseif step.call == "resources.spend" then
+						ok, err = gp:spend(args.resource, args.amount, args.reason, {
+							item_type = args.item_type,
+							item_id = args.item_id,
+							balance_after = args.balance_after,
+							progression = resolve_handle(args.progression),
+							props = args.props,
+						})
+					elseif step.call == "core.screen_view" then
+						ok, err = c:screen_view(args.name, args.props)
+					elseif step.call == "core.feature_used" then
+						ok, err = c:feature_used(args.key, args.props)
+					elseif step.call == "core.start_tutorial" then
+						obj, err = c:start_tutorial(args.id, {
+							resumed = args.resumed,
+							props = args.props,
+						})
+						ok = (obj ~= nil and not obj:is_refused() and err == nil)
+						if step.handle then
+							handles[step.handle] = obj
+						end
+					elseif step.call == "tutorial.step" then
+						local target = assert(handles[step.target], label .. " missing target " .. tostring(step.target))
+						ok, err = target:step(args.name, args.index, args.props)
+						obj = target
+					elseif step.call == "tutorial.complete" then
+						local target = assert(handles[step.target], label .. " missing target " .. tostring(step.target))
+						ok, err = target:complete(args.props)
+						obj = target
+					elseif step.call == "tutorial.skip" then
+						local target = assert(handles[step.target], label .. " missing target " .. tostring(step.target))
+						ok, err = target:skip(args.props)
+						obj = target
+					else
+						error(label .. " unhandled call: " .. tostring(step.call))
+					end
+				end
+
+				assert(ok == exp.accepted, label .. " accepted mismatch: got " .. tostring(ok) .. " err=" .. tostring(err))
+				assert(err == exp.error, label .. " error mismatch: got " .. tostring(err) .. " expected " .. tostring(exp.error))
+				if exp.handle_usable ~= nil then
+					local usable = (obj ~= nil and not obj:is_refused())
+					assert(usable == exp.handle_usable, label .. " handle_usable mismatch: got " .. tostring(usable))
+				end
+				if exp.matches_handle ~= nil then
+					assert(obj == handles[exp.matches_handle], label .. " matches_handle mismatch for " .. tostring(exp.matches_handle))
+				elseif exp.matches_handle == nil and step.call == "progression.current" then
+					assert(obj == nil, label .. " expected nil current_progression")
+				end
+
+				local expected_events = {}
+				if exp.events ~= nil then
+					expected_events = exp.events
+				elseif exp.event ~= nil then
+					expected_events = { exp.event }
+				end
+				local emitted = flush_events(c)
+				verify_events(emitted, expected_events, handles, label)
+			else
+				error(label .. " unknown action: " .. tostring(step.action))
+			end
+		end
+
+		client:shutdown()
+		server:shutdown()
+	end
+
+	local ran_scripts = 0
+	for i, s in ipairs(spec.scripts) do
+		ran_scripts = ran_scripts + 1
+		run_case(s, i)
+	end
+	local ran_checks = 0
+	for i, c in ipairs(spec.contract_checks or {}) do
+		ran_checks = ran_checks + 1
+		run_case(c, 100 + i)
+	end
+	assert(ran_scripts == 8, "expected 8 conformance scripts, ran " .. ran_scripts)
+	assert(ran_checks == #(spec.contract_checks or {}) and ran_checks >= 3, "expected all contract checks to run")
+	assert(total_events_verified >= 57, "expected >= 57 verified conformance events, got " .. total_events_verified)
+end
+
+print("shardpilot defold gameplay layer tests passed")

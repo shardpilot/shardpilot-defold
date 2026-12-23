@@ -1,4 +1,6 @@
 local facade = require "shardpilot.internal.facade"
+local lifecycle = require "shardpilot.internal.lifecycle"
+local tutorial = require "shardpilot.internal.tutorial"
 local client_mod = require "shardpilot.client"
 local purchase = require "shardpilot.purchase_reference"
 local promotions_methods = require("shardpilot.promotions_runtime").methods
@@ -86,6 +88,8 @@ local instance_methods = {
 	session_end = 1,
 	mark_activity = 0,
 	screen_view = 2,
+	feature_used = 2,
+	start_tutorial = 2,
 	track = 4,
 	track_level_start = 3,
 	track_level_complete = 5,
@@ -107,6 +111,7 @@ function M.new(config)
 	if not client then return nil, err end
 	local public = facade.new(client, instance_methods)
 	for name, method in pairs(facade.new(client.promotions, promotions_methods)) do public[name] = method end
+	lifecycle.bind(public, client)
 	return public
 end
 
@@ -124,6 +129,7 @@ function M.init(config)
 		return false, err
 	end
 	default_client = client
+	lifecycle.set_default(client)
 	pending_init_flush = flush_init_diagnostics
 	return true
 end
@@ -379,6 +385,18 @@ function M.screen_view(screen_name, props)
 	return with_default("screen_view", screen_name, props)
 end
 
+function M.feature_used(key, props)
+	return with_default("feature_used", key, props)
+end
+
+function M.start_tutorial(tutorial_id, options)
+	local client = default()
+	if not client then
+		return tutorial.refused("not_initialized"), "not_initialized"
+	end
+	return client:start_tutorial(tutorial_id, options)
+end
+
 function M.track(event_name, props, context, options)
 	return with_default("track", event_name, props, context, options)
 end
@@ -492,6 +510,7 @@ function M.shutdown(timeout_seconds, callback)
 		-- A shutdown response hook may have adopted another client.
 		if not client.initialized and default_client == client then
 			default_client = nil
+			lifecycle.set_default(nil)
 			pending_init_flush = nil
 		end
 	end

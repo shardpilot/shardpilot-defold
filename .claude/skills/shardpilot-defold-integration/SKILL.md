@@ -964,11 +964,95 @@ the persisted state stays denied until the purge lands — so retry
 
 ## Sending analytics events
 
+### Core app helpers and optional Gameplay Layer
+
+Every app has three core helpers on `shardpilot.sdk` (no game concepts in core):
+
+- `shardpilot.screen_view(name[, props])` — emits `app.screen_view` v1 with
+  `screen_name` and automatic `previous_screen_name` (omitted on the first
+  screen).
+- `shardpilot.feature_used(key[, props])` — emits `app.feature_used` v1 with
+  `feature_key`.
+- `shardpilot.start_tutorial(id[, { resumed, props }])` — returns a tutorial
+  object (never `nil`) with `:step(name, index[, props])`, `:complete([props])`,
+  and `:skip([props])`. Emits `tutorial_start` v1 (omitted when `resumed = true`),
+  `tutorial_step_complete` v1 (`step_order = index`), `tutorial_complete` v1,
+  and `tutorial_skip` v1 (`step_id` last reached).
+
+Games can additionally require the **optional** `shardpilot.gameplay` module
+(or `gameplay.new(client)` when using `shardpilot.new(config)`):
+
+<!-- doc-region: none -- optional gameplay layer and core screen_view/feature_used/start_tutorial examples -->
+```lua
+local shardpilot = require "shardpilot.sdk"
+local gameplay = require "shardpilot.gameplay"
+
+-- Core app calls
+shardpilot.screen_view("home", { tab = "play" })
+shardpilot.feature_used("dark_mode", { enabled = true })
+local tut = shardpilot.start_tutorial("onboarding_v1")
+tut:step("connect_account", 1)
+tut:skip({ trigger = "skip_button" })     -- or tut:complete()
+
+-- 1. Progressions (kind: [a-z_], 1..40 chars, no digits)
+local match = gameplay.start_progression("match", "dust_arena", {
+  mode = "5v5",
+  uuid = match_uuid,
+})
+local round = gameplay.start_progression("round", "round_1", { index = 1, parent = match })
+round:finish("draw", { score = 0.5 })
+match:finish("success", { score = 3, props = { placement = 1 } })
+
+-- Continue the same try after a reward ad or gem spend (increments continues):
+local run = gameplay.start_progression("run", "endless_desert", { mode = "daily" })
+run:finish("ended", { score = 5000 })
+run:reopen()
+run:finish("ended", { score = 8400 })
+
+-- Look up newest open progression or restore from save (sends no start):
+local active = gameplay.current_progression("quest")
+local quest = gameplay.restore_progression(saved_uuid, "quest", "escort_merchant", {
+  elapsed_ms = 20000,
+})
+
+-- 2. Resources (coins, energy, lives, idle scales such as 1.5e33)
+--    Calls without own props aggregate per minute, at progression finish, and before background.
+gameplay.earn("coins", 50, "level_reward", { balance_after = 350, progression = match })
+gameplay.spend("stardust", 1.5e33, "prestige_upgrade", {
+  item_type = "upgrade",
+  item_id = "quantum_reactor",
+  balance_after = 2.5e32,
+})
+```
+
+- **Wire versions**: `progression_start` and `progression_end` use schema
+  version `1` from a game client (`2` from a backend source); `economy_tx` uses
+  schema version `3` from a game client (`2` from a backend source);
+  `tutorial_start`, `tutorial_step_complete`, `tutorial_complete`,
+  `tutorial_skip`, `app.screen_view`, and `app.feature_used` use schema version
+  `1`.
+- **Foreground timing**: progression and tutorial handles measure active
+  foreground milliseconds excluding background intervals reported via
+  `on_window_event`, and preserve elapsed time across backward clock jumps. Pass
+  `duration_ms` in `finish(result, options)` (or call `prog:set_duration_ms(ms)`)
+  to override. A killed process emits no implicit end event.
+- **Consent**: objects started before consent work locally and emit their start
+  with `late = true` if still open when consent is granted; objects ended before
+  consent are never sent; a consent denial empties open objects and drops
+  pending resource buckets.
+- **Rules**: `start_progression` and `start_tutorial` never return `nil`
+  (refused handles return `false, reason`); custom `props` keys may not begin
+  with `sp_` and typed keys win; no call throws, blocks a frame, or allocates
+  per frame; custom events continue through `shardpilot.track()`. Purchases stay
+  server-reported or store-connected, and crashes use `shardpilot.crash`.
+
+### General tracking and legacy level verbs
+
 <!-- doc-region: none -- the consent API surface, listed call by call -->
 ```lua
 shardpilot.set_consent(true)                    -- prerequisite: nothing flows before this
 shardpilot.session_start()                      -- emits app.session_started
-shardpilot.screen_view("menu")                  -- emits app.screen_view
+shardpilot.screen_view("menu")                  -- emits app.screen_view with previous_screen_name
 shardpilot.track("play_cta_click", { cta_source = "main_menu" })
 shardpilot.observe_ping_ms(42)                  -- feeds network_summary
 ```
