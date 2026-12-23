@@ -8055,6 +8055,13 @@ function Client:shutdown()
 				return false, retry_err
 			end
 		end
+		if not suppress_wire then
+			local before_resources = queue.size(self.queue)
+			lifecycle.flush_resources(self)
+			if queue.size(self.queue) > before_resources then
+				enqueued_any = true
+			end
+		end
 		if not suppress_wire and #self.owed_summaries > 0 then
 			-- Summary events the full queue refused during the final flush's
 			-- enqueue_summaries (their sampler windows are already consumed

@@ -648,6 +648,95 @@ do
 	collectgarbage("collect")
 	local reclaimed = make_client({ app_key = "app_gc_reclaim" }, true)
 	reclaimed:shutdown()
+
+	-- (f) Resource bucket refused by queue_full is retained and retried once room returns
+	socket.now = 18000
+	local c_qf = make_client({
+		app_key = "app_queue_full_bucket",
+		buffer_size = 2,
+		batch_size = 10,
+		flush_interval_seconds = 9999,
+	}, true)
+	local gp_qf = gameplay.new(c_qf)
+	-- Fill the queue (2 events: app.session_started + 1 custom track, or 2 tracks after draining session start)
+	assert(c_qf:track("fill_1"))
+	assert(c_qf:flush(10))
+	requests = {}
+	-- Now queue is empty and session is already open; fill queue to capacity (2/2)
+	assert(c_qf:track("fill_a"))
+	assert(c_qf:track("fill_b"))
+	local over_ok, over_err = c_qf:track("fill_overflow")
+	assert(over_ok == false and over_err == "queue_full")
+
+	-- Accumulate 3 spends while queue is full, advance 60s so bucket falls due while queue is still full
+	assert(gp_qf:spend("coins", 10, "upgrade", { balance_after = 90 }))
+	assert(gp_qf:spend("coins", 15, "upgrade", { balance_after = 75 }))
+	assert(gp_qf:spend("coins", 20, "upgrade", { balance_after = 55 }))
+	socket.now = 18065
+	c_qf:update(0) -- bucket falls due, queue is full -> must be retained, not dropped!
+	-- Another spend on the same key while still full folds into the retained bucket
+	assert(gp_qf:spend("coins", 5, "upgrade", { balance_after = 50 }))
+	-- Drain the 2 filler events to free room, then flush again to deliver the retained bucket
+	local batch1 = flush_events(c_qf)
+	assert(#batch1 == 2 and batch1[1].event_name == "fill_a" and batch1[2].event_name == "fill_b")
+	local batch2 = flush_events(c_qf)
+	assert(#batch2 == 1, "expected 1 retained economy_tx after room returned, got " .. #batch2)
+	assert(batch2[1].event_name == "economy_tx" and batch2[1].schema_version == 3)
+	assert(batch2[1].props.amount == 50 and batch2[1].props.count == 4 and batch2[1].props.balance_after == 50)
+
+	-- Same retention on progression finish when queue is full
+	local pq = assert(gp_qf:start_progression("level", "qf_lvl"))
+	assert(c_qf:flush(10))
+	requests = {}
+	assert(gp_qf:earn("gold", 30, "loot", { progression = pq, balance_after = 30 }))
+	assert(gp_qf:earn("gold", 70, "loot", { progression = pq, balance_after = 100 }))
+	assert(c_qf:track("fill_c"))
+	assert(c_qf:track("fill_d"))
+	local f_ok, f_err = pq:finish("success")
+	assert(f_ok == false and f_err == "queue_full")
+	assert(#flush_events(c_qf) == 2) -- drain fillers
+	local prog_bucket_evs = flush_events(c_qf)
+	assert(#prog_bucket_evs == 1 and prog_bucket_evs[1].event_name == "economy_tx")
+	assert(prog_bucket_evs[1].props.amount == 100 and prog_bucket_evs[1].props.count == 2 and prog_bucket_evs[1].props.progression_id == pq.id)
+
+	-- Same retention on background pause when queue is full (hold HTTP so background auto-flush doesn't drain first)
+	local saved_http_qf = http.request
+	local held_qf = {}
+	http.request = function(url, method, callback, headers, body, options)
+		held_qf[#held_qf + 1] = callback
+	end
+	assert(c_qf:track("fill_e"))
+	assert(c_qf:track("fill_f"))
+	assert(gp_qf:earn("gems", 12, "bg_loot", { balance_after = 12 }))
+	assert(gp_qf:earn("gems", 8, "bg_loot", { balance_after = 20 }))
+	c_qf:on_window_event(window.WINDOW_EVENT_FOCUS_LOST) -- queue is full -> bucket must stay retained
+	c_qf:on_window_event(window.WINDOW_EVENT_FOCUS_GAINED)
+	-- Complete the held publish to free queue room
+	for i = 1, #held_qf do
+		held_qf[i](nil, nil, { status = 202, response = '{"accepted":2}' })
+	end
+	http.request = saved_http_qf
+	requests = {}
+	local bg_retry_evs = flush_events(c_qf)
+	assert(#bg_retry_evs == 1 and bg_retry_evs[1].event_name == "economy_tx")
+	assert(bg_retry_evs[1].props.amount == 20 and bg_retry_evs[1].props.count == 2 and bg_retry_evs[1].props.balance_after == 20)
+
+	-- Same retention on shutdown when queue is full: shutdown drains fillers and then flushes the retained bucket
+	assert(c_qf:track("fill_g"))
+	assert(c_qf:track("fill_h"))
+	assert(gp_qf:earn("shards", 30, "exit_reward", { balance_after = 30 }))
+	assert(gp_qf:earn("shards", 45, "exit_reward", { balance_after = 75 }))
+	requests = {}
+	assert(c_qf:shutdown())
+	local shut_retry_evs = drain_requests()
+	local found_shut_bucket = false
+	for _, ev in ipairs(shut_retry_evs) do
+		if ev.event_name == "economy_tx" and ev.props.currency_type == "shards" then
+			assert(ev.props.amount == 75 and ev.props.count == 2 and ev.props.balance_after == 75)
+			found_shut_bucket = true
+		end
+	end
+	assert(found_shut_bucket, "shutdown on full queue must retain and deliver pending resource bucket once room frees")
 end
 
 -- 3. Canonical conformance runner against verbatim conformance/gameplay-v1.json

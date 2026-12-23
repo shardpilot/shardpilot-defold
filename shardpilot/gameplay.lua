@@ -259,9 +259,15 @@ function ClientState:unregister_open(prog)
 	end
 end
 
+local BUCKET_RETRY_FACT = { activity = true, retryable = true, retained_errors = { queue_full = true } }
+local ECONOMY_V3_OPTIONS = { schema_version = 3 }
+
 function ClientState:emit_bucket(bucket)
 	if bucket.admission_mark ~= nil and lifecycle.admission_mark(self.client) ~= bucket.admission_mark then
 		return false, "consent_changed"
+	end
+	if not self.client or not self.client.initialized then
+		return false, "shutdown"
 	end
 	local out = {
 		direction = bucket.direction,
@@ -276,7 +282,7 @@ function ClientState:emit_bucket(bucket)
 	if bucket.count and bucket.count > 1 then
 		out.count = bucket.count
 	end
-	return track_event(self.client, "economy_tx", out, 3)
+	return self.client:enqueue_event("economy_tx", out, nil, BUCKET_RETRY_FACT, false, ECONOMY_V3_OPTIONS)
 end
 
 function ClientState:remove_bucket_key(key)
@@ -299,10 +305,15 @@ function ClientState:flush_due_buckets(now_ms)
 	while i <= #order do
 		local key = order[i]
 		local bucket = self.buckets[key]
-		if bucket and (now_ms - bucket.opened_at_ms) >= RESOURCE_FLUSH_INTERVAL_MS then
-			self.buckets[key] = nil
-			table.remove(order, i)
-			self:emit_bucket(bucket)
+		if bucket and (bucket.due or (now_ms - bucket.opened_at_ms) >= RESOURCE_FLUSH_INTERVAL_MS) then
+			local ok, err = self:emit_bucket(bucket)
+			if not ok and err == "queue_full" then
+				bucket.due = true
+				i = i + 1
+			else
+				self.buckets[key] = nil
+				table.remove(order, i)
+			end
 		else
 			i = i + 1
 		end
@@ -319,9 +330,14 @@ function ClientState:flush_progression_buckets(prog_id)
 		local key = order[i]
 		local bucket = self.buckets[key]
 		if bucket and bucket.progression_id == prog_id then
-			self.buckets[key] = nil
-			table.remove(order, i)
-			self:emit_bucket(bucket)
+			local ok, err = self:emit_bucket(bucket)
+			if not ok and err == "queue_full" then
+				bucket.due = true
+				i = i + 1
+			else
+				self.buckets[key] = nil
+				table.remove(order, i)
+			end
 		else
 			i = i + 1
 		end
@@ -333,16 +349,21 @@ function ClientState:flush_all_buckets()
 	if #order == 0 then
 		return
 	end
-	local snapshot = {}
-	for i = 1, #order do
+	local i = 1
+	while i <= #order do
 		local key = order[i]
-		snapshot[i] = self.buckets[key]
-		self.buckets[key] = nil
-		order[i] = nil
-	end
-	for i = 1, #snapshot do
-		if snapshot[i] then
-			self:emit_bucket(snapshot[i])
+		local bucket = self.buckets[key]
+		if bucket then
+			local ok, err = self:emit_bucket(bucket)
+			if not ok and err == "queue_full" then
+				bucket.due = true
+				i = i + 1
+			else
+				self.buckets[key] = nil
+				table.remove(order, i)
+			end
+		else
+			table.remove(order, i)
 		end
 	end
 end
@@ -925,12 +946,24 @@ local function track_resource(bound_target, direction, resource, amount, reason,
 			.. "\0" .. (prog_id or "")
 		local bucket = state.buckets[key]
 		if bucket then
-			local expired = (now_ms - bucket.opened_at_ms) >= RESOURCE_FLUSH_INTERVAL_MS
+			local expired = bucket.due or (now_ms - bucket.opened_at_ms) >= RESOURCE_FLUSH_INTERVAL_MS
 			local next_sum = bucket.amount + amount
 			local overflow = not is_finite_number(next_sum)
 			if expired or overflow then
+				local ok, err = state:emit_bucket(bucket)
+				if not ok and err == "queue_full" then
+					bucket.due = true
+					if not overflow then
+						bucket.amount = next_sum
+						bucket.count = bucket.count + 1
+						if balance_after ~= nil then
+							bucket.balance_after = balance_after
+						end
+						return true
+					end
+					return false, "queue_full"
+				end
 				state:remove_bucket_key(key)
-				state:emit_bucket(bucket)
 				bucket = nil
 			else
 				bucket.amount = next_sum
