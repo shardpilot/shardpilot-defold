@@ -793,7 +793,11 @@ do
 			lifecycle.tick(internal_cap, tick_now_ms)
 		end
 	end
-	run_ticks(500) -- warm up LuaJIT trace on this exact loop
+	-- LuaJIT's compiler allocates traces of its own now and then: only the ticks count here.
+	if jit then
+		jit.off()
+	end
+	run_ticks(1)
 	collectgarbage("collect")
 	collectgarbage("stop")
 	local mem_0 = collectgarbage("count")
@@ -802,6 +806,9 @@ do
 	run_ticks(1000)
 	local mem_1001 = collectgarbage("count")
 	collectgarbage("restart")
+	if jit then
+		jit.on()
+	end
 	assert((mem_1001 - mem_1) <= (mem_1 - mem_0),
 		"full-queue tick must allocate nothing per tick (1-tick=" .. tostring(mem_1 - mem_0) .. ", 1000-tick=" .. tostring(mem_1001 - mem_1) .. ")")
 
@@ -1265,33 +1272,98 @@ do
 		c:shutdown()
 	end
 
-	-- Restored, resumed or already ended under a denial: consent_denied for good, also after
-	-- a later yes. Restoring again after that yes gives an object that works.
+	-- Held through a denial, or started, restored or resumed under one: consent_denied for
+	-- good, also after a later yes, and dead by name as well: in earn, in spend and as a
+	-- parent. Restoring again after that yes gives an object that works.
 	do
-		local c, gp = new_client("app_restored_under_a_denial", { buffer_size = 50 })
+		local c, gp = new_client("app_dead_after_a_denial", { buffer_size = 50 })
 		local saved = "0195c000-0000-7000-8000-000000000777"
-		local ended = assert(gp:start_progression("level", "ended_before"))
-		assert(ended:finish("success"))
+		local dead = { open = gp:start_progression("level", "open"), ended = gp:start_progression("level", "ended") }
+		assert(dead.ended:finish("success"))
 		assert(c:set_consent(false))
-		local r, r_err = gp:restore_progression(saved, "quest", "saved")
+		local s_err, r_err
+		dead.started, s_err = gp:start_progression("level", "started")
+		dead.restored, r_err = gp:restore_progression(saved, "quest", "saved")
 		local t, t_err = c:start_tutorial("saved", { resumed = true })
-		assert(r_err == "consent_denied" and t_err == "consent_denied" and not r:is_refused() and not t:is_refused())
+		assert(s_err == "consent_denied" and r_err == "consent_denied" and t_err == "consent_denied")
+		assert(not dead.started:is_refused() and not dead.restored:is_refused() and not t:is_refused())
 		for _ = 1, 2 do
-			refuses("consent_denied", r:finish("success"))
-			refuses("consent_denied", r:reopen())
-			refuses("consent_denied", r:set_duration_ms(5))
+			for _, object in pairs(dead) do
+				refuses("consent_denied", object:finish("success"))
+				refuses("consent_denied", object:reopen())
+				refuses("consent_denied", object:set_duration_ms(5))
+				refuses("consent_denied", gp:earn("coins", 1, "loot", { progression = object }))
+				refuses("consent_denied", gp:spend("coins", 1, "shop", { progression = object, props = { slot = 2 } }))
+				local child, child_err = gp:start_progression("round", "child", { parent = object })
+				assert(child_err == "consent_denied" and child:error() == "consent_denied")
+				child, child_err = gp:restore_progression(saved, "round", "child", { parent = object })
+				assert(child_err == "consent_denied" and child:error() == "consent_denied")
+			end
 			refuses("consent_denied", t:step("one", 1))
 			refuses("consent_denied", t:complete())
-			refuses("consent_denied", ended:finish("success"))
-			refuses("consent_denied", ended:reopen())
 			assert(c:set_consent(true))
 		end
-		assert(gp:current_progression("quest") == nil)
+		assert(gp:current_progression("quest") == nil and gp:current_progression("round") == nil)
 		requests = {}
 		local again, again_err = gp:restore_progression(saved, "quest", "saved")
-		assert(again ~= r and again_err == nil and again:finish("success"))
+		assert(again ~= dead.restored and again_err == nil and again:finish("success"))
 		local evs = deliver(c)
 		assert(#evs == 1 and evs[1].event_name == "progression_end" and evs[1].props.progression_id == saved)
+		c:shutdown()
+	end
+
+	-- What waits leaves a tenth of the queue to new calls, so the end of another round gets
+	-- through. The events of a waiting object and its children follow its own start, which
+	-- then goes ahead of the older ones.
+	for _, waiting in ipairs({ "starts", "sums" }) do
+		local c, gp, internal = new_client("app_room_is_shared_with_" .. waiting, { buffer_size = 20, batch_size = 20 })
+		local running = assert(gp:start_progression("round", "running"))
+		assert(#flush_events(c) == 1)
+		fill(c)
+		local waits = {}
+		for i = 1, waiting == "starts" and 100 or 0 do
+			local p_err
+			waits[i], p_err = gp:start_progression("round", "waits_" .. i)
+			assert(p_err == "queue_full")
+		end
+		for i = 1, waiting == "sums" and 40 or 0 do
+			assert(gp:earn("res_" .. i, i, "loot"))
+		end
+		assert(gp:earn("gems", 2, "loot", { progression = waits[97] }))
+		socket.now = socket.now + 61
+		-- A round of delivery and three frames, one or two calls of the game, and what they added.
+		local function next_calls(calls)
+			assert(#flush_events(c) >= 18)
+			for _ = 1, 3 do
+				c:update(0)
+			end
+			assert(#internal.queue.items == 18, waiting .. ": two of twenty places stay open, not " .. 20 - #internal.queue.items)
+			calls()
+			return internal.queue.items[19], internal.queue.items[20]
+		end
+		local ended = next_calls(function()
+			assert(running:finish("success"))
+		end)
+		assert(ended.event_name == "progression_end" and ended.props.name == "running")
+		if waiting == "starts" then
+			local first, second = next_calls(function()
+				assert(waits[100]:finish("success"))
+			end)
+			assert(first.props.name == "waits_100" and second.event_name == "progression_end" and second.props.name == "waits_100")
+			first, second = next_calls(function()
+				local _, child_err = gp:start_progression("round", "child", { parent = waits[99] })
+				assert(child_err == nil)
+			end)
+			assert(first.props.name == "waits_99" and second.props.name == "child")
+			first, second = next_calls(function()
+				assert(gp:earn("coins", 1, "loot", { progression = waits[98], props = { slot = 1 } }))
+			end)
+			assert(first.props.name == "waits_98" and second.event_name == "economy_tx")
+			first, second = next_calls(function()
+				assert(gp:earn("gems", 1, "loot", { progression = waits[97] })) -- the minute of the first sum is over
+			end)
+			assert(first.props.name == "waits_97" and second.props.currency_type == "gems" and second.props.amount == 2)
+		end
 		c:shutdown()
 	end
 
@@ -1379,6 +1451,53 @@ do
 		else
 			scene()
 		end
+	end
+
+	-- One failed delivery does not end a close. What the server refuses for good is gone and
+	-- its code is the answer, what fails for a passing reason is repeated, and all that still
+	-- waits goes out.
+	for _, case in ipairs({ { 400 }, { 400, disk = true }, { 503 }, { 503, disk = true } }) do
+		local status, seen, closed, ok, err = case[1], {}, nil, nil, nil
+		local function scene()
+			local c, gp = new_client("app_close_met_" .. status .. (case.disk and "_disk" or ""), { spool_enabled = case.disk == true })
+			assert(c:session_start() and c:flush(10))
+			fill(c)
+			for i = 1, 5 do
+				local _, p_err = gp:start_progression("level", "closing_" .. i)
+				assert(p_err == "queue_full")
+			end
+			local saved_http, held, failed = http.request, {}, false
+			http.request = function(url, method, callback, headers, body)
+				held[#held + 1] = { answer = callback, events = decode_json(body).events }
+			end
+			assert(c:shutdown(30, function(done, code)
+				closed, ok, err = true, done, code
+			end))
+			for _ = 1, 40 do
+				local answering = held
+				held = {}
+				for _, request in ipairs(answering) do
+					for _, ev in ipairs(failed and request.events or {}) do
+						seen[ev.event_name] = (seen[ev.event_name] or 0) + 1
+					end
+					request.answer(nil, nil, { status = failed and 202 or status, response = '{"accepted":1}' })
+					failed = true
+				end
+				socket.now = socket.now + 0.5
+				c:update(0.1)
+			end
+			http.request = saved_http
+		end
+		local left = {}
+		if case.disk then
+			left = with_disk(scene)
+		else
+			scene()
+		end
+		assert(#left == 0 and seen.progression_start == 5 and seen["app.session_ended"] == 1,
+			status .. ": sent " .. tostring(seen.progression_start) .. " of 5 starts, left " .. #left)
+		assert(closed and ok == (status == 503) and err == (status == 400 and "http_400" or nil),
+			status .. ": close answered " .. tostring(ok) .. "/" .. tostring(err))
 	end
 
 	-- A server has no session whose end would keep its close going, with and without a network.

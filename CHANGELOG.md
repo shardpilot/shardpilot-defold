@@ -9,14 +9,17 @@
 - A full event queue no longer loses gameplay work. Accepted sums wait for room,
   at most 64 at once (a call that would open a 65th returns
   `false, "queue_full"` and keeps nothing; two sums of one key that together pass
-  `1e308` stay two), and so do the starts of progressions and tutorials. A
-  refused `finish`, `step`, `complete` or `skip` leaves its object open and
-  unchanged, whatever the reason.
+  `1e308` stay two), and so do the starts of progressions and tutorials. What
+  waits leaves a tenth of the queue to new calls. A refused `finish`, `step`,
+  `complete` or `skip` leaves its object open and unchanged, whatever the reason.
+- A progression that a denial emptied is refused with `consent_denied` when an
+  `earn`, a `spend` or a new progression names it, also after a later grant.
 - What waits belongs to the player and the consent answer it was taken under. On
   `identify`, `set_anonymous_id` or a new consent answer a start that still waits
   is dropped and never sent under the new one; a sum goes out for its own player.
 - `shutdown` sends waiting sums and starts before the session end, as long as its
-  deadline allows, and leaves the rest to the durable spool.
+  deadline allows and also after a failed delivery, and leaves the rest to the
+  durable spool.
 
 ## v0.27.0
 

@@ -118,13 +118,15 @@ end
 
 -- Whether the queue has no room for one more event. The first event after a
 -- session ended opens the next one, whose own start needs a place as well.
-function M.is_queue_full(client)
+-- `sharing` leaves a tenth of the queue to new calls: work that waits and took
+-- every place that frees up would keep the end of another round out.
+function M.is_queue_full(client, sharing)
 	local q = client and client.queue
 	if q == nil then
 		return false
 	end
 	local opens = client.session == nil and client.ended_session ~= nil and M.source(client) ~= "backend"
-	return #q.items + (opens and 2 or 1) > q.limit
+	return #q.items + (opens and 2 or 1) + (sharing and math.floor(q.limit / 10) or 0) > q.limit
 end
 
 -- The fact of an event that may go out later than it was taken: a full queue
@@ -168,26 +170,48 @@ local function drop_stale_starts(client)
 	end
 end
 
-function M.flush_starts(client)
+-- Sends one start that waited. False when the queue does not take it yet.
+local function send_waiting_start(client, index)
 	local starts = client._waiting_starts
-	if not starts or not starts[1] or M.is_queue_full(client) then
+	local start = table.remove(starts, index)
+	local ok, err = client:enqueue_event(start.name, start.props, nil, start.fact, false, start.options)
+	if not ok and err == "queue_full" then
+		table.insert(starts, index, start)
+		return false
+	end
+	start.owner._start_waits = false
+	return true
+end
+
+function M.flush_starts(client, sharing)
+	local starts = client._waiting_starts
+	if not starts or not starts[1] or M.is_queue_full(client, sharing) then
 		return
 	end
 	drop_stale_starts(client)
-	while starts[1] and not M.is_queue_full(client) do
-		local start = table.remove(starts, 1)
-		local ok, err = client:enqueue_event(start.name, start.props, nil, start.fact, false, start.options)
-		if not ok and err == "queue_full" then
-			table.insert(starts, 1, start)
-			return
-		end
-		start.owner._start_waits = false
+	while starts[1] and not M.is_queue_full(client, sharing) and send_waiting_start(client, 1) do
 	end
+end
+
+-- Whether the start of an object still waits. Its own events follow it, so it
+-- goes ahead of the older ones when one of them is to be sent.
+function M.start_waits(client, owner)
+	if owner._start_waits then
+		drop_stale_starts(client)
+		local starts = client._waiting_starts
+		for i = 1, M.is_queue_full(client) and 0 or #starts do
+			if starts[i].owner == owner then
+				send_waiting_start(client, i)
+				break
+			end
+		end
+	end
+	return owner._start_waits == true
 end
 
 -- Sends the start of an object, after the ones that already wait.
 function M.send_start(client, owner, name, props, options)
-	M.flush_starts(client)
+	M.flush_starts(client, true)
 	local fact = M.delayed_fact(client)
 	local ok, err = client:enqueue_event(name, props, nil, fact, true, options)
 	if not ok and err == "queue_full" then
@@ -199,16 +223,12 @@ function M.send_start(client, owner, name, props, options)
 	return ok, err
 end
 
--- Why a step or an end of an object cannot be sent now, if it cannot: the client
--- closes, or the start still waits, which goes out before anything else.
+-- Why a step or an end of an object cannot be sent now, if it cannot.
 function M.blocked_by(client, owner)
 	if not client.initialized or client.closing then
 		return "shutdown"
 	end
-	if owner._start_waits then
-		M.flush_starts(client)
-	end
-	return owner._start_waits and "queue_full" or nil
+	return M.start_waits(client, owner) and "queue_full" or nil
 end
 
 -- The player, the admission or the consent decision changed.
@@ -258,7 +278,7 @@ function M.shift_times(client, back_ms)
 end
 
 function M.tick(client, now_ms)
-	M.flush_starts(client)
+	M.flush_starts(client, true)
 	local set = client._observers
 	if not set then
 		return

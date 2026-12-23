@@ -267,10 +267,12 @@ corrections and grammar retries are fenced too; closing never remints for a retr
 Gameplay sums (up to 64 per client) and progression or tutorial starts that wait
 behind a full queue are part of what `shutdown()` delivers. It sends them in as
 many rounds as its deadline allows, ahead of the `app_final` end, so they stay in
-their session and open no other. At the deadline the rest goes to the durable
-spool, where there is one. Until the queue has taken them they are only in memory,
-so a process that ends before the answer can lose the ones that still wait. See
-[`docs/events.md`](events.md) for the full-queue rules.
+their session and open no other. A failed delivery does not end the close: it is
+repeated until the deadline, and after a batch that the server refuses for good
+the rest still goes out and the close answers that code. At the deadline what is
+left goes to the durable spool, where there is one. Until the queue has taken them
+they are only in memory, so a process that ends before the answer can lose the
+ones that still wait. See [`docs/events.md`](events.md) for the full-queue rules.
 
 The callback runs once, on the main loop, with `true` or `false` and a code:
 

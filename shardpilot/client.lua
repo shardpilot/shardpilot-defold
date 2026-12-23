@@ -7827,12 +7827,15 @@ function Client:bounded_shutdown(timeout_seconds, callback)
 end
 
 -- Gameplay starts and sums that waited behind a full queue leave in rounds, as
--- long as rounds succeed and there is time: what fits goes in and is drained like
--- the rest, and the session ends after the last of it. Whatever is left then, the
+-- long as there is time: what fits goes in and is drained like the rest, and the
+-- session ends after the last of it. A drain repeats what fails for a passing
+-- reason. A round the server refuses for good is the answer of the close, but it
+-- does not end it: the rest gets a round of its own. What the deadline leaves, the
 -- finish step keeps on disk or answers for.
 function Client:drain_waiting_gameplay(closing)
-	while closing.drained and closing.drained[1] and self:analytics_admitted()
+	while closing.drained and not DEADLINE_CODES[closing.drained[2]] and self:analytics_admitted()
 		and (lifecycle.has_owed_work(self) or (closing.gameplay_rounds and self.session_active)) do
+		closing.refused = closing.refused or closing.drained[2]
 		local left_ms, before = closing.deadline_ms - clock.unix_ms(), queue.size(self.queue)
 		lifecycle.flush_resources(self)
 		if not lifecycle.has_owed_work(self) then

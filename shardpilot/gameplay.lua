@@ -103,6 +103,10 @@ local function resolve_progression_id(value, err_code)
 		if value._refused then
 			return nil, err_code
 		end
+		if value._client and lifecycle.was_denied(value._client, value) then
+			-- An object that a denial emptied is dead by name as well.
+			return nil, "consent_denied"
+		end
 		local pid = trim_non_empty(value.id)
 		if pid and valid_uuid(pid) then
 			return pid
@@ -118,6 +122,11 @@ end
 
 local function client_for(bound_target)
 	return lifecycle.resolve(bound_target)
+end
+
+-- An event that names a progression follows its start. True while that waits.
+local function start_waits(client, named)
+	return type(named) == "table" and named._client == client and lifecycle.start_waits(client, named)
 end
 
 local function new_timer(client, now_ms, initial_ms)
@@ -268,7 +277,7 @@ local function may_send(client, bucket)
 end
 
 -- Sends a sum as it was taken: for the player of its calls, whoever plays now.
-function ClientState:emit_bucket(bucket)
+function ClientState:emit_bucket(bucket, sharing)
 	local client = self.client
 	if not may_send(client, bucket) then
 		return false, "consent_changed"
@@ -276,7 +285,11 @@ function ClientState:emit_bucket(bucket)
 	if not client.initialized then
 		return false, "shutdown"
 	end
-	if lifecycle.is_queue_full(client) then
+	if lifecycle.is_queue_full(client, sharing) then
+		return false, "queue_full"
+	end
+	local named = bucket.progression_id and self.open_by_id[bucket.progression_id]
+	if named and lifecycle.start_waits(client, named) then
 		return false, "queue_full"
 	end
 	local out = {
@@ -313,7 +326,7 @@ function ClientState:remove_bucket(target)
 	end
 end
 
-function ClientState:flush_due_buckets(now_ms)
+function ClientState:flush_due_buckets(now_ms, sharing)
 	local q = self.bucket_queue
 	if #q == 0 then
 		return
@@ -322,7 +335,7 @@ function ClientState:flush_due_buckets(now_ms)
 	while i <= #q do
 		local bucket = q[i]
 		if bucket and (bucket.due or (now_ms - bucket.opened_at_ms) >= RESOURCE_FLUSH_INTERVAL_MS) then
-			local ok, err = self:emit_bucket(bucket)
+			local ok, err = self:emit_bucket(bucket, sharing)
 			if not ok and err == "queue_full" then
 				bucket.due = true
 				return
@@ -450,7 +463,7 @@ function ClientState:on_tick(now_ms)
 	if #self.bucket_queue == 0 then
 		return
 	end
-	self:flush_due_buckets(now_ms or clock.unix_ms())
+	self:flush_due_buckets(now_ms or clock.unix_ms(), true)
 end
 
 function ClientState:on_before_shutdown()
@@ -807,6 +820,7 @@ local function build_progression(bound_target, kind, name, options, restored, pr
 		return obj, nil
 	end
 
+	start_waits(client, options and options.parent)
 	local ok, err = obj:_send_start()
 	if ok or err == "queue_full" then
 		return obj, err
@@ -1019,6 +1033,9 @@ local function track_resource(bound_target, direction, resource, amount, reason,
 		end
 	end
 
+	if start_waits(client, options and options.progression) then
+		return record_client_refusal(client, "queue_full")
+	end
 	local ok, err = track_event(client, "economy_tx", out, version)
 	if not ok and err == "consent_unknown" then
 		return false, "consent_pending"

@@ -169,9 +169,10 @@ Games can require `shardpilot.gameplay` (verified against
   if still open when consent is granted; objects ended before consent are never
   sent; consent denial empties open objects and drops pending resource buckets.
   An object held through a denial, or started, restored or resumed under one,
-  answers `false, "consent_denied"` for good, also after a later grant. A
-  tutorial step before the answer is not sent, but it counts: the next step is
-  timed from it, and `skip()` names it as the last one.
+  answers `false, "consent_denied"` for good, also after a later grant, and so
+  does an `earn()`, a `spend()` or a new progression that names it. A tutorial
+  step before the answer is not sent, but it counts: the next step is timed from
+  it, and `skip()` names it as the last one.
 - **Resources**: `gameplay.earn()` and `gameplay.spend()` accept positive finite
   floating-point amounts (including idle scales such as `1.5e33`). On a game
   client, calls without own `props` aggregate by direction, resource, reason,
@@ -187,11 +188,13 @@ Games can require `shardpilot.gameplay` (verified against
   `step()`, `complete()` or `skip()` changes nothing, whatever its code
   (`queue_full`, `event_too_large`, `shutdown`): the object stays open with its
   clock running, and the call can be made again.
-- **Full queue**: accepted sums wait for room and go out as soon as there is
-  some; so do the starts of `start_progression()` and `start_tutorial()`, late
-  ones included, whose calls answer `"queue_full"` and give a working object.
-  Its end or first step cannot overtake the start. While the queue is full, a
-  frame builds nothing for what waits.
+- **Full queue**: accepted sums wait for room and go out when there is some; so
+  do the starts of `start_progression()` and `start_tutorial()`, late ones
+  included, whose calls answer `"queue_full"` and give a working object. Whatever
+  names that object (its end, a step, a resource call, a child) follows its
+  start. What waits leaves a tenth of the queue to new calls, so it does not keep
+  the end of another round out. While the queue is full, a frame builds nothing
+  for what waits.
 - **Another player or a new answer**: before `identify()`,
   `set_anonymous_id()` or `set_consent(true)` takes effect, the SDK sends what
   the queue has room for. A start that still waits is then dropped, counted once
