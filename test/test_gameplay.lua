@@ -737,6 +737,86 @@ do
 		end
 	end
 	assert(found_shut_bucket, "shutdown on full queue must retain and deliver pending resource bucket once room frees")
+
+	-- (g) At most 64 distinct resource sums wait at once; 65th returns queue_full and keeps nothing;
+	--     while the queue is full, tick tries only the oldest due bucket and allocates nothing.
+	socket.now = 19000
+	local c_cap = make_client({
+		app_key = "app_bucket_cap_64",
+		buffer_size = 2,
+		batch_size = 100,
+		flush_interval_seconds = 9999,
+	}, true)
+	local gp_cap = gameplay.new(c_cap)
+	assert(c_cap:track("warmup"))
+	assert(c_cap:flush(10))
+	requests = {}
+	-- Fill queue (2/2)
+	assert(c_cap:track("cap_fill_1"))
+	assert(c_cap:track("cap_fill_2"))
+	-- Open 64 distinct resource buckets
+	for idx = 1, 64 do
+		local ok, err = gp_cap:earn("res_" .. idx, idx, "r_cap")
+		assert(ok == true and err == nil, "bucket " .. idx .. " should succeed, got " .. tostring(err))
+	end
+	-- Existing key #1 still folds into its open bucket
+	assert(gp_cap:earn("res_1", 10, "r_cap"))
+	-- 65th distinct bucket is refused with queue_full and keeps nothing
+	local ok65, err65 = gp_cap:earn("res_65", 65, "r_cap")
+	assert(ok65 == false and err65 == "queue_full", "65th distinct bucket must return queue_full, got " .. tostring(ok65) .. "/" .. tostring(err65))
+
+	-- Advance past 60s so all 64 buckets are due while queue is still full:
+	-- tick must try only the oldest due bucket (never calling enqueue_event for all 64) and allocate nothing.
+	socket.now = 19065
+	local internal_cap = require("shardpilot.internal.lifecycle").resolve(c_cap)
+	local orig_emit = internal_cap._gameplay_state.emit_bucket
+	local emit_calls = 0
+	internal_cap._gameplay_state.emit_bucket = function(self, b)
+		emit_calls = emit_calls + 1
+		return orig_emit(self, b)
+	end
+	c_cap:update(0)
+	assert(emit_calls == 1, "full-queue tick must try only the oldest due bucket, got " .. emit_calls .. " calls")
+	internal_cap._gameplay_state.emit_bucket = orig_emit
+
+	-- Zero allocations per tick inside lifecycle.tick / gameplay on_tick across 1000 full-queue ticks
+	local lifecycle = require("shardpilot.internal.lifecycle")
+	local tick_now_ms = socket.now * 1000
+	local function run_ticks(n)
+		for _ = 1, n do
+			lifecycle.tick(internal_cap, tick_now_ms)
+		end
+	end
+	run_ticks(100) -- warm up LuaJIT trace on this exact loop
+	collectgarbage("collect")
+	collectgarbage("stop")
+	local mem_0 = collectgarbage("count")
+	run_ticks(1)
+	local mem_1 = collectgarbage("count")
+	run_ticks(1000)
+	local mem_1001 = collectgarbage("count")
+	collectgarbage("restart")
+	assert((mem_1001 - mem_1) <= (mem_1 - mem_0),
+		"full-queue tick must allocate nothing per tick (1-tick=" .. tostring(mem_1 - mem_0) .. ", 1000-tick=" .. tostring(mem_1001 - mem_1) .. ")")
+
+	-- Drain fillers and flush all 64 retained buckets in batches; res_65 must never appear, res_1 must be 11 (count 2)
+	local delivered = {}
+	for _ = 1, 40 do
+		local evs = flush_events(c_cap)
+		for _, ev in ipairs(evs) do
+			if ev.event_name == "economy_tx" then
+				delivered[ev.props.currency_type] = ev.props
+			end
+		end
+	end
+	local delivered_count = 0
+	for _ in pairs(delivered) do
+		delivered_count = delivered_count + 1
+	end
+	assert(delivered_count == 64, "expected exactly 64 delivered buckets, got " .. delivered_count)
+	assert(delivered["res_65"] == nil, "refused 65th bucket must never be emitted")
+	assert(delivered["res_1"] and delivered["res_1"].amount == 11 and delivered["res_1"].count == 2)
+	c_cap:shutdown()
 end
 
 -- 3. Canonical conformance runner against verbatim conformance/gameplay-v1.json

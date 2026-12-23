@@ -13,6 +13,7 @@ local MAX_KIND_BYTES = 40
 local MAX_NAME_CHARS = 128
 local MAX_UNSIGNED_32 = 4294967295
 local RESOURCE_FLUSH_INTERVAL_MS = 60000
+local MAX_RESOURCE_BUCKETS = 64
 
 local VALID_RESULTS = {
 	success = true,
@@ -269,6 +270,9 @@ function ClientState:emit_bucket(bucket)
 	if not self.client or not self.client.initialized then
 		return false, "shutdown"
 	end
+	if lifecycle.is_queue_full(self.client) then
+		return false, "queue_full"
+	end
 	local out = {
 		direction = bucket.direction,
 		currency_type = bucket.currency_type,
@@ -309,11 +313,10 @@ function ClientState:flush_due_buckets(now_ms)
 			local ok, err = self:emit_bucket(bucket)
 			if not ok and err == "queue_full" then
 				bucket.due = true
-				i = i + 1
-			else
-				self.buckets[key] = nil
-				table.remove(order, i)
+				return
 			end
+			self.buckets[key] = nil
+			table.remove(order, i)
 		else
 			i = i + 1
 		end
@@ -325,18 +328,25 @@ function ClientState:flush_progression_buckets(prog_id)
 	if #order == 0 or not prog_id then
 		return
 	end
+	local full = false
 	local i = 1
 	while i <= #order do
 		local key = order[i]
 		local bucket = self.buckets[key]
 		if bucket and bucket.progression_id == prog_id then
-			local ok, err = self:emit_bucket(bucket)
-			if not ok and err == "queue_full" then
+			if full then
 				bucket.due = true
 				i = i + 1
 			else
-				self.buckets[key] = nil
-				table.remove(order, i)
+				local ok, err = self:emit_bucket(bucket)
+				if not ok and err == "queue_full" then
+					bucket.due = true
+					full = true
+					i = i + 1
+				else
+					self.buckets[key] = nil
+					table.remove(order, i)
+				end
 			end
 		else
 			i = i + 1
@@ -349,18 +359,25 @@ function ClientState:flush_all_buckets()
 	if #order == 0 then
 		return
 	end
+	local full = false
 	local i = 1
 	while i <= #order do
 		local key = order[i]
 		local bucket = self.buckets[key]
 		if bucket then
-			local ok, err = self:emit_bucket(bucket)
-			if not ok and err == "queue_full" then
+			if full then
 				bucket.due = true
 				i = i + 1
 			else
-				self.buckets[key] = nil
-				table.remove(order, i)
+				local ok, err = self:emit_bucket(bucket)
+				if not ok and err == "queue_full" then
+					bucket.due = true
+					full = true
+					i = i + 1
+				else
+					self.buckets[key] = nil
+					table.remove(order, i)
+				end
 			end
 		else
 			table.remove(order, i)
@@ -972,6 +989,12 @@ local function track_resource(bound_target, direction, resource, amount, reason,
 					bucket.balance_after = balance_after
 				end
 				return true
+			end
+		end
+		if #state.bucket_order >= MAX_RESOURCE_BUCKETS then
+			state:flush_due_buckets(now_ms)
+			if #state.bucket_order >= MAX_RESOURCE_BUCKETS then
+				return record_client_refusal(client, "queue_full")
 			end
 		end
 		state.buckets[key] = {

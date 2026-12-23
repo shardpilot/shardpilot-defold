@@ -198,6 +198,11 @@ function M.is_denied(client)
 	return client.consent_state == "denied" or client.consent_state == "denied_forced_minor"
 end
 
+function M.is_queue_full(client)
+	local q = client and client.queue
+	return q ~= nil and #q.items >= q.limit
+end
+
 function M.admission_mark(client)
 	if not client then
 		return nil
@@ -206,7 +211,7 @@ function M.admission_mark(client)
 		return "granted"
 	end
 	if client.non_objection_admission and client.non_objection_admission.mark then
-		return "no:" .. client.non_objection_admission.mark
+		return client.non_objection_admission.mark
 	end
 	return nil
 end
