@@ -3175,6 +3175,7 @@ function Client:set_consent(decision, notice)
 		self:release_saved_events()
 		lifecycle.admitted(self)
 	else
+		self.last_screen_name = nil
 		lifecycle.denied(self)
 	end
 	if not purged then
@@ -3553,7 +3554,7 @@ local function copy_user_props(props)
 	local out = {}
 	for key, value in pairs(props) do
 		if type(key) == "string" and key:sub(1, 3) == "sp_" then
-			return nil, "invalid_prop_key"
+			return nil, "reserved_prop_prefix"
 		end
 		out[key] = value
 	end

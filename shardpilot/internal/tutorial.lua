@@ -45,7 +45,7 @@ local function copy_props(props)
 	local out = {}
 	for k, v in pairs(props) do
 		if type(k) == "string" and k:sub(1, 3) == "sp_" then
-			return nil, "invalid_prop_key"
+			return nil, "reserved_prop_prefix"
 		end
 		out[k] = v
 	end
@@ -197,7 +197,6 @@ function Tutorial:on_admitted()
 	self._pending_late_start = false
 	local out = copy_props(self._start_props) or {}
 	out.tutorial_id = self.id
-	out.late = true
 	self._client:track("tutorial_start", out)
 end
 
@@ -223,7 +222,7 @@ function Tutorial:step(step_name, index, props, options)
 		return record_client_refusal(self._client, "invalid_step_id")
 	end
 	if not is_integer(index) or index < 1 or index > MAX_UNSIGNED_16 then
-		return record_client_refusal(self._client, "invalid_step_order")
+		return record_client_refusal(self._client, "invalid_step_index")
 	end
 	if options ~= nil and type(options) ~= "table" then
 		return record_client_refusal(self._client, "invalid_options")
@@ -252,7 +251,11 @@ function Tutorial:step(step_name, index, props, options)
 	out.step_order = index
 	out.duration_ms = duration_ms
 
-	return self._client:track("tutorial_step_complete", out)
+	local ok, err = self._client:track("tutorial_step_complete", out)
+	if not ok and err == "consent_unknown" then
+		return false, "consent_denied"
+	end
+	return ok, err
 end
 
 local function settle_tutorial(self, event_name, include_last_step, props, options)
@@ -295,7 +298,11 @@ local function settle_tutorial(self, event_name, include_last_step, props, optio
 	self._final_duration_ms = duration_ms
 	lifecycle.unobserve(self._client, self)
 
-	return self._client:track(event_name, out)
+	local ok, err = self._client:track(event_name, out)
+	if not ok and err == "consent_unknown" then
+		return false, "consent_denied"
+	end
+	return ok, err
 end
 
 function Tutorial:complete(props, options)
@@ -390,6 +397,7 @@ function M.start(client, tutorial_id, options)
 	end
 	if err == "consent_unknown" then
 		obj._pending_late_start = true
+		return obj, "consent_denied"
 	end
 	return obj, err
 end

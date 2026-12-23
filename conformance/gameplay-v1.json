@@ -1,150 +1,366 @@
 {
   "spec_version": "gameplay-v1",
   "contract_name": "gameplay-layer",
+  "description": "Final canonical Gameplay Layer and core app helpers specification shared across all ShardPilot SDKs and analytics ingestion. Core provides screen_view, feature_used, and start_tutorial. The optional Gameplay Layer provides stateful progressions (start_progression, current_progression, restore_progression, finish, reopen) and SDK-aggregated resource transactions (earn, spend). All existing SDK methods (Track, TrackLevelStart, etc.) remain untouched.",
   "modules": {
     "unity": {
       "assembly": "ShardPilot.Unity.Gameplay",
-      "class": "ShardPilotGameplay"
+      "entry": "ShardPilotGameplay",
+      "core_assembly": "ShardPilot.Runtime",
+      "core_entry": "ShardPilotSdk"
     },
     "defold": {
-      "module": "shardpilot.gameplay"
+      "module": "shardpilot.gameplay",
+      "core_module": "shardpilot"
     },
     "godot": {
-      "class": "ShardPilotGameplay"
+      "entry": "ShardPilotGameplay",
+      "core_entry": "ShardPilot"
     },
     "unreal": {
-      "module": "ShardPilotGameplay"
+      "module": "ShardPilotGameplay",
+      "blueprints": true,
+      "core_module": "ShardPilot"
     },
     "go": {
-      "package": "gameplay"
+      "package": "gameplay",
+      "import_path": "github.com/shardpilot/shardpilot-go/pkg/gameplay",
+      "core_package": "shardpilot",
+      "notes": "Player is the first argument of every call; caller owns progression handles; progression and resources only."
+    }
+  },
+  "rules": {
+    "core_surface": "Core of every client SDK exposes screen_view(name, props), feature_used(key, props), and start_tutorial(id, {resumed, props}) -> step(name, index, props), complete(props), skip(props). Never name feature_used 'feature'. Existing methods keep their exact bytes.",
+    "optional_gameplay_surface": "Optional module exposes start_progression, current_progression, restore_progression, earn, spend. start_progression never returns null: a refused call returns an invalid object that refuses subsequent calls and states why.",
+    "single_finish_and_reopen": "A progression ends only through finish(result, {score, reason, duration_ms, props}) with explicit result in [success, failure, draw, abandoned, ended] (no default). A second finish is refused unless reopen() was called first (for a continue, never a new try); continues counts reopen() calls.",
+    "sdk_owned_open_handles": "Open progressions belong to the SDK/client, not a scene. current_progression(kind, name=none) returns the newest open match. restore_progression returns the existing open handle if id is already open. Unity clears open handles when entering Play mode. Killed apps send no end.",
+    "consent_lifecycle": "Objects started before consent is answered work locally and send nothing. When consent is granted while still open, the SDK sends progression_start with late: true (and tutorial_start if not resumed); progression_end also carries late: true. Objects ended before consent are never sent. Consent denial or withdrawal empties all open progressions, open tutorials, pending resource buckets, and previous_screen_name. User sign-in (identify) in the middle keeps open state.",
+    "resource_aggregation": "earn/spend calls without custom props aggregate in memory by (direction, resource, reason, item_type, item_id, progression_id) and flush as one economy_tx v3 event per minute, at progression finish, before background, and on client flush/close. amount is the sum, count is the call count (omitted when 1), balance_after is the last seen value. Calls with custom props emit alone immediately.",
+    "custom_props_and_reserved_prefix": "Typed keys always win over custom props. Custom prop keys starting with 'sp_' are reserved and refused with 'reserved_prop_prefix'.",
+    "non_throwing_non_blocking": "No call throws, blocks a frame, or allocates per frame in idle paths. Cut strings only between whole Unicode characters.",
+    "validation_bounds": {
+      "uuid_pattern": "^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$",
+      "uuid_forbid_nil": "00000000-0000-0000-0000-000000000000",
+      "kind_pattern": "^[a-z_]{1,40}$",
+      "string_max_length": 128,
+      "index_min": 0,
+      "index_max": 4294967295,
+      "attempt_min": 1,
+      "attempt_max": 4294967295,
+      "continues_min": 0,
+      "continues_max": 4294967295,
+      "count_min": 1,
+      "count_max": 4294967295,
+      "duration_ms_min": 0,
+      "amount_exclusive_min": 0,
+      "max_finite_number": 1e+308
+    }
+  },
+  "error_codes": [
+    "consent_denied",
+    "already_ended",
+    "not_ended",
+    "invalid_progression",
+    "invalid_kind",
+    "invalid_name",
+    "invalid_uuid",
+    "invalid_parent_id",
+    "invalid_index",
+    "invalid_attempt",
+    "invalid_mode",
+    "invalid_result",
+    "invalid_reason",
+    "invalid_elapsed_ms",
+    "invalid_duration_ms",
+    "invalid_score",
+    "invalid_tutorial_id",
+    "invalid_step_id",
+    "invalid_step_index",
+    "invalid_resource",
+    "invalid_amount",
+    "invalid_balance_after",
+    "invalid_item_type",
+    "invalid_item_id",
+    "invalid_screen_name",
+    "invalid_feature_key",
+    "reserved_prop_prefix",
+    "client_not_initialized"
+  ],
+  "wire_events": {
+    "progression_start": {
+      "layer": "gameplay",
+      "schema_version": {
+        "client": 1,
+        "server": 2
+      },
+      "required_props": [
+        "progression_id",
+        "kind"
+      ],
+      "optional_props": [
+        "name",
+        "index",
+        "attempt",
+        "mode",
+        "parent_id",
+        "late"
+      ]
+    },
+    "progression_end": {
+      "layer": "gameplay",
+      "schema_version": {
+        "client": 1,
+        "server": 2
+      },
+      "required_props": [
+        "progression_id",
+        "kind",
+        "result",
+        "duration_ms"
+      ],
+      "optional_props": [
+        "name",
+        "index",
+        "attempt",
+        "mode",
+        "parent_id",
+        "late",
+        "score",
+        "reason",
+        "continues"
+      ],
+      "result_enum": [
+        "success",
+        "failure",
+        "draw",
+        "abandoned",
+        "ended"
+      ]
+    },
+    "economy_tx": {
+      "layer": "gameplay",
+      "schema_version": {
+        "client": 3,
+        "server": 2
+      },
+      "required_props": [
+        "direction",
+        "currency_type",
+        "amount",
+        "reason"
+      ],
+      "optional_props": [
+        "count",
+        "balance_after",
+        "item_type",
+        "item_id",
+        "progression_id"
+      ],
+      "direction_enum": [
+        "source",
+        "sink"
+      ],
+      "notes": "Client emits v3 with aggregated amount and count (omitted when 1). Server keeps v2 (positive integer amount, match_id required for match_reward/tower_upgrade and omitted for shop_purchase)."
+    },
+    "app.screen_view": {
+      "layer": "core",
+      "schema_version": {
+        "client": 1
+      },
+      "required_props": [
+        "screen_name"
+      ],
+      "optional_props": [
+        "previous_screen_name"
+      ]
+    },
+    "app.feature_used": {
+      "layer": "core",
+      "schema_version": {
+        "client": 1
+      },
+      "required_props": [
+        "feature_key"
+      ],
+      "optional_props": []
+    },
+    "tutorial_start": {
+      "layer": "core",
+      "schema_version": {
+        "client": 1
+      },
+      "required_props": [
+        "tutorial_id"
+      ],
+      "optional_props": []
+    },
+    "tutorial_step_complete": {
+      "layer": "core",
+      "schema_version": {
+        "client": 1
+      },
+      "required_props": [
+        "tutorial_id",
+        "step_id",
+        "step_order"
+      ],
+      "optional_props": [
+        "duration_ms"
+      ]
+    },
+    "tutorial_complete": {
+      "layer": "core",
+      "schema_version": {
+        "client": 1
+      },
+      "required_props": [
+        "tutorial_id"
+      ],
+      "optional_props": [
+        "duration_ms"
+      ]
+    },
+    "tutorial_skip": {
+      "layer": "core",
+      "schema_version": {
+        "client": 1
+      },
+      "required_props": [
+        "tutorial_id"
+      ],
+      "optional_props": [
+        "step_id",
+        "duration_ms"
+      ]
     }
   },
   "scripts": [
     {
-      "id": "puzzle",
-      "description": "First level started before consent, granted while open (late: true), paused in background, finished with failure, reopened, and finished with success.",
+      "id": "puzzle_consent_failure_reopen_success",
+      "genre": "puzzle",
+      "summary": "First level starts before consent is answered, emits late progression_start on grant, pauses in background, finishes failure, reopens for a continue, and finishes success with continues=1.",
+      "surfaces": [
+        "client"
+      ],
       "initial_consent": "unknown",
       "steps": [
         {
-          "action": "call",
           "actor": "client",
-          "call": "progression.start_progression",
-          "handle": "lvl",
+          "action": "call",
+          "call": "progression.start",
+          "handle": "lvl_1",
           "args": {
             "kind": "level",
-            "name": "world_1_level_3",
-            "index": 3,
+            "name": "level_1",
+            "index": 1,
             "attempt": 1,
             "mode": "campaign",
+            "uuid": "f1b9c7de-3a34-4f0f-8a55-3f0a1e9c2b02",
             "props": {
-              "board": "hex",
-              "kind": "spoofed"
+              "board_size": 7,
+              "kind": "caller_override_ignored"
             }
           },
           "expect": {
             "accepted": false,
-            "error": "consent_unknown",
             "handle_usable": true,
-            "refused": false,
-            "events": []
+            "error": "consent_denied",
+            "event": null
           }
         },
         {
+          "actor": "client",
           "action": "advance_clock_ms",
-          "ms": 4000
+          "ms": 3000
         },
         {
-          "action": "set_consent",
           "actor": "client",
+          "action": "set_consent",
           "granted": true,
           "expect_events": [
             {
               "event_name": "progression_start",
               "schema_version": 1,
               "props": {
+                "progression_id": "f1b9c7de-3a34-4f0f-8a55-3f0a1e9c2b02",
                 "kind": "level",
-                "name": "world_1_level_3",
-                "index": 3,
+                "name": "level_1",
+                "index": 1,
                 "attempt": 1,
                 "mode": "campaign",
-                "board": "hex",
-                "late": true
+                "late": true,
+                "board_size": 7
               },
-              "same_handle_prop": {
-                "progression_id": "lvl"
-              },
-              "generated_props": {
-                "progression_id": "non_empty_uuid"
-              }
+              "omitted_props": [
+                "parent_id"
+              ]
             }
           ]
         },
         {
-          "action": "background",
-          "actor": "client"
-        },
-        {
-          "action": "advance_clock_ms",
-          "ms": 10000
-        },
-        {
-          "action": "foreground",
-          "actor": "client"
-        },
-        {
-          "action": "advance_clock_ms",
-          "ms": 2000
-        },
-        {
-          "action": "call",
           "actor": "client",
+          "action": "advance_clock_ms",
+          "ms": 5000
+        },
+        {
+          "actor": "client",
+          "action": "background"
+        },
+        {
+          "actor": "client",
+          "action": "advance_clock_ms",
+          "ms": 15000
+        },
+        {
+          "actor": "client",
+          "action": "foreground"
+        },
+        {
+          "actor": "client",
+          "action": "advance_clock_ms",
+          "ms": 4000
+        },
+        {
+          "actor": "client",
+          "action": "call",
+          "target": "lvl_1",
           "call": "progression.finish",
-          "target": "lvl",
           "args": {
             "result": "failure",
-            "score": 820,
-            "reason": "out_of_moves",
-            "props": {
-              "moves_left": 0,
-              "result": "spoofed"
-            }
+            "reason": "no_moves",
+            "score": 420
           },
           "expect": {
             "accepted": true,
             "error": null,
-            "ended": true,
-            "events": [
-              {
-                "event_name": "progression_end",
-                "schema_version": 1,
-                "props": {
-                  "kind": "level",
-                  "name": "world_1_level_3",
-                  "index": 3,
-                  "attempt": 1,
-                  "mode": "campaign",
-                  "late": true,
-                  "result": "failure",
-                  "duration_ms": 6000,
-                  "score": 820,
-                  "reason": "out_of_moves",
-                  "moves_left": 0
-                },
-                "omitted_props": [
-                  "continues"
-                ],
-                "same_handle_prop": {
-                  "progression_id": "lvl"
-                }
-              }
-            ]
+            "event": {
+              "event_name": "progression_end",
+              "schema_version": 1,
+              "props": {
+                "progression_id": "f1b9c7de-3a34-4f0f-8a55-3f0a1e9c2b02",
+                "kind": "level",
+                "name": "level_1",
+                "index": 1,
+                "attempt": 1,
+                "mode": "campaign",
+                "late": true,
+                "result": "failure",
+                "duration_ms": 12000,
+                "score": 420,
+                "reason": "no_moves"
+              },
+              "omitted_props": [
+                "parent_id",
+                "continues"
+              ]
+            }
           }
         },
         {
-          "action": "call",
           "actor": "client",
+          "action": "call",
+          "target": "lvl_1",
           "call": "progression.finish",
-          "target": "lvl",
           "args": {
             "result": "success",
             "score": 999
@@ -152,294 +368,924 @@
           "expect": {
             "accepted": false,
             "error": "already_ended",
-            "ended": true,
-            "events": []
+            "event": null
           }
         },
         {
-          "action": "advance_clock_ms",
-          "ms": 3000
-        },
-        {
-          "action": "call",
           "actor": "client",
+          "action": "call",
+          "target": "lvl_1",
           "call": "progression.reopen",
-          "target": "lvl",
           "args": {},
           "expect": {
             "accepted": true,
             "error": null,
-            "ended": false,
-            "events": []
+            "event": null
           }
         },
         {
+          "actor": "client",
           "action": "advance_clock_ms",
-          "ms": 5000
+          "ms": 6500
         },
         {
-          "action": "call",
           "actor": "client",
+          "action": "call",
+          "target": "lvl_1",
           "call": "progression.finish",
-          "target": "lvl",
           "args": {
             "result": "success",
-            "score": 1450,
-            "props": {
-              "stars": 3
-            }
+            "score": 1250
           },
           "expect": {
             "accepted": true,
             "error": null,
-            "ended": true,
-            "events": [
-              {
-                "event_name": "progression_end",
-                "schema_version": 1,
-                "props": {
-                  "kind": "level",
-                  "name": "world_1_level_3",
-                  "index": 3,
-                  "attempt": 1,
-                  "mode": "campaign",
-                  "late": true,
-                  "result": "success",
-                  "duration_ms": 11000,
-                  "score": 1450,
-                  "continues": 1,
-                  "stars": 3
-                },
-                "same_handle_prop": {
-                  "progression_id": "lvl"
-                }
-              }
-            ]
+            "event": {
+              "event_name": "progression_end",
+              "schema_version": 1,
+              "props": {
+                "progression_id": "f1b9c7de-3a34-4f0f-8a55-3f0a1e9c2b02",
+                "kind": "level",
+                "name": "level_1",
+                "index": 1,
+                "attempt": 1,
+                "mode": "campaign",
+                "late": true,
+                "result": "success",
+                "duration_ms": 18500,
+                "score": 1250,
+                "continues": 1
+              },
+              "omitted_props": [
+                "parent_id",
+                "reason"
+              ]
+            }
           }
         }
       ]
     },
     {
-      "id": "autobattler",
-      "description": "Server reports an eight-player autobattler match with schema_version 2 progression and economy_tx v2 reward.",
+      "id": "autobattler_server_eight_players",
+      "genre": "autobattler",
+      "summary": "Backend server tracks an eight-player autobattler match with eight progression objects (v2) and awards match gems on economy_tx v2.",
+      "surfaces": [
+        "server"
+      ],
       "steps": [
         {
-          "action": "autobattler_server_match",
-          "players": 8,
-          "match_uuid_prefix": "0195c000-0000-7000-8000-00000000000",
-          "name": "arena_north",
-          "mode": "ranked",
-          "duration_ms": 30000,
-          "expect_progression_schema_version": 2,
-          "expect_economy_schema_version": 2
+          "actor": "server",
+          "player_id": "player_1",
+          "action": "call",
+          "call": "progression.start",
+          "handle": "m_1",
+          "args": {
+            "kind": "match",
+            "name": "arena_eight",
+            "mode": "ranked",
+            "uuid": "8c1f6b1e-0a7e-4d53-9d0e-3b1f2a6c7d01"
+          },
+          "expect": {
+            "accepted": true,
+            "error": null,
+            "event": {
+              "event_name": "progression_start",
+              "schema_version": 2,
+              "props": {
+                "progression_id": "8c1f6b1e-0a7e-4d53-9d0e-3b1f2a6c7d01",
+                "kind": "match",
+                "name": "arena_eight",
+                "mode": "ranked"
+              },
+              "omitted_props": [
+                "attempt",
+                "index",
+                "parent_id",
+                "late"
+              ]
+            }
+          }
+        },
+        {
+          "actor": "server",
+          "player_id": "player_2",
+          "action": "call",
+          "call": "progression.start",
+          "handle": "m_2",
+          "args": {
+            "kind": "match",
+            "name": "arena_eight",
+            "mode": "ranked",
+            "uuid": "8c1f6b1e-0a7e-4d53-9d0e-3b1f2a6c7d02"
+          },
+          "expect": {
+            "accepted": true,
+            "error": null,
+            "event": {
+              "event_name": "progression_start",
+              "schema_version": 2,
+              "props": {
+                "progression_id": "8c1f6b1e-0a7e-4d53-9d0e-3b1f2a6c7d02",
+                "kind": "match",
+                "name": "arena_eight",
+                "mode": "ranked"
+              },
+              "omitted_props": [
+                "attempt",
+                "index",
+                "parent_id",
+                "late"
+              ]
+            }
+          }
+        },
+        {
+          "actor": "server",
+          "player_id": "player_3",
+          "action": "call",
+          "call": "progression.start",
+          "handle": "m_3",
+          "args": {
+            "kind": "match",
+            "name": "arena_eight",
+            "mode": "ranked",
+            "uuid": "8c1f6b1e-0a7e-4d53-9d0e-3b1f2a6c7d03"
+          },
+          "expect": {
+            "accepted": true,
+            "error": null,
+            "event": {
+              "event_name": "progression_start",
+              "schema_version": 2,
+              "props": {
+                "progression_id": "8c1f6b1e-0a7e-4d53-9d0e-3b1f2a6c7d03",
+                "kind": "match",
+                "name": "arena_eight",
+                "mode": "ranked"
+              },
+              "omitted_props": [
+                "attempt",
+                "index",
+                "parent_id",
+                "late"
+              ]
+            }
+          }
+        },
+        {
+          "actor": "server",
+          "player_id": "player_4",
+          "action": "call",
+          "call": "progression.start",
+          "handle": "m_4",
+          "args": {
+            "kind": "match",
+            "name": "arena_eight",
+            "mode": "ranked",
+            "uuid": "8c1f6b1e-0a7e-4d53-9d0e-3b1f2a6c7d04"
+          },
+          "expect": {
+            "accepted": true,
+            "error": null,
+            "event": {
+              "event_name": "progression_start",
+              "schema_version": 2,
+              "props": {
+                "progression_id": "8c1f6b1e-0a7e-4d53-9d0e-3b1f2a6c7d04",
+                "kind": "match",
+                "name": "arena_eight",
+                "mode": "ranked"
+              },
+              "omitted_props": [
+                "attempt",
+                "index",
+                "parent_id",
+                "late"
+              ]
+            }
+          }
+        },
+        {
+          "actor": "server",
+          "player_id": "player_5",
+          "action": "call",
+          "call": "progression.start",
+          "handle": "m_5",
+          "args": {
+            "kind": "match",
+            "name": "arena_eight",
+            "mode": "ranked",
+            "uuid": "8c1f6b1e-0a7e-4d53-9d0e-3b1f2a6c7d05"
+          },
+          "expect": {
+            "accepted": true,
+            "error": null,
+            "event": {
+              "event_name": "progression_start",
+              "schema_version": 2,
+              "props": {
+                "progression_id": "8c1f6b1e-0a7e-4d53-9d0e-3b1f2a6c7d05",
+                "kind": "match",
+                "name": "arena_eight",
+                "mode": "ranked"
+              },
+              "omitted_props": [
+                "attempt",
+                "index",
+                "parent_id",
+                "late"
+              ]
+            }
+          }
+        },
+        {
+          "actor": "server",
+          "player_id": "player_6",
+          "action": "call",
+          "call": "progression.start",
+          "handle": "m_6",
+          "args": {
+            "kind": "match",
+            "name": "arena_eight",
+            "mode": "ranked",
+            "uuid": "8c1f6b1e-0a7e-4d53-9d0e-3b1f2a6c7d06"
+          },
+          "expect": {
+            "accepted": true,
+            "error": null,
+            "event": {
+              "event_name": "progression_start",
+              "schema_version": 2,
+              "props": {
+                "progression_id": "8c1f6b1e-0a7e-4d53-9d0e-3b1f2a6c7d06",
+                "kind": "match",
+                "name": "arena_eight",
+                "mode": "ranked"
+              },
+              "omitted_props": [
+                "attempt",
+                "index",
+                "parent_id",
+                "late"
+              ]
+            }
+          }
+        },
+        {
+          "actor": "server",
+          "player_id": "player_7",
+          "action": "call",
+          "call": "progression.start",
+          "handle": "m_7",
+          "args": {
+            "kind": "match",
+            "name": "arena_eight",
+            "mode": "ranked",
+            "uuid": "8c1f6b1e-0a7e-4d53-9d0e-3b1f2a6c7d07"
+          },
+          "expect": {
+            "accepted": true,
+            "error": null,
+            "event": {
+              "event_name": "progression_start",
+              "schema_version": 2,
+              "props": {
+                "progression_id": "8c1f6b1e-0a7e-4d53-9d0e-3b1f2a6c7d07",
+                "kind": "match",
+                "name": "arena_eight",
+                "mode": "ranked"
+              },
+              "omitted_props": [
+                "attempt",
+                "index",
+                "parent_id",
+                "late"
+              ]
+            }
+          }
+        },
+        {
+          "actor": "server",
+          "player_id": "player_8",
+          "action": "call",
+          "call": "progression.start",
+          "handle": "m_8",
+          "args": {
+            "kind": "match",
+            "name": "arena_eight",
+            "mode": "ranked",
+            "uuid": "8c1f6b1e-0a7e-4d53-9d0e-3b1f2a6c7d08"
+          },
+          "expect": {
+            "accepted": true,
+            "error": null,
+            "event": {
+              "event_name": "progression_start",
+              "schema_version": 2,
+              "props": {
+                "progression_id": "8c1f6b1e-0a7e-4d53-9d0e-3b1f2a6c7d08",
+                "kind": "match",
+                "name": "arena_eight",
+                "mode": "ranked"
+              },
+              "omitted_props": [
+                "attempt",
+                "index",
+                "parent_id",
+                "late"
+              ]
+            }
+          }
+        },
+        {
+          "actor": "server",
+          "player_id": "player_1",
+          "action": "call",
+          "call": "resources.earn",
+          "args": {
+            "resource": "gems",
+            "amount": 5,
+            "reason": "match_reward",
+            "balance_after": 45,
+            "progression": "m_1"
+          },
+          "expect": {
+            "accepted": true,
+            "error": null,
+            "event": {
+              "event_name": "economy_tx",
+              "schema_version": 2,
+              "props": {
+                "direction": "source",
+                "currency_type": "gems",
+                "amount": 5,
+                "reason": "match_reward",
+                "balance_after": 45,
+                "match_id": "8c1f6b1e-0a7e-4d53-9d0e-3b1f2a6c7d01",
+                "progression_id": "8c1f6b1e-0a7e-4d53-9d0e-3b1f2a6c7d01"
+              }
+            }
+          }
+        },
+        {
+          "actor": "server",
+          "player_id": "player_1",
+          "action": "call",
+          "target": "m_1",
+          "call": "progression.finish",
+          "args": {
+            "result": "success",
+            "score": 8,
+            "duration_ms": 398000,
+            "props": {
+              "placement": 1
+            }
+          },
+          "expect": {
+            "accepted": true,
+            "error": null,
+            "event": {
+              "event_name": "progression_end",
+              "schema_version": 2,
+              "props": {
+                "progression_id": "8c1f6b1e-0a7e-4d53-9d0e-3b1f2a6c7d01",
+                "kind": "match",
+                "name": "arena_eight",
+                "mode": "ranked",
+                "result": "success",
+                "duration_ms": 398000,
+                "score": 8,
+                "placement": 1
+              },
+              "omitted_props": [
+                "attempt",
+                "index",
+                "parent_id",
+                "reason",
+                "continues",
+                "late"
+              ]
+            }
+          }
+        },
+        {
+          "actor": "server",
+          "player_id": "player_2",
+          "action": "call",
+          "target": "m_2",
+          "call": "progression.finish",
+          "args": {
+            "result": "failure",
+            "score": 7,
+            "duration_ms": 398000,
+            "props": {
+              "placement": 2
+            }
+          },
+          "expect": {
+            "accepted": true,
+            "error": null,
+            "event": {
+              "event_name": "progression_end",
+              "schema_version": 2,
+              "props": {
+                "progression_id": "8c1f6b1e-0a7e-4d53-9d0e-3b1f2a6c7d02",
+                "kind": "match",
+                "name": "arena_eight",
+                "mode": "ranked",
+                "result": "failure",
+                "duration_ms": 398000,
+                "score": 7,
+                "placement": 2
+              },
+              "omitted_props": [
+                "attempt",
+                "index",
+                "parent_id",
+                "reason",
+                "continues",
+                "late"
+              ]
+            }
+          }
+        },
+        {
+          "actor": "server",
+          "player_id": "player_3",
+          "action": "call",
+          "target": "m_3",
+          "call": "progression.finish",
+          "args": {
+            "result": "failure",
+            "score": 6,
+            "duration_ms": 398000,
+            "props": {
+              "placement": 3
+            }
+          },
+          "expect": {
+            "accepted": true,
+            "error": null,
+            "event": {
+              "event_name": "progression_end",
+              "schema_version": 2,
+              "props": {
+                "progression_id": "8c1f6b1e-0a7e-4d53-9d0e-3b1f2a6c7d03",
+                "kind": "match",
+                "name": "arena_eight",
+                "mode": "ranked",
+                "result": "failure",
+                "duration_ms": 398000,
+                "score": 6,
+                "placement": 3
+              },
+              "omitted_props": [
+                "attempt",
+                "index",
+                "parent_id",
+                "reason",
+                "continues",
+                "late"
+              ]
+            }
+          }
+        },
+        {
+          "actor": "server",
+          "player_id": "player_4",
+          "action": "call",
+          "target": "m_4",
+          "call": "progression.finish",
+          "args": {
+            "result": "failure",
+            "score": 5,
+            "duration_ms": 398000,
+            "props": {
+              "placement": 4
+            }
+          },
+          "expect": {
+            "accepted": true,
+            "error": null,
+            "event": {
+              "event_name": "progression_end",
+              "schema_version": 2,
+              "props": {
+                "progression_id": "8c1f6b1e-0a7e-4d53-9d0e-3b1f2a6c7d04",
+                "kind": "match",
+                "name": "arena_eight",
+                "mode": "ranked",
+                "result": "failure",
+                "duration_ms": 398000,
+                "score": 5,
+                "placement": 4
+              },
+              "omitted_props": [
+                "attempt",
+                "index",
+                "parent_id",
+                "reason",
+                "continues",
+                "late"
+              ]
+            }
+          }
+        },
+        {
+          "actor": "server",
+          "player_id": "player_5",
+          "action": "call",
+          "target": "m_5",
+          "call": "progression.finish",
+          "args": {
+            "result": "failure",
+            "score": 4,
+            "duration_ms": 398000,
+            "props": {
+              "placement": 5
+            }
+          },
+          "expect": {
+            "accepted": true,
+            "error": null,
+            "event": {
+              "event_name": "progression_end",
+              "schema_version": 2,
+              "props": {
+                "progression_id": "8c1f6b1e-0a7e-4d53-9d0e-3b1f2a6c7d05",
+                "kind": "match",
+                "name": "arena_eight",
+                "mode": "ranked",
+                "result": "failure",
+                "duration_ms": 398000,
+                "score": 4,
+                "placement": 5
+              },
+              "omitted_props": [
+                "attempt",
+                "index",
+                "parent_id",
+                "reason",
+                "continues",
+                "late"
+              ]
+            }
+          }
+        },
+        {
+          "actor": "server",
+          "player_id": "player_6",
+          "action": "call",
+          "target": "m_6",
+          "call": "progression.finish",
+          "args": {
+            "result": "failure",
+            "score": 3,
+            "duration_ms": 398000,
+            "props": {
+              "placement": 6
+            }
+          },
+          "expect": {
+            "accepted": true,
+            "error": null,
+            "event": {
+              "event_name": "progression_end",
+              "schema_version": 2,
+              "props": {
+                "progression_id": "8c1f6b1e-0a7e-4d53-9d0e-3b1f2a6c7d06",
+                "kind": "match",
+                "name": "arena_eight",
+                "mode": "ranked",
+                "result": "failure",
+                "duration_ms": 398000,
+                "score": 3,
+                "placement": 6
+              },
+              "omitted_props": [
+                "attempt",
+                "index",
+                "parent_id",
+                "reason",
+                "continues",
+                "late"
+              ]
+            }
+          }
+        },
+        {
+          "actor": "server",
+          "player_id": "player_7",
+          "action": "call",
+          "target": "m_7",
+          "call": "progression.finish",
+          "args": {
+            "result": "failure",
+            "score": 2,
+            "duration_ms": 398000,
+            "props": {
+              "placement": 7
+            }
+          },
+          "expect": {
+            "accepted": true,
+            "error": null,
+            "event": {
+              "event_name": "progression_end",
+              "schema_version": 2,
+              "props": {
+                "progression_id": "8c1f6b1e-0a7e-4d53-9d0e-3b1f2a6c7d07",
+                "kind": "match",
+                "name": "arena_eight",
+                "mode": "ranked",
+                "result": "failure",
+                "duration_ms": 398000,
+                "score": 2,
+                "placement": 7
+              },
+              "omitted_props": [
+                "attempt",
+                "index",
+                "parent_id",
+                "reason",
+                "continues",
+                "late"
+              ]
+            }
+          }
+        },
+        {
+          "actor": "server",
+          "player_id": "player_8",
+          "action": "call",
+          "target": "m_8",
+          "call": "progression.finish",
+          "args": {
+            "result": "failure",
+            "score": 1,
+            "duration_ms": 398000,
+            "props": {
+              "placement": 8
+            }
+          },
+          "expect": {
+            "accepted": true,
+            "error": null,
+            "event": {
+              "event_name": "progression_end",
+              "schema_version": 2,
+              "props": {
+                "progression_id": "8c1f6b1e-0a7e-4d53-9d0e-3b1f2a6c7d08",
+                "kind": "match",
+                "name": "arena_eight",
+                "mode": "ranked",
+                "result": "failure",
+                "duration_ms": 398000,
+                "score": 1,
+                "placement": 8
+              },
+              "omitted_props": [
+                "attempt",
+                "index",
+                "parent_id",
+                "reason",
+                "continues",
+                "late"
+              ]
+            }
+          }
         }
       ]
     },
     {
-      "id": "endless_run",
-      "description": "Endless run finishes with result ended, reopens for a continue, and finishes again with continues: 1 and same progression_id.",
+      "id": "endless_run_ended_reopen_ended",
+      "genre": "endless_runner",
+      "summary": "Endless run finishes with result='ended', reopens after a rewarded video, and finishes 'ended' again with continues=1 and fractional score.",
+      "surfaces": [
+        "client"
+      ],
       "steps": [
         {
-          "action": "call",
           "actor": "client",
-          "call": "progression.start_progression",
-          "handle": "run",
+          "action": "call",
+          "call": "progression.start",
+          "handle": "run_1",
           "args": {
             "kind": "run",
-            "name": "endless_desert",
-            "mode": "daily"
+            "name": "neon_highway",
+            "mode": "endless"
           },
           "expect": {
             "accepted": true,
             "error": null,
-            "events": [
-              {
-                "event_name": "progression_start",
-                "schema_version": 1,
-                "props": {
-                  "kind": "run",
-                  "name": "endless_desert",
-                  "mode": "daily"
-                },
-                "generated_props": {
-                  "progression_id": "non_empty_uuid"
-                }
-              }
-            ]
+            "event": {
+              "event_name": "progression_start",
+              "schema_version": 1,
+              "props": {
+                "kind": "run",
+                "name": "neon_highway",
+                "mode": "endless"
+              },
+              "generated_props": {
+                "progression_id": "non_empty_uuid"
+              },
+              "omitted_props": [
+                "attempt",
+                "index",
+                "parent_id",
+                "late"
+              ]
+            }
           }
         },
         {
+          "actor": "client",
           "action": "advance_clock_ms",
-          "ms": 15000
+          "ms": 42000
         },
         {
-          "action": "call",
           "actor": "client",
+          "action": "call",
+          "target": "run_1",
           "call": "progression.finish",
-          "target": "run",
           "args": {
             "result": "ended",
-            "score": 5000,
-            "duration_ms": 12500,
+            "score": 12840.5,
             "props": {
-              "wave_reached": 18
+              "distance_m": 2410
             }
           },
           "expect": {
             "accepted": true,
             "error": null,
-            "ended": true,
-            "events": [
-              {
-                "event_name": "progression_end",
-                "schema_version": 1,
-                "props": {
-                  "kind": "run",
-                  "name": "endless_desert",
-                  "mode": "daily",
-                  "result": "ended",
-                  "duration_ms": 12500,
-                  "score": 5000,
-                  "wave_reached": 18
-                },
-                "omitted_props": [
-                  "continues"
-                ],
-                "same_handle_prop": {
-                  "progression_id": "run"
-                }
-              }
-            ]
+            "event": {
+              "event_name": "progression_end",
+              "schema_version": 1,
+              "props": {
+                "kind": "run",
+                "name": "neon_highway",
+                "mode": "endless",
+                "result": "ended",
+                "duration_ms": 42000,
+                "score": 12840.5,
+                "distance_m": 2410
+              },
+              "same_handle_prop": {
+                "progression_id": "run_1"
+              },
+              "omitted_props": [
+                "attempt",
+                "index",
+                "parent_id",
+                "reason",
+                "continues",
+                "late"
+              ]
+            }
           }
         },
         {
-          "action": "call",
           "actor": "client",
+          "action": "call",
+          "target": "run_1",
           "call": "progression.reopen",
-          "target": "run",
           "args": {},
           "expect": {
             "accepted": true,
             "error": null,
-            "ended": false,
-            "events": []
+            "event": null
           }
         },
         {
+          "actor": "client",
           "action": "advance_clock_ms",
-          "ms": 7500
+          "ms": 18000
         },
         {
-          "action": "call",
           "actor": "client",
+          "action": "call",
+          "target": "run_1",
           "call": "progression.finish",
-          "target": "run",
           "args": {
             "result": "ended",
-            "score": 8400,
+            "score": 21500.5,
             "props": {
-              "wave_reached": 27
+              "distance_m": 3890
             }
           },
           "expect": {
             "accepted": true,
             "error": null,
-            "ended": true,
-            "events": [
-              {
-                "event_name": "progression_end",
-                "schema_version": 1,
-                "props": {
-                  "kind": "run",
-                  "name": "endless_desert",
-                  "mode": "daily",
-                  "result": "ended",
-                  "duration_ms": 20000,
-                  "score": 8400,
-                  "continues": 1,
-                  "wave_reached": 27
-                },
-                "same_handle_prop": {
-                  "progression_id": "run"
-                }
-              }
-            ]
+            "event": {
+              "event_name": "progression_end",
+              "schema_version": 1,
+              "props": {
+                "kind": "run",
+                "name": "neon_highway",
+                "mode": "endless",
+                "result": "ended",
+                "duration_ms": 60000,
+                "score": 21500.5,
+                "continues": 1,
+                "distance_m": 3890
+              },
+              "same_handle_prop": {
+                "progression_id": "run_1"
+              },
+              "omitted_props": [
+                "attempt",
+                "index",
+                "parent_id",
+                "reason",
+                "late"
+              ]
+            }
           }
         }
       ]
     },
     {
-      "id": "shooter",
-      "description": "Shooter match with three nested rounds via parent, ending in a draw.",
+      "id": "shooter_match_three_rounds_draw",
+      "genre": "shooter",
+      "summary": "Parent shooter match contains three nested child rounds (success, failure, draw) and concludes in a draw.",
+      "surfaces": [
+        "client"
+      ],
       "steps": [
         {
-          "action": "call",
           "actor": "client",
-          "call": "progression.start_progression",
-          "handle": "match",
+          "action": "call",
+          "call": "progression.start",
+          "handle": "match_1",
           "args": {
             "kind": "match",
             "name": "dust_arena",
-            "mode": "5v5"
+            "mode": "five_v_five"
           },
           "expect": {
             "accepted": true,
             "error": null,
-            "events": [
-              {
-                "event_name": "progression_start",
-                "schema_version": 1,
-                "props": {
-                  "kind": "match",
-                  "name": "dust_arena",
-                  "mode": "5v5"
-                },
-                "generated_props": {
-                  "progression_id": "non_empty_uuid"
-                }
-              }
-            ]
+            "event": {
+              "event_name": "progression_start",
+              "schema_version": 1,
+              "props": {
+                "kind": "match",
+                "name": "dust_arena",
+                "mode": "five_v_five"
+              },
+              "generated_props": {
+                "progression_id": "non_empty_uuid"
+              },
+              "omitted_props": [
+                "attempt",
+                "index",
+                "parent_id",
+                "late"
+              ]
+            }
           }
         },
         {
-          "action": "call",
           "actor": "client",
-          "call": "progression.start_progression",
-          "handle": "r1",
+          "action": "call",
+          "call": "progression.start",
+          "handle": "round_1",
           "args": {
             "kind": "round",
             "name": "round_1",
             "index": 1,
-            "parent": "match"
+            "parent": "match_1"
           },
           "expect": {
             "accepted": true,
             "error": null,
-            "events": [
-              {
-                "event_name": "progression_start",
-                "schema_version": 1,
-                "props": {
-                  "kind": "round",
-                  "name": "round_1",
-                  "index": 1
-                },
-                "same_handle_prop": {
-                  "parent_id": "match"
-                }
+            "event": {
+              "event_name": "progression_start",
+              "schema_version": 1,
+              "props": {
+                "kind": "round",
+                "name": "round_1",
+                "index": 1
+              },
+              "generated_props": {
+                "progression_id": "non_empty_uuid"
+              },
+              "same_handle_prop": {
+                "parent_id": "match_1"
               }
-            ]
+            }
           }
         },
         {
+          "actor": "client",
           "action": "advance_clock_ms",
-          "ms": 10000
+          "ms": 30000
         },
         {
-          "action": "call",
           "actor": "client",
+          "action": "call",
+          "target": "round_1",
           "call": "progression.finish",
-          "target": "r1",
           "args": {
             "result": "success",
             "score": 1
@@ -447,65 +1293,65 @@
           "expect": {
             "accepted": true,
             "error": null,
-            "events": [
-              {
-                "event_name": "progression_end",
-                "schema_version": 1,
-                "props": {
-                  "kind": "round",
-                  "name": "round_1",
-                  "index": 1,
-                  "result": "success",
-                  "duration_ms": 10000,
-                  "score": 1
-                },
-                "same_handle_prop": {
-                  "progression_id": "r1",
-                  "parent_id": "match"
-                }
+            "event": {
+              "event_name": "progression_end",
+              "schema_version": 1,
+              "props": {
+                "kind": "round",
+                "name": "round_1",
+                "index": 1,
+                "result": "success",
+                "duration_ms": 30000,
+                "score": 1
+              },
+              "same_handle_prop": {
+                "progression_id": "round_1",
+                "parent_id": "match_1"
               }
-            ]
+            }
           }
         },
         {
-          "action": "call",
           "actor": "client",
-          "call": "progression.start_progression",
-          "handle": "r2",
+          "action": "call",
+          "call": "progression.start",
+          "handle": "round_2",
           "args": {
             "kind": "round",
             "name": "round_2",
             "index": 2,
-            "parent": "match"
+            "parent": "match_1"
           },
           "expect": {
             "accepted": true,
             "error": null,
-            "events": [
-              {
-                "event_name": "progression_start",
-                "schema_version": 1,
-                "props": {
-                  "kind": "round",
-                  "name": "round_2",
-                  "index": 2
-                },
-                "same_handle_prop": {
-                  "parent_id": "match"
-                }
+            "event": {
+              "event_name": "progression_start",
+              "schema_version": 1,
+              "props": {
+                "kind": "round",
+                "name": "round_2",
+                "index": 2
+              },
+              "generated_props": {
+                "progression_id": "non_empty_uuid"
+              },
+              "same_handle_prop": {
+                "parent_id": "match_1"
               }
-            ]
+            }
           }
         },
         {
+          "actor": "client",
           "action": "advance_clock_ms",
-          "ms": 10000
+          "ms": 28000
         },
         {
-          "action": "call",
           "actor": "client",
+          "action": "call",
+          "target": "round_2",
           "call": "progression.finish",
-          "target": "r2",
           "args": {
             "result": "failure",
             "reason": "eliminated",
@@ -514,402 +1360,446 @@
           "expect": {
             "accepted": true,
             "error": null,
-            "events": [
-              {
-                "event_name": "progression_end",
-                "schema_version": 1,
-                "props": {
-                  "kind": "round",
-                  "name": "round_2",
-                  "index": 2,
-                  "result": "failure",
-                  "reason": "eliminated",
-                  "duration_ms": 10000,
-                  "score": 0
-                },
-                "same_handle_prop": {
-                  "progression_id": "r2",
-                  "parent_id": "match"
-                }
+            "event": {
+              "event_name": "progression_end",
+              "schema_version": 1,
+              "props": {
+                "kind": "round",
+                "name": "round_2",
+                "index": 2,
+                "result": "failure",
+                "duration_ms": 28000,
+                "score": 0,
+                "reason": "eliminated"
+              },
+              "same_handle_prop": {
+                "progression_id": "round_2",
+                "parent_id": "match_1"
               }
-            ]
+            }
           }
         },
         {
-          "action": "call",
           "actor": "client",
-          "call": "progression.start_progression",
-          "handle": "r3",
+          "action": "call",
+          "call": "progression.start",
+          "handle": "round_3",
           "args": {
             "kind": "round",
             "name": "round_3",
             "index": 3,
-            "parent": "match"
+            "parent": "match_1"
           },
           "expect": {
             "accepted": true,
             "error": null,
-            "events": [
-              {
-                "event_name": "progression_start",
-                "schema_version": 1,
-                "props": {
-                  "kind": "round",
-                  "name": "round_3",
-                  "index": 3
-                },
-                "same_handle_prop": {
-                  "parent_id": "match"
-                }
+            "event": {
+              "event_name": "progression_start",
+              "schema_version": 1,
+              "props": {
+                "kind": "round",
+                "name": "round_3",
+                "index": 3
+              },
+              "generated_props": {
+                "progression_id": "non_empty_uuid"
+              },
+              "same_handle_prop": {
+                "parent_id": "match_1"
               }
-            ]
+            }
           }
         },
         {
+          "actor": "client",
           "action": "advance_clock_ms",
-          "ms": 10000
+          "ms": 32000
         },
         {
-          "action": "call",
           "actor": "client",
+          "action": "call",
+          "target": "round_3",
           "call": "progression.finish",
-          "target": "r3",
           "args": {
             "result": "draw",
-            "score": 0.5
+            "score": 1
           },
           "expect": {
             "accepted": true,
             "error": null,
-            "events": [
-              {
-                "event_name": "progression_end",
-                "schema_version": 1,
-                "props": {
-                  "kind": "round",
-                  "name": "round_3",
-                  "index": 3,
-                  "result": "draw",
-                  "duration_ms": 10000,
-                  "score": 0.5
-                },
-                "same_handle_prop": {
-                  "progression_id": "r3",
-                  "parent_id": "match"
-                }
+            "event": {
+              "event_name": "progression_end",
+              "schema_version": 1,
+              "props": {
+                "kind": "round",
+                "name": "round_3",
+                "index": 3,
+                "result": "draw",
+                "duration_ms": 32000,
+                "score": 1
+              },
+              "same_handle_prop": {
+                "progression_id": "round_3",
+                "parent_id": "match_1"
               }
-            ]
+            }
           }
         },
         {
-          "action": "call",
           "actor": "client",
+          "action": "call",
+          "target": "match_1",
           "call": "progression.finish",
-          "target": "match",
           "args": {
             "result": "draw",
-            "score": 1.5
+            "score": 1
           },
           "expect": {
             "accepted": true,
             "error": null,
-            "events": [
-              {
-                "event_name": "progression_end",
-                "schema_version": 1,
-                "props": {
-                  "kind": "match",
-                  "name": "dust_arena",
-                  "mode": "5v5",
-                  "result": "draw",
-                  "duration_ms": 30000,
-                  "score": 1.5
-                },
-                "same_handle_prop": {
-                  "progression_id": "match"
-                }
-              }
-            ]
+            "event": {
+              "event_name": "progression_end",
+              "schema_version": 1,
+              "props": {
+                "kind": "match",
+                "name": "dust_arena",
+                "mode": "five_v_five",
+                "result": "draw",
+                "duration_ms": 90000,
+                "score": 1
+              },
+              "same_handle_prop": {
+                "progression_id": "match_1"
+              },
+              "omitted_props": [
+                "attempt",
+                "index",
+                "parent_id",
+                "reason",
+                "continues",
+                "late"
+              ]
+            }
           }
         }
       ]
     },
     {
-      "id": "rpg",
-      "description": "Three quests open during a battle; one restored from save without sending start; current_progression returns newest open; killed process emits no end.",
+      "id": "rpg_three_quests_during_battle_one_restored",
+      "genre": "rpg",
+      "summary": "Three quests run concurrently during a battle; current_progression returns newest open; kill sends no end; one quest restores after restart and finishes success.",
+      "surfaces": [
+        "client"
+      ],
       "steps": [
         {
-          "action": "call",
           "actor": "client",
-          "call": "progression.restore_progression",
-          "handle": "q1",
+          "action": "call",
+          "call": "progression.start",
+          "handle": "quest_1",
           "args": {
-            "id": "0195c000-0000-7000-8000-000000000101",
             "kind": "quest",
-            "name": "find_relic",
-            "index": 1,
-            "mode": "story",
-            "elapsed_ms": 45000
+            "name": "slay_goblins"
           },
           "expect": {
             "accepted": true,
             "error": null,
-            "events": []
-          }
-        },
-        {
-          "action": "call",
-          "actor": "client",
-          "call": "progression.start_progression",
-          "handle": "q2",
-          "args": {
-            "kind": "quest",
-            "name": "slay_goblins",
-            "index": 2
-          },
-          "expect": {
-            "accepted": true,
-            "error": null,
-            "events": [
-              {
-                "event_name": "progression_start",
-                "schema_version": 1,
-                "props": {
-                  "kind": "quest",
-                  "name": "slay_goblins",
-                  "index": 2
-                }
+            "event": {
+              "event_name": "progression_start",
+              "schema_version": 1,
+              "props": {
+                "kind": "quest",
+                "name": "slay_goblins"
+              },
+              "generated_props": {
+                "progression_id": "non_empty_uuid"
               }
-            ]
+            }
           }
         },
         {
+          "actor": "client",
           "action": "call",
-          "actor": "client",
-          "call": "progression.start_progression",
-          "handle": "q3",
+          "call": "progression.start",
+          "handle": "quest_2",
           "args": {
-            "kind": "quest",
-            "name": "gather_herbs",
-            "index": 3
-          },
-          "expect": {
-            "accepted": true,
-            "error": null,
-            "events": [
-              {
-                "event_name": "progression_start",
-                "schema_version": 1,
-                "props": {
-                  "kind": "quest",
-                  "name": "gather_herbs",
-                  "index": 3
-                }
-              }
-            ]
-          }
-        },
-        {
-          "action": "assert_current_progression",
-          "actor": "client",
-          "kind": "quest",
-          "expect_handle": "q3"
-        },
-        {
-          "action": "call",
-          "actor": "client",
-          "call": "progression.restore_progression",
-          "handle": "q1_same",
-          "args": {
-            "id": "0195c000-0000-7000-8000-000000000101",
             "kind": "quest",
             "name": "find_relic"
           },
           "expect": {
             "accepted": true,
             "error": null,
-            "same_object_as": "q1",
-            "events": []
+            "event": {
+              "event_name": "progression_start",
+              "schema_version": 1,
+              "props": {
+                "kind": "quest",
+                "name": "find_relic"
+              },
+              "generated_props": {
+                "progression_id": "non_empty_uuid"
+              }
+            }
           }
         },
         {
-          "action": "call",
           "actor": "client",
-          "call": "progression.start_progression",
-          "handle": "battle",
+          "action": "call",
+          "call": "progression.start",
+          "handle": "quest_3",
           "args": {
-            "kind": "battle",
-            "name": "goblin_camp",
-            "parent": "q2"
+            "kind": "quest",
+            "name": "escort_merchant",
+            "uuid": "4a7d9e2c-6b18-4f3a-9c52-8e1f0d3b7a11"
           },
           "expect": {
             "accepted": true,
             "error": null,
-            "events": [
-              {
-                "event_name": "progression_start",
-                "schema_version": 1,
-                "props": {
-                  "kind": "battle",
-                  "name": "goblin_camp"
-                },
-                "same_handle_prop": {
-                  "parent_id": "q2"
-                }
+            "event": {
+              "event_name": "progression_start",
+              "schema_version": 1,
+              "props": {
+                "progression_id": "4a7d9e2c-6b18-4f3a-9c52-8e1f0d3b7a11",
+                "kind": "quest",
+                "name": "escort_merchant"
               }
-            ]
+            }
           }
         },
         {
-          "action": "advance_clock_ms",
-          "ms": 10000
-        },
-        {
-          "action": "call",
           "actor": "client",
-          "call": "progression.finish",
-          "target": "battle",
+          "action": "call",
+          "call": "progression.current",
           "args": {
-            "result": "success",
-            "score": 300
+            "kind": "quest"
           },
           "expect": {
             "accepted": true,
             "error": null,
-            "events": [
-              {
-                "event_name": "progression_end",
-                "schema_version": 1,
-                "props": {
-                  "kind": "battle",
-                  "name": "goblin_camp",
-                  "result": "success",
-                  "duration_ms": 10000,
-                  "score": 300
-                },
-                "same_handle_prop": {
-                  "progression_id": "battle",
-                  "parent_id": "q2"
-                }
-              }
-            ]
+            "matches_handle": "quest_3",
+            "event": null
           }
         },
         {
-          "action": "call",
           "actor": "client",
-          "call": "progression.finish",
-          "target": "q2",
-          "args": {
-            "result": "success",
-            "score": 500
-          },
-          "expect": {
-            "accepted": true,
-            "error": null,
-            "events": [
-              {
-                "event_name": "progression_end",
-                "schema_version": 1,
-                "props": {
-                  "kind": "quest",
-                  "name": "slay_goblins",
-                  "index": 2,
-                  "result": "success",
-                  "duration_ms": 10000,
-                  "score": 500
-                },
-                "same_handle_prop": {
-                  "progression_id": "q2"
-                }
-              }
-            ]
-          }
-        },
-        {
           "action": "advance_clock_ms",
           "ms": 5000
         },
         {
-          "action": "call",
           "actor": "client",
-          "call": "progression.finish",
-          "target": "q1",
+          "action": "call",
+          "call": "progression.start",
+          "handle": "battle_1",
           "args": {
-            "result": "success",
-            "score": 1000
+            "kind": "battle",
+            "name": "goblin_ambush"
           },
           "expect": {
             "accepted": true,
             "error": null,
-            "events": [
-              {
-                "event_name": "progression_end",
-                "schema_version": 1,
-                "props": {
-                  "progression_id": "0195c000-0000-7000-8000-000000000101",
-                  "kind": "quest",
-                  "name": "find_relic",
-                  "index": 1,
-                  "mode": "story",
-                  "result": "success",
-                  "duration_ms": 60000,
-                  "score": 1000
-                }
+            "event": {
+              "event_name": "progression_start",
+              "schema_version": 1,
+              "props": {
+                "kind": "battle",
+                "name": "goblin_ambush"
+              },
+              "generated_props": {
+                "progression_id": "non_empty_uuid"
               }
-            ]
+            }
           }
         },
         {
+          "actor": "client",
+          "action": "advance_clock_ms",
+          "ms": 15000
+        },
+        {
+          "actor": "client",
+          "action": "call",
+          "target": "battle_1",
+          "call": "progression.finish",
+          "args": {
+            "result": "success",
+            "score": 100
+          },
+          "expect": {
+            "accepted": true,
+            "error": null,
+            "event": {
+              "event_name": "progression_end",
+              "schema_version": 1,
+              "props": {
+                "kind": "battle",
+                "name": "goblin_ambush",
+                "result": "success",
+                "duration_ms": 15000,
+                "score": 100
+              },
+              "same_handle_prop": {
+                "progression_id": "battle_1"
+              }
+            }
+          }
+        },
+        {
+          "actor": "client",
+          "action": "call",
+          "target": "quest_1",
+          "call": "progression.finish",
+          "args": {
+            "result": "success"
+          },
+          "expect": {
+            "accepted": true,
+            "error": null,
+            "event": {
+              "event_name": "progression_end",
+              "schema_version": 1,
+              "props": {
+                "kind": "quest",
+                "name": "slay_goblins",
+                "result": "success",
+                "duration_ms": 20000
+              },
+              "same_handle_prop": {
+                "progression_id": "quest_1"
+              },
+              "omitted_props": [
+                "score",
+                "reason",
+                "continues"
+              ]
+            }
+          }
+        },
+        {
+          "actor": "client",
           "action": "restart",
-          "expect_events": 0
+          "expect_events": 0,
+          "notes": "App killed with quest_2 and quest_3 still open; zero progression_end emitted."
+        },
+        {
+          "actor": "client",
+          "action": "call",
+          "call": "progression.restore",
+          "handle": "quest_3_restored",
+          "args": {
+            "id": "4a7d9e2c-6b18-4f3a-9c52-8e1f0d3b7a11",
+            "kind": "quest",
+            "name": "escort_merchant",
+            "elapsed_ms": 20000
+          },
+          "expect": {
+            "accepted": true,
+            "error": null,
+            "event": null
+          }
+        },
+        {
+          "actor": "client",
+          "action": "call",
+          "call": "progression.restore",
+          "handle": "quest_3_same",
+          "args": {
+            "id": "4a7d9e2c-6b18-4f3a-9c52-8e1f0d3b7a11",
+            "kind": "quest",
+            "name": "escort_merchant",
+            "elapsed_ms": 99999
+          },
+          "expect": {
+            "accepted": true,
+            "error": null,
+            "matches_handle": "quest_3_restored",
+            "event": null
+          }
+        },
+        {
+          "actor": "client",
+          "action": "advance_clock_ms",
+          "ms": 12000
+        },
+        {
+          "actor": "client",
+          "action": "call",
+          "target": "quest_3_restored",
+          "call": "progression.finish",
+          "args": {
+            "result": "success"
+          },
+          "expect": {
+            "accepted": true,
+            "error": null,
+            "event": {
+              "event_name": "progression_end",
+              "schema_version": 1,
+              "props": {
+                "progression_id": "4a7d9e2c-6b18-4f3a-9c52-8e1f0d3b7a11",
+                "kind": "quest",
+                "name": "escort_merchant",
+                "result": "success",
+                "duration_ms": 32000
+              },
+              "omitted_props": [
+                "score",
+                "reason",
+                "parent_id",
+                "continues"
+              ]
+            }
+          }
         }
       ]
     },
     {
-      "id": "race",
-      "description": "Race abandoned in lap 2.",
+      "id": "race_abandoned_lap_2",
+      "genre": "racing",
+      "summary": "Race progression is abandoned during lap 2 with reason='menu' and custom lap prop.",
+      "surfaces": [
+        "client"
+      ],
       "steps": [
         {
-          "action": "call",
           "actor": "client",
-          "call": "progression.start_progression",
-          "handle": "race",
+          "action": "call",
+          "call": "progression.start",
+          "handle": "race_1",
           "args": {
             "kind": "race",
-            "name": "monaco_circuit",
-            "index": 4,
+            "name": "harbour",
             "mode": "time_trial"
           },
           "expect": {
             "accepted": true,
             "error": null,
-            "events": [
-              {
-                "event_name": "progression_start",
-                "schema_version": 1,
-                "props": {
-                  "kind": "race",
-                  "name": "monaco_circuit",
-                  "index": 4,
-                  "mode": "time_trial"
-                }
+            "event": {
+              "event_name": "progression_start",
+              "schema_version": 1,
+              "props": {
+                "kind": "race",
+                "name": "harbour",
+                "mode": "time_trial"
+              },
+              "generated_props": {
+                "progression_id": "non_empty_uuid"
               }
-            ]
+            }
           }
         },
         {
+          "actor": "client",
           "action": "advance_clock_ms",
-          "ms": 42000
+          "ms": 95000
         },
         {
-          "action": "call",
           "actor": "client",
+          "action": "call",
+          "target": "race_1",
           "call": "progression.finish",
-          "target": "race",
           "args": {
             "result": "abandoned",
-            "reason": "quit_menu",
+            "reason": "menu",
             "props": {
               "lap": 2
             }
@@ -917,117 +1807,102 @@
           "expect": {
             "accepted": true,
             "error": null,
-            "events": [
-              {
-                "event_name": "progression_end",
-                "schema_version": 1,
-                "props": {
-                  "kind": "race",
-                  "name": "monaco_circuit",
-                  "index": 4,
-                  "mode": "time_trial",
-                  "result": "abandoned",
-                  "reason": "quit_menu",
-                  "duration_ms": 42000,
-                  "lap": 2
-                },
-                "same_handle_prop": {
-                  "progression_id": "race"
-                }
-              }
-            ]
+            "event": {
+              "event_name": "progression_end",
+              "schema_version": 1,
+              "props": {
+                "kind": "race",
+                "name": "harbour",
+                "mode": "time_trial",
+                "result": "abandoned",
+                "duration_ms": 95000,
+                "reason": "menu",
+                "lap": 2
+              },
+              "same_handle_prop": {
+                "progression_id": "race_1"
+              },
+              "omitted_props": [
+                "score",
+                "parent_id",
+                "continues"
+              ]
+            }
           }
         }
       ]
     },
     {
-      "id": "idle",
-      "description": "Idle prestige run: 2,000 spends in one minute aggregate into one economy_tx v3 event summing to 1.5e33 with count 2000; standalone call with own props goes alone.",
+      "id": "idle_batched_spends_large_number",
+      "genre": "idle",
+      "summary": "2,000 identical spend calls within a minute aggregate into one economy_tx v3 event (amount=1.5e33, count=2000) flushed at the end of the prestige run.",
+      "surfaces": [
+        "client"
+      ],
       "steps": [
         {
-          "action": "call",
           "actor": "client",
-          "call": "progression.start_progression",
-          "handle": "prestige",
+          "action": "call",
+          "call": "progression.start",
+          "handle": "prestige_12",
           "args": {
             "kind": "run",
-            "name": "prestige_run",
-            "index": 12
+            "name": "prestige",
+            "attempt": 12,
+            "mode": "prestige"
           },
           "expect": {
             "accepted": true,
             "error": null,
-            "events": [
-              {
-                "event_name": "progression_start",
-                "schema_version": 1,
-                "props": {
-                  "kind": "run",
-                  "name": "prestige_run",
-                  "index": 12
-                }
+            "event": {
+              "event_name": "progression_start",
+              "schema_version": 1,
+              "props": {
+                "kind": "run",
+                "name": "prestige",
+                "attempt": 12,
+                "mode": "prestige"
+              },
+              "generated_props": {
+                "progression_id": "non_empty_uuid"
               }
-            ]
+            }
           }
         },
         {
-          "action": "repeat_spend",
           "actor": "client",
-          "count": 2000,
-          "args": {
-            "resource": "coins",
-            "amount": 7.5e+29,
-            "reason": "upgrade_factory",
-            "item_type": "building",
-            "item_id": "quantum_mill",
-            "balance_after_final": 2.5e+33,
-            "progression": "prestige"
-          },
-          "expect_events": []
-        },
-        {
-          "action": "advance_clock_ms",
-          "ms": 60000
-        },
-        {
-          "action": "tick_and_flush",
-          "actor": "client",
-          "expect_events": [
-            {
-              "event_name": "economy_tx",
-              "schema_version": 3,
-              "props": {
-                "direction": "sink",
-                "currency_type": "coins",
-                "amount": 1.5e+33,
-                "count": 2000,
-                "reason": "upgrade_factory",
-                "item_type": "building",
-                "item_id": "quantum_mill",
-                "balance_after": 2.5e+33
-              },
-              "same_handle_prop": {
-                "progression_id": "prestige"
-              }
-            }
-          ]
-        },
-        {
           "action": "call",
-          "actor": "client",
           "call": "resources.spend",
+          "repeat": 2000,
           "args": {
-            "resource": "coins",
-            "amount": 5e+32,
-            "reason": "upgrade_factory",
-            "item_type": "building",
-            "item_id": "quantum_mill",
-            "balance_after": 2e+33,
-            "progression": "prestige",
-            "props": {
-              "tier": 9,
-              "direction": "spoofed"
-            }
+            "resource": "gold",
+            "amount": 7.5e+29,
+            "reason": "upgrade",
+            "item_type": "generator",
+            "item_id": "mine_7",
+            "balance_after": 2.5e+32,
+            "progression": "prestige_12"
+          },
+          "expect": {
+            "accepted": true,
+            "error": null,
+            "event": null,
+            "notes": "Buffered in SDK resource aggregator; emitted as one event on 60s window, progression finish, or background."
+          }
+        },
+        {
+          "actor": "client",
+          "action": "advance_clock_ms",
+          "ms": 30000
+        },
+        {
+          "actor": "client",
+          "action": "call",
+          "target": "prestige_12",
+          "call": "progression.finish",
+          "args": {
+            "result": "success",
+            "score": 4.2e+35
           },
           "expect": {
             "accepted": true,
@@ -1038,53 +1913,38 @@
                 "schema_version": 3,
                 "props": {
                   "direction": "sink",
-                  "currency_type": "coins",
-                  "amount": 5e+32,
-                  "count": 1,
-                  "reason": "upgrade_factory",
-                  "item_type": "building",
-                  "item_id": "quantum_mill",
-                  "balance_after": 2e+33,
-                  "tier": 9
+                  "currency_type": "gold",
+                  "amount": 1.5e+33,
+                  "count": 2000,
+                  "reason": "upgrade",
+                  "balance_after": 2.5e+32,
+                  "item_type": "generator",
+                  "item_id": "mine_7"
                 },
                 "same_handle_prop": {
-                  "progression_id": "prestige"
+                  "progression_id": "prestige_12"
                 }
-              }
-            ]
-          }
-        },
-        {
-          "action": "advance_clock_ms",
-          "ms": 5000
-        },
-        {
-          "action": "call",
-          "actor": "client",
-          "call": "progression.finish",
-          "target": "prestige",
-          "args": {
-            "result": "ended",
-            "score": 2e+33
-          },
-          "expect": {
-            "accepted": true,
-            "error": null,
-            "events": [
+              },
               {
                 "event_name": "progression_end",
                 "schema_version": 1,
                 "props": {
                   "kind": "run",
-                  "name": "prestige_run",
-                  "index": 12,
-                  "result": "ended",
-                  "duration_ms": 65000,
-                  "score": 2e+33
+                  "name": "prestige",
+                  "attempt": 12,
+                  "mode": "prestige",
+                  "result": "success",
+                  "duration_ms": 30000,
+                  "score": 4.2e+35
                 },
                 "same_handle_prop": {
-                  "progression_id": "prestige"
-                }
+                  "progression_id": "prestige_12"
+                },
+                "omitted_props": [
+                  "reason",
+                  "parent_id",
+                  "continues"
+                ]
               }
             ]
           }
@@ -1092,209 +1952,200 @@
       ]
     },
     {
-      "id": "non_game_app",
-      "description": "Non-game app uses core screen_view, feature_used, and start_tutorial with studio-specified step index and skip.",
+      "id": "non_game_app_screens_features_tutorial_skipped",
+      "genre": "non_game_app",
+      "summary": "Non-game application uses core screen_view, feature_used, and start_tutorial with studio-supplied step index and skips after step 2.",
+      "surfaces": [
+        "client"
+      ],
       "steps": [
         {
-          "action": "call",
           "actor": "client",
+          "action": "call",
           "call": "core.screen_view",
           "args": {
-            "name": "welcome",
-            "props": {
-              "source_tab": "launch",
-              "screen_name": "spoofed"
-            }
+            "name": "home"
           },
           "expect": {
             "accepted": true,
             "error": null,
-            "events": [
-              {
-                "event_name": "app.screen_view",
-                "schema_version": 1,
-                "props": {
-                  "screen_name": "welcome",
-                  "source_tab": "launch"
-                },
-                "omitted_props": [
-                  "previous_screen_name"
-                ]
-              }
-            ]
+            "event": {
+              "event_name": "app.screen_view",
+              "schema_version": 1,
+              "props": {
+                "screen_name": "home"
+              },
+              "omitted_props": [
+                "previous_screen_name"
+              ]
+            }
           }
         },
         {
-          "action": "call",
           "actor": "client",
-          "call": "core.start_tutorial",
-          "handle": "tut",
+          "action": "call",
+          "call": "core.screen_view",
           "args": {
-            "id": "app_onboarding",
+            "name": "shop",
             "props": {
-              "variant": "short"
+              "entry": "banner"
             }
           },
           "expect": {
             "accepted": true,
             "error": null,
-            "events": [
-              {
-                "event_name": "tutorial_start",
-                "schema_version": 1,
-                "props": {
-                  "tutorial_id": "app_onboarding",
-                  "variant": "short"
-                }
+            "event": {
+              "event_name": "app.screen_view",
+              "schema_version": 1,
+              "props": {
+                "screen_name": "shop",
+                "previous_screen_name": "home",
+                "entry": "banner"
               }
-            ]
+            }
           }
         },
         {
+          "actor": "client",
+          "action": "call",
+          "call": "core.feature_used",
+          "args": {
+            "key": "daily_bonus",
+            "props": {
+              "source": "header"
+            }
+          },
+          "expect": {
+            "accepted": true,
+            "error": null,
+            "event": {
+              "event_name": "app.feature_used",
+              "schema_version": 1,
+              "props": {
+                "feature_key": "daily_bonus",
+                "source": "header"
+              }
+            }
+          }
+        },
+        {
+          "actor": "client",
+          "action": "call",
+          "call": "core.start_tutorial",
+          "handle": "onboarding",
+          "args": {
+            "id": "first_steps"
+          },
+          "expect": {
+            "accepted": true,
+            "error": null,
+            "event": {
+              "event_name": "tutorial_start",
+              "schema_version": 1,
+              "props": {
+                "tutorial_id": "first_steps"
+              }
+            }
+          }
+        },
+        {
+          "actor": "client",
+          "action": "advance_clock_ms",
+          "ms": 5000
+        },
+        {
+          "actor": "client",
+          "action": "call",
+          "target": "onboarding",
+          "call": "tutorial.step",
+          "args": {
+            "name": "connect_account",
+            "index": 1
+          },
+          "expect": {
+            "accepted": true,
+            "error": null,
+            "event": {
+              "event_name": "tutorial_step_complete",
+              "schema_version": 1,
+              "props": {
+                "tutorial_id": "first_steps",
+                "step_id": "connect_account",
+                "step_order": 1,
+                "duration_ms": 5000
+              }
+            }
+          }
+        },
+        {
+          "actor": "client",
+          "action": "advance_clock_ms",
+          "ms": 4000
+        },
+        {
+          "actor": "client",
+          "action": "call",
+          "target": "onboarding",
+          "call": "tutorial.step",
+          "args": {
+            "name": "invite_team",
+            "index": 2
+          },
+          "expect": {
+            "accepted": true,
+            "error": null,
+            "event": {
+              "event_name": "tutorial_step_complete",
+              "schema_version": 1,
+              "props": {
+                "tutorial_id": "first_steps",
+                "step_id": "invite_team",
+                "step_order": 2,
+                "duration_ms": 4000
+              }
+            }
+          }
+        },
+        {
+          "actor": "client",
           "action": "advance_clock_ms",
           "ms": 3000
         },
         {
-          "action": "call",
           "actor": "client",
-          "call": "tutorial.step",
-          "target": "tut",
-          "args": {
-            "name": "create_profile",
-            "index": 1,
-            "props": {
-              "fields": 2
-            }
-          },
-          "expect": {
-            "accepted": true,
-            "error": null,
-            "events": [
-              {
-                "event_name": "tutorial_step_complete",
-                "schema_version": 1,
-                "props": {
-                  "tutorial_id": "app_onboarding",
-                  "step_id": "create_profile",
-                  "step_order": 1,
-                  "duration_ms": 3000,
-                  "fields": 2
-                }
-              }
-            ]
-          }
-        },
-        {
-          "action": "advance_clock_ms",
-          "ms": 2000
-        },
-        {
-          "action": "background",
-          "actor": "client"
-        },
-        {
-          "action": "advance_clock_ms",
-          "ms": 20000
-        },
-        {
-          "action": "foreground",
-          "actor": "client"
-        },
-        {
-          "action": "advance_clock_ms",
-          "ms": 2000
-        },
-        {
           "action": "call",
-          "actor": "client",
+          "target": "onboarding",
           "call": "tutorial.skip",
-          "target": "tut",
           "args": {
             "props": {
-              "button": "skip_top_right"
+              "trigger": "skip_button"
             }
           },
           "expect": {
             "accepted": true,
             "error": null,
-            "ended": true,
-            "events": [
-              {
-                "event_name": "tutorial_skip",
-                "schema_version": 1,
-                "props": {
-                  "tutorial_id": "app_onboarding",
-                  "step_id": "create_profile",
-                  "duration_ms": 7000,
-                  "button": "skip_top_right"
-                }
+            "event": {
+              "event_name": "tutorial_skip",
+              "schema_version": 1,
+              "props": {
+                "tutorial_id": "first_steps",
+                "step_id": "invite_team",
+                "duration_ms": 12000,
+                "trigger": "skip_button"
               }
-            ]
+            }
           }
         },
         {
-          "action": "call",
           "actor": "client",
+          "action": "call",
+          "target": "onboarding",
           "call": "tutorial.complete",
-          "target": "tut",
           "args": {},
           "expect": {
             "accepted": false,
             "error": "already_ended",
-            "ended": true,
-            "events": []
-          }
-        },
-        {
-          "action": "call",
-          "actor": "client",
-          "call": "core.screen_view",
-          "args": {
-            "name": "home",
-            "props": {
-              "tab": "feed"
-            }
-          },
-          "expect": {
-            "accepted": true,
-            "error": null,
-            "events": [
-              {
-                "event_name": "app.screen_view",
-                "schema_version": 1,
-                "props": {
-                  "screen_name": "home",
-                  "previous_screen_name": "welcome",
-                  "tab": "feed"
-                }
-              }
-            ]
-          }
-        },
-        {
-          "action": "call",
-          "actor": "client",
-          "call": "core.feature_used",
-          "args": {
-            "key": "dark_mode",
-            "props": {
-              "enabled": true,
-              "feature_key": "spoofed"
-            }
-          },
-          "expect": {
-            "accepted": true,
-            "error": null,
-            "events": [
-              {
-                "event_name": "app.feature_used",
-                "schema_version": 1,
-                "props": {
-                  "feature_key": "dark_mode",
-                  "enabled": true
-                }
-              }
-            ]
+            "event": null
           }
         }
       ]
@@ -1302,115 +2153,306 @@
   ],
   "contract_checks": [
     {
-      "id": "consent_denial_and_pre_consent_end",
-      "description": "Objects ended before consent are never sent; consent denial empties open progressions and tutorials.",
-      "initial_consent": "unknown",
+      "id": "consent_denial_clears_open_state_and_identify_keeps_it",
+      "summary": "Consent denial clears open progressions, open tutorials, pending resource buckets, and previous_screen_name; sign-in (identify) keeps open progressions intact.",
+      "surfaces": [
+        "client"
+      ],
       "steps": [
         {
-          "action": "call",
           "actor": "client",
-          "call": "progression.start_progression",
-          "handle": "ended_early",
+          "action": "call",
+          "call": "core.screen_view",
           "args": {
-            "kind": "level",
-            "name": "intro_1"
+            "name": "lobby"
           },
           "expect": {
-            "accepted": false,
-            "error": "consent_unknown",
-            "handle_usable": true,
-            "events": []
+            "accepted": true,
+            "error": null,
+            "event": {
+              "event_name": "app.screen_view",
+              "schema_version": 1,
+              "props": {
+                "screen_name": "lobby"
+              },
+              "omitted_props": [
+                "previous_screen_name"
+              ]
+            }
           }
         },
         {
-          "action": "call",
           "actor": "client",
+          "action": "call",
+          "call": "progression.start",
+          "handle": "open_before_deny",
+          "args": {
+            "kind": "level",
+            "name": "lvl_a"
+          },
+          "expect": {
+            "accepted": true,
+            "error": null,
+            "event": {
+              "event_name": "progression_start",
+              "schema_version": 1,
+              "props": {
+                "kind": "level",
+                "name": "lvl_a"
+              },
+              "generated_props": {
+                "progression_id": "non_empty_uuid"
+              }
+            }
+          }
+        },
+        {
+          "actor": "client",
+          "action": "call",
+          "call": "resources.earn",
+          "args": {
+            "resource": "coins",
+            "amount": 25,
+            "reason": "bonus"
+          },
+          "expect": {
+            "accepted": true,
+            "error": null,
+            "event": null
+          }
+        },
+        {
+          "actor": "client",
+          "action": "set_consent",
+          "granted": false
+        },
+        {
+          "actor": "client",
+          "action": "set_consent",
+          "granted": true,
+          "expect_events": []
+        },
+        {
+          "actor": "client",
+          "action": "call",
+          "call": "progression.current",
+          "args": {
+            "kind": "level"
+          },
+          "expect": {
+            "accepted": true,
+            "error": null,
+            "matches_handle": null,
+            "event": null
+          }
+        },
+        {
+          "actor": "client",
+          "action": "call",
+          "call": "core.screen_view",
+          "args": {
+            "name": "menu"
+          },
+          "expect": {
+            "accepted": true,
+            "error": null,
+            "event": {
+              "event_name": "app.screen_view",
+              "schema_version": 1,
+              "props": {
+                "screen_name": "menu"
+              },
+              "omitted_props": [
+                "previous_screen_name"
+              ]
+            }
+          }
+        },
+        {
+          "actor": "client",
+          "action": "call",
+          "call": "progression.start",
+          "handle": "kept_across_signin",
+          "args": {
+            "kind": "quest",
+            "name": "guild_intro"
+          },
+          "expect": {
+            "accepted": true,
+            "error": null,
+            "event": {
+              "event_name": "progression_start",
+              "schema_version": 1,
+              "props": {
+                "kind": "quest",
+                "name": "guild_intro"
+              },
+              "generated_props": {
+                "progression_id": "non_empty_uuid"
+              }
+            }
+          }
+        },
+        {
+          "actor": "client",
+          "action": "identify",
+          "user_id": "usr_signed_in_1"
+        },
+        {
+          "actor": "client",
+          "action": "advance_clock_ms",
+          "ms": 7000
+        },
+        {
+          "actor": "client",
+          "action": "call",
+          "target": "kept_across_signin",
           "call": "progression.finish",
-          "target": "ended_early",
           "args": {
             "result": "success"
           },
           "expect": {
-            "accepted": false,
-            "error": "consent_unknown",
-            "ended": true,
-            "events": []
+            "accepted": true,
+            "error": null,
+            "event": {
+              "event_name": "progression_end",
+              "schema_version": 1,
+              "props": {
+                "kind": "quest",
+                "name": "guild_intro",
+                "result": "success",
+                "duration_ms": 7000
+              },
+              "same_handle_prop": {
+                "progression_id": "kept_across_signin"
+              }
+            }
           }
-        },
-        {
-          "action": "call",
-          "actor": "client",
-          "call": "progression.start_progression",
-          "handle": "open_at_denial",
-          "args": {
-            "kind": "level",
-            "name": "intro_2"
-          },
-          "expect": {
-            "accepted": false,
-            "error": "consent_unknown",
-            "handle_usable": true,
-            "events": []
-          }
-        },
-        {
-          "action": "set_consent",
-          "actor": "client",
-          "granted": false,
-          "expect_events": []
-        },
-        {
-          "action": "assert_current_progression",
-          "actor": "client",
-          "kind": "level",
-          "expect_handle": null
-        },
-        {
-          "action": "set_consent",
-          "actor": "client",
-          "granted": true,
-          "expect_events": []
         }
       ]
     },
     {
-      "id": "validation_refusals",
-      "description": "Refused calls return non-nil refused objects or false with clear reason codes; digits in kind, non-UUIDs, sp_ props, and bad results are refused.",
+      "id": "tutorial_resumed_and_completed",
+      "summary": "Resumed tutorial emits no tutorial_start, accepts explicit step index, excludes background time, and emits tutorial_complete.",
+      "surfaces": [
+        "client"
+      ],
       "steps": [
         {
-          "action": "call",
           "actor": "client",
-          "call": "progression.start_progression",
-          "handle": "bad_kind",
+          "action": "call",
+          "call": "core.start_tutorial",
+          "handle": "ftue",
+          "args": {
+            "id": "ftue_v1",
+            "resumed": true
+          },
+          "expect": {
+            "accepted": true,
+            "error": null,
+            "event": null
+          }
+        },
+        {
+          "actor": "client",
+          "action": "advance_clock_ms",
+          "ms": 3000
+        },
+        {
+          "actor": "client",
+          "action": "background"
+        },
+        {
+          "actor": "client",
+          "action": "advance_clock_ms",
+          "ms": 10000
+        },
+        {
+          "actor": "client",
+          "action": "foreground"
+        },
+        {
+          "actor": "client",
+          "action": "advance_clock_ms",
+          "ms": 2000
+        },
+        {
+          "actor": "client",
+          "action": "call",
+          "target": "ftue",
+          "call": "tutorial.step",
+          "args": {
+            "name": "combat",
+            "index": 2
+          },
+          "expect": {
+            "accepted": true,
+            "error": null,
+            "event": {
+              "event_name": "tutorial_step_complete",
+              "schema_version": 1,
+              "props": {
+                "tutorial_id": "ftue_v1",
+                "step_id": "combat",
+                "step_order": 2,
+                "duration_ms": 5000
+              }
+            }
+          }
+        },
+        {
+          "actor": "client",
+          "action": "advance_clock_ms",
+          "ms": 4000
+        },
+        {
+          "actor": "client",
+          "action": "call",
+          "target": "ftue",
+          "call": "tutorial.complete",
+          "args": {},
+          "expect": {
+            "accepted": true,
+            "error": null,
+            "event": {
+              "event_name": "tutorial_complete",
+              "schema_version": 1,
+              "props": {
+                "tutorial_id": "ftue_v1",
+                "duration_ms": 9000
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "validation_refusals_and_reserved_prefix",
+      "summary": "Digits/capitals in kind, non-UUID or nil UUID, sp_ custom prop prefix, non-positive amount, and empty screen/feature keys are refused with exact codes.",
+      "surfaces": [
+        "client",
+        "server"
+      ],
+      "steps": [
+        {
+          "actor": "all",
+          "action": "call",
+          "call": "progression.start",
+          "handle": "bad_kind_digit",
           "args": {
             "kind": "level_12"
           },
           "expect": {
             "accepted": false,
+            "handle_usable": false,
             "error": "invalid_kind",
-            "handle_usable": true,
-            "refused": true,
-            "events": []
+            "event": null
           }
         },
         {
+          "actor": "all",
           "action": "call",
-          "actor": "client",
-          "call": "progression.finish",
-          "target": "bad_kind",
-          "args": {
-            "result": "success"
-          },
-          "expect": {
-            "accepted": false,
-            "error": "invalid_kind",
-            "events": []
-          }
-        },
-        {
-          "action": "call",
-          "actor": "client",
-          "call": "progression.start_progression",
+          "call": "progression.start",
           "handle": "bad_uuid",
           "args": {
             "kind": "level",
@@ -1418,49 +2460,63 @@
           },
           "expect": {
             "accepted": false,
+            "handle_usable": false,
             "error": "invalid_uuid",
-            "handle_usable": true,
-            "refused": true,
-            "events": []
+            "event": null
           }
         },
         {
+          "actor": "all",
           "action": "call",
-          "actor": "client",
-          "call": "progression.start_progression",
-          "handle": "bad_prop",
+          "call": "progression.start",
+          "handle": "nil_uuid",
+          "args": {
+            "kind": "level",
+            "uuid": "00000000-0000-0000-0000-000000000000"
+          },
+          "expect": {
+            "accepted": false,
+            "handle_usable": false,
+            "error": "invalid_uuid",
+            "event": null
+          }
+        },
+        {
+          "actor": "all",
+          "action": "call",
+          "call": "progression.start",
+          "handle": "bad_prefix",
           "args": {
             "kind": "level",
             "props": {
-              "sp_reserved": 1
+              "sp_internal": 1
             }
           },
           "expect": {
             "accepted": false,
-            "error": "invalid_prop_key",
-            "handle_usable": true,
-            "refused": true,
-            "events": []
+            "handle_usable": false,
+            "error": "reserved_prop_prefix",
+            "event": null
           }
         },
         {
+          "actor": "all",
           "action": "call",
-          "actor": "client",
           "call": "resources.spend",
           "args": {
             "resource": "coins",
             "amount": 0,
-            "reason": "bad"
+            "reason": "shop"
           },
           "expect": {
             "accepted": false,
             "error": "invalid_amount",
-            "events": []
+            "event": null
           }
         },
         {
-          "action": "call",
           "actor": "client",
+          "action": "call",
           "call": "core.screen_view",
           "args": {
             "name": "   "
@@ -1468,12 +2524,12 @@
           "expect": {
             "accepted": false,
             "error": "invalid_screen_name",
-            "events": []
+            "event": null
           }
         },
         {
-          "action": "call",
           "actor": "client",
+          "action": "call",
           "call": "core.feature_used",
           "args": {
             "key": ""
@@ -1481,149 +2537,8 @@
           "expect": {
             "accepted": false,
             "error": "invalid_feature_key",
-            "events": []
+            "event": null
           }
-        }
-      ]
-    },
-    {
-      "id": "resource_aggregation_triggers",
-      "description": "Aggregated resources flush at progression end and before background.",
-      "steps": [
-        {
-          "action": "call",
-          "actor": "client",
-          "call": "progression.start_progression",
-          "handle": "lvl",
-          "args": {
-            "kind": "level",
-            "name": "mine_1"
-          },
-          "expect": {
-            "accepted": true,
-            "error": null,
-            "events": [
-              {
-                "event_name": "progression_start",
-                "schema_version": 1,
-                "props": {
-                  "kind": "level",
-                  "name": "mine_1"
-                }
-              }
-            ]
-          }
-        },
-        {
-          "action": "call",
-          "actor": "client",
-          "call": "resources.earn",
-          "args": {
-            "resource": "gold",
-            "amount": 10,
-            "reason": "pickup",
-            "balance_after": 110,
-            "progression": "lvl"
-          },
-          "expect": {
-            "accepted": true,
-            "error": null,
-            "events": []
-          }
-        },
-        {
-          "action": "call",
-          "actor": "client",
-          "call": "resources.earn",
-          "args": {
-            "resource": "gold",
-            "amount": 25,
-            "reason": "pickup",
-            "balance_after": 135,
-            "progression": "lvl"
-          },
-          "expect": {
-            "accepted": true,
-            "error": null,
-            "events": []
-          }
-        },
-        {
-          "action": "call",
-          "actor": "client",
-          "call": "progression.finish",
-          "target": "lvl",
-          "args": {
-            "result": "success"
-          },
-          "expect": {
-            "accepted": true,
-            "error": null,
-            "events": [
-              {
-                "event_name": "economy_tx",
-                "schema_version": 3,
-                "props": {
-                  "direction": "source",
-                  "currency_type": "gold",
-                  "amount": 35,
-                  "count": 2,
-                  "reason": "pickup",
-                  "balance_after": 135
-                },
-                "same_handle_prop": {
-                  "progression_id": "lvl"
-                }
-              },
-              {
-                "event_name": "progression_end",
-                "schema_version": 1,
-                "props": {
-                  "kind": "level",
-                  "name": "mine_1",
-                  "result": "success",
-                  "duration_ms": 0
-                },
-                "same_handle_prop": {
-                  "progression_id": "lvl"
-                }
-              }
-            ]
-          }
-        },
-        {
-          "action": "call",
-          "actor": "client",
-          "call": "resources.spend",
-          "args": {
-            "resource": "energy",
-            "amount": 5,
-            "reason": "craft",
-            "balance_after": 45
-          },
-          "expect": {
-            "accepted": true,
-            "error": null,
-            "events": []
-          }
-        },
-        {
-          "action": "background",
-          "actor": "client",
-          "expect_events": [
-            {
-              "event_name": "economy_tx",
-              "schema_version": 3,
-              "props": {
-                "direction": "sink",
-                "currency_type": "energy",
-                "amount": 5,
-                "count": 1,
-                "reason": "craft",
-                "balance_after": 45
-              }
-            }
-          ]
         }
       ]
     }

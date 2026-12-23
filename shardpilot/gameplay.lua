@@ -63,8 +63,13 @@ local function valid_kind(value)
 	return value:match("^[a-z_]+$") ~= nil
 end
 
+local NIL_UUID = "00000000-0000-0000-0000-000000000000"
+
 local function valid_uuid(value)
 	if type(value) ~= "string" then
+		return false
+	end
+	if value == NIL_UUID then
 		return false
 	end
 	return value:match("^%x%x%x%x%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%x%x%x%x%x%x%x%x$") ~= nil
@@ -81,7 +86,7 @@ local function copy_props(props)
 	local has_any = false
 	for k, v in pairs(props) do
 		if type(k) == "string" and k:sub(1, 3) == "sp_" then
-			return nil, "invalid_prop_key"
+			return nil, "reserved_prop_prefix"
 		end
 		out[k] = v
 		has_any = true
@@ -257,13 +262,15 @@ function ClientState:emit_bucket(bucket)
 		direction = bucket.direction,
 		currency_type = bucket.currency_type,
 		amount = bucket.amount,
-		count = bucket.count,
 		reason = bucket.reason,
 		balance_after = bucket.balance_after,
 		item_type = bucket.item_type,
 		item_id = bucket.item_id,
 		progression_id = bucket.progression_id,
 	}
+	if bucket.count and bucket.count > 1 then
+		out.count = bucket.count
+	end
 	return track_event(self.client, "economy_tx", out, 3)
 end
 
@@ -595,7 +602,11 @@ function Progression:finish(result, options)
 	self._final_duration_ms = duration_ms
 
 	local version = progression_schema_version(self._client)
-	return track_event(self._client, "progression_end", out, version)
+	local ok, err = track_event(self._client, "progression_end", out, version)
+	if not ok and err == "consent_unknown" then
+		return false, "consent_denied"
+	end
+	return ok, err
 end
 
 local function build_progression(bound_target, kind, name, options, restored, prog_id_override)
@@ -678,7 +689,7 @@ local function build_progression(bound_target, kind, name, options, restored, pr
 		end
 	end
 
-	local parent_id, parent_err = resolve_progression_id(options and options.parent or nil, "invalid_parent")
+	local parent_id, parent_err = resolve_progression_id(options and options.parent or nil, "invalid_parent_id")
 	if parent_err then
 		record_client_refusal(client, parent_err)
 		return make_refused_progression(parent_err), parent_err
@@ -751,6 +762,7 @@ local function build_progression(bound_target, kind, name, options, restored, pr
 	end
 	if err == "consent_unknown" then
 		obj._pending_late_start = true
+		return obj, "consent_denied"
 	end
 	return obj, err
 end
@@ -794,7 +806,7 @@ local function track_resource(bound_target, direction, resource, amount, reason,
 	end
 	local clean_resource = trim_non_empty(resource)
 	if not clean_resource then
-		return record_client_refusal(client, "invalid_currency")
+		return record_client_refusal(client, "invalid_resource")
 	end
 	if not is_finite_number(amount) or amount <= 0 then
 		return record_client_refusal(client, "invalid_amount")
@@ -845,8 +857,7 @@ local function track_resource(bound_target, direction, resource, amount, reason,
 	-- Server clients emit economy_tx v2 directly.
 	if version == 3 and not has_own_props then
 		if not lifecycle.is_admitted(client) then
-			local consent_err = client.consent_state == "denied" and "consent_denied" or "consent_unknown"
-			return record_client_refusal(client, consent_err)
+			return record_client_refusal(client, "consent_denied")
 		end
 		local state = get_state(client)
 		local now_ms = clock.unix_ms()
@@ -898,13 +909,15 @@ local function track_resource(bound_target, direction, resource, amount, reason,
 	out.item_type = item_type
 	out.item_id = item_id
 	out.progression_id = prog_id
-	if version == 3 then
-		out.count = 1
-	elseif version == 2 and prog_id and (clean_reason == "match_reward" or clean_reason == "tower_upgrade") then
+	if version == 2 and prog_id and (clean_reason == "match_reward" or clean_reason == "tower_upgrade") then
 		out.match_id = out.match_id or prog_id
 	end
 
-	return track_event(client, "economy_tx", out, version)
+	local ok, err = track_event(client, "economy_tx", out, version)
+	if not ok and err == "consent_unknown" then
+		return false, "consent_denied"
+	end
+	return ok, err
 end
 
 -- Module-level singleton functions (operate on the default sdk.init client)
