@@ -174,7 +174,8 @@ Games can require `shardpilot.gameplay` (verified against
   step before the answer is not sent, but it counts: the next step is timed from
   it, and `skip()` names it as the last one.
 - **Resources**: `gameplay.earn()` and `gameplay.spend()` accept positive finite
-  floating-point amounts (including idle scales such as `1.5e33`). On a game
+  floating-point amounts (including idle scales such as `1.5e33`). The texts of
+  all these calls have at most 128 characters. On a game
   client, calls without own `props` aggregate by direction, resource, reason,
   item, and progression and emit `economy_tx` v3 (with summed `amount`, `count`
   omitted when `1`, and last `balance_after`) once per minute, at progression

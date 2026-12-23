@@ -1572,6 +1572,25 @@ do
 		c:shutdown()
 	end
 
+	-- An accepted sum fits into its event: its texts have at most 128 signs, as a name has.
+	do
+		local c, gp = new_client("app_texts_have_a_limit", { buffer_size = 50, batch_size = 50 })
+		local fits, too_long = string.rep("\195\169", 128), string.rep("e", 129)
+		assert(gp:earn(fits, 1, fits, { item_type = fits, item_id = fits }))
+		refuses("invalid_resource", gp:earn(too_long, 1, "loot"))
+		refuses("invalid_reason", gp:spend("coins", 1, too_long))
+		refuses("invalid_item_type", gp:earn("coins", 1, "loot", { item_type = too_long }))
+		refuses("invalid_item_id", gp:earn("coins", 1, "loot", { item_id = too_long }))
+		local p = assert(gp:start_progression("level", fits))
+		refuses("invalid_reason", p:finish("failure", { reason = too_long }))
+		assert(select(2, gp:start_progression("level", too_long)) == "invalid_name")
+		assert(select(2, gp:start_progression("level", "one", { mode = too_long })) == "invalid_mode")
+		socket.now = socket.now + 61
+		local evs = deliver(c)
+		assert(#evs == 2 and evs[2].event_name == "economy_tx" and evs[2].props.item_id == fits, "got " .. #evs)
+		c:shutdown()
+	end
+
 	-- A step before the answer is never sent, but it was made: its name counts. A step that
 	-- a full queue refused does not count.
 	do

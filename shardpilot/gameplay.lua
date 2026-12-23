@@ -10,7 +10,7 @@ local utf8 = require "shardpilot.utf8"
 local M = {}
 
 local MAX_KIND_BYTES = 40
-local MAX_NAME_CHARS = 128
+local MAX_TEXT_CHARS = 128
 local MAX_UNSIGNED_32 = 4294967295
 local RESOURCE_FLUSH_INTERVAL_MS = 60000
 local MAX_RESOURCE_BUCKETS = 64
@@ -52,6 +52,16 @@ end
 local function code_point_length(value)
 	local _, count = utf8.repair(value)
 	return count
+end
+
+-- The texts of these calls share one limit: a sum with a longer one would be
+-- accepted, and then be too large for the event that carries it.
+local function short_text(value)
+	local text = trim_non_empty(value)
+	if text and code_point_length(text) <= MAX_TEXT_CHARS then
+		return text
+	end
+	return nil
 end
 
 local function valid_kind(value)
@@ -630,7 +640,7 @@ function Progression:finish(result, options)
 	end
 	local clean_reason = nil
 	if options and options.reason ~= nil then
-		clean_reason = trim_non_empty(options.reason)
+		clean_reason = short_text(options.reason)
 		if not clean_reason then
 			return record_client_refusal(self._client, "invalid_reason")
 		end
@@ -728,8 +738,8 @@ local function build_progression(bound_target, kind, name, options, restored, pr
 
 	local clean_name = nil
 	if name ~= nil then
-		clean_name = trim_non_empty(name)
-		if not clean_name or code_point_length(clean_name) > MAX_NAME_CHARS then
+		clean_name = short_text(name)
+		if not clean_name then
 			record_client_refusal(client, "invalid_name")
 			return make_refused_progression("invalid_name"), "invalid_name"
 		end
@@ -755,8 +765,8 @@ local function build_progression(bound_target, kind, name, options, restored, pr
 
 	local clean_mode = nil
 	if options and options.mode ~= nil then
-		clean_mode = trim_non_empty(options.mode)
-		if not clean_mode or code_point_length(clean_mode) > MAX_NAME_CHARS then
+		clean_mode = short_text(options.mode)
+		if not clean_mode then
 			record_client_refusal(client, "invalid_mode")
 			return make_refused_progression("invalid_mode"), "invalid_mode"
 		end
@@ -902,14 +912,14 @@ local function track_resource(bound_target, direction, resource, amount, reason,
 		local code = client and "shutdown" or "client_not_initialized"
 		return record_client_refusal(client, code)
 	end
-	local clean_resource = trim_non_empty(resource)
+	local clean_resource = short_text(resource)
 	if not clean_resource then
 		return record_client_refusal(client, "invalid_resource")
 	end
 	if not is_finite_number(amount) or amount <= 0 then
 		return record_client_refusal(client, "invalid_amount")
 	end
-	local clean_reason = trim_non_empty(reason)
+	local clean_reason = short_text(reason)
 	if not clean_reason then
 		return record_client_refusal(client, "invalid_reason")
 	end
@@ -919,14 +929,14 @@ local function track_resource(bound_target, direction, resource, amount, reason,
 
 	local item_type = nil
 	if options and options.item_type ~= nil then
-		item_type = trim_non_empty(options.item_type)
+		item_type = short_text(options.item_type)
 		if not item_type then
 			return record_client_refusal(client, "invalid_item_type")
 		end
 	end
 	local item_id = nil
 	if options and options.item_id ~= nil then
-		item_id = trim_non_empty(options.item_id)
+		item_id = short_text(options.item_id)
 		if not item_id then
 			return record_client_refusal(client, "invalid_item_id")
 		end
