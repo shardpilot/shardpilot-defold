@@ -216,6 +216,7 @@ end
 
 -- Per-client gameplay state (owned by the SDK client lifecycle, not by a scene).
 local state_by_client = setmetatable({}, { __mode = "k" })
+local next_start_seq = 0
 
 local ClientState = {}
 ClientState.__index = ClientState
@@ -604,7 +605,7 @@ function Progression:finish(result, options)
 	local version = progression_schema_version(self._client)
 	local ok, err = track_event(self._client, "progression_end", out, version)
 	if not ok and err == "consent_unknown" then
-		return false, "consent_denied"
+		return false, "consent_pending"
 	end
 	return ok, err
 end
@@ -718,6 +719,8 @@ local function build_progression(bound_target, kind, name, options, restored, pr
 	local out = copy_props(start_props)
 
 	local now_ms = clock.unix_ms()
+	next_start_seq = next_start_seq + 1
+	local start_seq = next_start_seq
 	local obj = setmetatable({
 		id = prog_id,
 		kind = kind,
@@ -728,6 +731,7 @@ local function build_progression(bound_target, kind, name, options, restored, pr
 		parent_id = parent_id,
 		_client = client,
 		_state = state,
+		_start_seq = start_seq,
 		_timer = new_timer(client, now_ms, initial_elapsed_ms),
 		_start_props = start_props,
 		_pending_late_start = false,
@@ -741,9 +745,20 @@ local function build_progression(bound_target, kind, name, options, restored, pr
 		_final_duration_ms = nil,
 	}, Progression)
 
+	if client.consent_state == "denied" then
+		record_client_refusal(client, "consent_denied")
+		obj._denied = true
+		obj._ended = true
+		return obj, "consent_denied"
+	end
+
 	state:register_open(obj)
 
 	if restored then
+		if not lifecycle.is_admitted(client) then
+			record_client_refusal(client, "consent_pending")
+			return obj, "consent_pending"
+		end
 		return obj, nil
 	end
 
@@ -762,7 +777,12 @@ local function build_progression(bound_target, kind, name, options, restored, pr
 	end
 	if err == "consent_unknown" then
 		obj._pending_late_start = true
-		return obj, "consent_denied"
+		return obj, "consent_pending"
+	end
+	if err == "consent_denied" then
+		state:unregister_open(obj)
+		obj._denied = true
+		obj._ended = true
 	end
 	return obj, err
 end
@@ -787,15 +807,18 @@ local function current_progression_impl(bound_target, kind, name)
 		return nil
 	end
 	local list = state.open_list
-	for i = #list, 1, -1 do
+	local newest = nil
+	for i = 1, #list do
 		local prog = list[i]
 		if not prog._ended and prog.kind == kind then
 			if clean_name == nil or prog.name == clean_name then
-				return prog
+				if newest == nil or prog._start_seq > newest._start_seq then
+					newest = prog
+				end
 			end
 		end
 	end
-	return nil
+	return newest
 end
 
 local function track_resource(bound_target, direction, resource, amount, reason, options)
@@ -853,11 +876,25 @@ local function track_resource(bound_target, direction, resource, amount, reason,
 
 	local version = economy_schema_version(client)
 
+	-- Server resources (economy_tx v2): integer amount >= 1, never aggregated,
+	-- match_id required for match_reward/tower_upgrade and forbidden on shop_purchase.
+	if version == 2 then
+		if not is_integer(amount) or amount < 1 then
+			return record_client_refusal(client, "invalid_amount")
+		end
+		if clean_reason == "match_reward" or clean_reason == "tower_upgrade" then
+			if not prog_id then
+				return record_client_refusal(client, "invalid_progression")
+			end
+		end
+	end
+
 	-- Game client aggregates calls without own props; calls with own props go alone.
 	-- Server clients emit economy_tx v2 directly.
 	if version == 3 and not has_own_props then
 		if not lifecycle.is_admitted(client) then
-			return record_client_refusal(client, "consent_denied")
+			local consent_err = client.consent_state == "denied" and "consent_denied" or "consent_pending"
+			return record_client_refusal(client, consent_err)
 		end
 		local state = get_state(client)
 		local now_ms = clock.unix_ms()
@@ -909,13 +946,17 @@ local function track_resource(bound_target, direction, resource, amount, reason,
 	out.item_type = item_type
 	out.item_id = item_id
 	out.progression_id = prog_id
-	if version == 2 and prog_id and (clean_reason == "match_reward" or clean_reason == "tower_upgrade") then
-		out.match_id = out.match_id or prog_id
+	if version == 2 then
+		if clean_reason == "match_reward" or clean_reason == "tower_upgrade" then
+			out.match_id = prog_id
+		elseif clean_reason == "shop_purchase" then
+			out.match_id = nil
+		end
 	end
 
 	local ok, err = track_event(client, "economy_tx", out, version)
 	if not ok and err == "consent_unknown" then
-		return false, "consent_denied"
+		return false, "consent_pending"
 	end
 	return ok, err
 end

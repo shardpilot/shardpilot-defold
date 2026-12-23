@@ -197,6 +197,7 @@ function Tutorial:on_admitted()
 	self._pending_late_start = false
 	local out = copy_props(self._start_props) or {}
 	out.tutorial_id = self.id
+	out.late = true
 	self._client:track("tutorial_start", out)
 end
 
@@ -253,7 +254,7 @@ function Tutorial:step(step_name, index, props, options)
 
 	local ok, err = self._client:track("tutorial_step_complete", out)
 	if not ok and err == "consent_unknown" then
-		return false, "consent_denied"
+		return false, "consent_pending"
 	end
 	return ok, err
 end
@@ -283,7 +284,7 @@ local function settle_tutorial(self, event_name, include_last_step, props, optio
 			return record_client_refusal(self._client, "invalid_duration_ms")
 		end
 		duration_ms = options.duration_ms
-	else
+	elseif not self._resumed then
 		duration_ms = read_timer_ms(self._started_timer, self._client, now_ms)
 	end
 
@@ -300,7 +301,7 @@ local function settle_tutorial(self, event_name, include_last_step, props, optio
 
 	local ok, err = self._client:track(event_name, out)
 	if not ok and err == "consent_unknown" then
-		return false, "consent_denied"
+		return false, "consent_pending"
 	end
 	return ok, err
 end
@@ -370,6 +371,31 @@ function M.start(client, tutorial_id, options)
 	local out = copy_props(start_props)
 
 	local now_ms = clock.unix_ms()
+	if not lifecycle.is_admitted(client) then
+		local consent_err = client.consent_state == "denied" and "consent_denied" or "consent_pending"
+		client:_record_refusal(consent_err)
+		local is_denied = (consent_err == "consent_denied")
+		local obj = setmetatable({
+			id = clean_id,
+			_client = client,
+			_started_timer = new_timer(client, now_ms, initial_elapsed),
+			_step_timer = new_timer(client, now_ms, 0),
+			_start_props = start_props,
+			_pending_late_start = (not is_denied) and (not resumed),
+			_resumed = resumed,
+			_last_step_id = last_step,
+			_refused = false,
+			_refusal_reason = nil,
+			_denied = is_denied,
+			_ended = is_denied,
+			_final_duration_ms = nil,
+		}, Tutorial)
+		if not is_denied then
+			lifecycle.observe(client, obj)
+		end
+		return obj, consent_err
+	end
+
 	local obj = setmetatable({
 		id = clean_id,
 		_client = client,
@@ -377,6 +403,7 @@ function M.start(client, tutorial_id, options)
 		_step_timer = new_timer(client, now_ms, 0),
 		_start_props = start_props,
 		_pending_late_start = false,
+		_resumed = resumed,
 		_last_step_id = last_step,
 		_refused = false,
 		_refusal_reason = nil,
@@ -396,8 +423,7 @@ function M.start(client, tutorial_id, options)
 		return obj, nil
 	end
 	if err == "consent_unknown" then
-		obj._pending_late_start = true
-		return obj, "consent_denied"
+		return obj, "consent_pending"
 	end
 	return obj, err
 end

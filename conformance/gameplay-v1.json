@@ -34,8 +34,8 @@
     "optional_gameplay_surface": "Optional module exposes start_progression, current_progression, restore_progression, earn, spend. start_progression never returns null: a refused call returns an invalid object that refuses subsequent calls and states why.",
     "single_finish_and_reopen": "A progression ends only through finish(result, {score, reason, duration_ms, props}) with explicit result in [success, failure, draw, abandoned, ended] (no default). A second finish is refused unless reopen() was called first (for a continue, never a new try); continues counts reopen() calls.",
     "sdk_owned_open_handles": "Open progressions belong to the SDK/client, not a scene. current_progression(kind, name=none) returns the newest open match. restore_progression returns the existing open handle if id is already open. Unity clears open handles when entering Play mode. Killed apps send no end.",
-    "consent_lifecycle": "Objects started before consent is answered work locally and send nothing. When consent is granted while still open, the SDK sends progression_start with late: true (and tutorial_start if not resumed); progression_end also carries late: true. Objects ended before consent are never sent. Consent denial or withdrawal empties all open progressions, open tutorials, pending resource buckets, and previous_screen_name. User sign-in (identify) in the middle keeps open state.",
-    "resource_aggregation": "earn/spend calls without custom props aggregate in memory by (direction, resource, reason, item_type, item_id, progression_id) and flush as one economy_tx v3 event per minute, at progression finish, before background, and on client flush/close. amount is the sum, count is the call count (omitted when 1), balance_after is the last seen value. Calls with custom props emit alone immediately.",
+    "consent_lifecycle": "Three consent states. NOT ANSWERED YET (unknown): start_progression and start_tutorial return working objects with accepted=false, error='consent_pending', handle_usable=true, sending nothing; if still open when granted, progression_start or tutorial_start goes out at that moment with late=true (the only case tutorial_start carries late); anything finished or stepped before the answer is never sent, and from the yes on step/complete/skip/finish send as usual with durations counting from the real start or previous step (even when before the answer). earn, spend, screen_view, and feature_used before the answer are refused with 'consent_pending' and are not kept. DENIED: every call answers 'consent_denied', sends nothing, and keeps nothing; start_progression and start_tutorial still return objects (never null). Denial empties what is open: objects still held by the game answer 'consent_denied' permanently, even if consent is granted later. User sign-in (identify) in the middle keeps open state.",
+    "resource_aggregation": "Client resources (economy_tx v3): one call omits count; two or more carry count. A bucket opens with its first call (without custom props) and flushes 60s later, or earlier at its progression's finish or before background. A call with own props emits alone immediately and touches no open bucket.",
     "custom_props_and_reserved_prefix": "Typed keys always win over custom props. Custom prop keys starting with 'sp_' are reserved and refused with 'reserved_prop_prefix'.",
     "non_throwing_non_blocking": "No call throws, blocks a frame, or allocates per frame in idle paths. Cut strings only between whole Unicode characters.",
     "validation_bounds": {
@@ -54,9 +54,15 @@
       "duration_ms_min": 0,
       "amount_exclusive_min": 0,
       "max_finite_number": 1e+308
-    }
+    },
+    "number_comparison": "Whole numbers are compared exactly. Floating-point sums agree within relative tolerance 1e-9.",
+    "finish_and_reopen": "finish stops the clock and removes the object from open progressions so current_progression no longer returns it. reopen puts it back and resumes the clock; time between finish and reopen counts nowhere. reopen on an already-open object is refused with 'not_ended'. 'Newest' in current_progression is ordered by original start time, including after reopen.",
+    "server_resources": "Server resources (Go, economy_tx v2) are sent immediately, never aggregated, and never carry count. amount must be a whole integer >= 1 (otherwise 'invalid_amount'). For reasons 'match_reward' and 'tower_upgrade', the given progression id is copied into both progression_id and match_id, and omitting progression is refused with 'invalid_progression'. 'shop_purchase' never carries match_id. Every other reason carries only progression_id.",
+    "tutorial_rules": "Step duration_ms is active time since the previous step (or since start for the first step, including when started before consent). complete and skip carry active time since start, except a resumed tutorial omits duration_ms because its start time is unknown. tutorial_start carries late=true only when begun before consent and emitted upon consent grant.",
+    "own_props_and_nulls": "Own props stay on the event of the call they were given to: start's own props are not repeated on progression_end, while start's typed fields (name, index, attempt, mode, parent_id, late) are repeated. Only current_progression may return null/nil when nothing matches; start_progression, restore_progression, and start_tutorial always return an object."
   },
   "error_codes": [
+    "consent_pending",
     "consent_denied",
     "already_ended",
     "not_ended",
@@ -154,7 +160,8 @@
         "balance_after",
         "item_type",
         "item_id",
-        "progression_id"
+        "progression_id",
+        "match_id"
       ],
       "direction_enum": [
         "source",
@@ -192,7 +199,9 @@
       "required_props": [
         "tutorial_id"
       ],
-      "optional_props": []
+      "optional_props": [
+        "late"
+      ]
     },
     "tutorial_step_complete": {
       "layer": "core",
@@ -238,7 +247,7 @@
     {
       "id": "puzzle_consent_failure_reopen_success",
       "genre": "puzzle",
-      "summary": "First level starts before consent is answered, emits late progression_start on grant, pauses in background, finishes failure, reopens for a continue, and finishes success with continues=1.",
+      "summary": "First level starts before consent (consent_pending), emits late progression_start on grant, pauses in background, finishes failure (clock stops, removed from current_progression), waits 30s uncounted, reopens, and finishes success with continues=1.",
       "surfaces": [
         "client"
       ],
@@ -264,7 +273,7 @@
           "expect": {
             "accepted": false,
             "handle_usable": true,
-            "error": "consent_denied",
+            "error": "consent_pending",
             "event": null
           }
         },
@@ -351,7 +360,8 @@
               },
               "omitted_props": [
                 "parent_id",
-                "continues"
+                "continues",
+                "board_size"
               ]
             }
           }
@@ -374,12 +384,44 @@
         {
           "actor": "client",
           "action": "call",
+          "call": "progression.current",
+          "args": {
+            "kind": "level"
+          },
+          "expect": {
+            "accepted": true,
+            "error": null,
+            "matches_handle": null,
+            "event": null
+          }
+        },
+        {
+          "actor": "client",
+          "action": "advance_clock_ms",
+          "ms": 30000,
+          "notes": "Time spent between finish and reopen counts nowhere."
+        },
+        {
+          "actor": "client",
+          "action": "call",
           "target": "lvl_1",
           "call": "progression.reopen",
           "args": {},
           "expect": {
             "accepted": true,
             "error": null,
+            "event": null
+          }
+        },
+        {
+          "actor": "client",
+          "action": "call",
+          "target": "lvl_1",
+          "call": "progression.reopen",
+          "args": {},
+          "expect": {
+            "accepted": false,
+            "error": "not_ended",
             "event": null
           }
         },
@@ -418,7 +460,8 @@
               },
               "omitted_props": [
                 "parent_id",
-                "reason"
+                "reason",
+                "board_size"
               ]
             }
           }
@@ -2249,6 +2292,20 @@
         {
           "actor": "client",
           "action": "call",
+          "target": "open_before_deny",
+          "call": "progression.finish",
+          "args": {
+            "result": "success"
+          },
+          "expect": {
+            "accepted": false,
+            "error": "consent_denied",
+            "event": null
+          }
+        },
+        {
+          "actor": "client",
+          "action": "call",
           "call": "core.screen_view",
           "args": {
             "name": "menu"
@@ -2333,7 +2390,7 @@
     },
     {
       "id": "tutorial_resumed_and_completed",
-      "summary": "Resumed tutorial emits no tutorial_start, accepts explicit step index, excludes background time, and emits tutorial_complete.",
+      "summary": "Resumed tutorial emits no tutorial_start, accepts explicit step index, excludes background time on step duration, and omits duration_ms on tutorial_complete because its start time is unknown.",
       "surfaces": [
         "client"
       ],
@@ -2418,9 +2475,11 @@
               "event_name": "tutorial_complete",
               "schema_version": 1,
               "props": {
-                "tutorial_id": "ftue_v1",
-                "duration_ms": 9000
-              }
+                "tutorial_id": "ftue_v1"
+              },
+              "omitted_props": [
+                "duration_ms"
+              ]
             }
           }
         }
@@ -2538,6 +2597,491 @@
             "accepted": false,
             "error": "invalid_feature_key",
             "event": null
+          }
+        }
+      ]
+    },
+    {
+      "id": "start_and_finish_before_consent_then_grant_zero_events",
+      "summary": "Progression started and finished before consent emits zero events on grant; open tutorial started before consent emits tutorial_start with late=true on grant and sends subsequent steps with duration from real start; earn/screen_view/feature_used before consent return consent_pending and are not kept.",
+      "surfaces": [
+        "client"
+      ],
+      "initial_consent": "unknown",
+      "steps": [
+        {
+          "actor": "client",
+          "action": "call",
+          "call": "progression.start",
+          "handle": "early_lvl",
+          "args": {
+            "kind": "level",
+            "name": "intro_1"
+          },
+          "expect": {
+            "accepted": false,
+            "handle_usable": true,
+            "error": "consent_pending",
+            "event": null
+          }
+        },
+        {
+          "actor": "client",
+          "action": "call",
+          "call": "resources.earn",
+          "args": {
+            "resource": "coins",
+            "amount": 10,
+            "reason": "gift"
+          },
+          "expect": {
+            "accepted": false,
+            "error": "consent_pending",
+            "event": null
+          }
+        },
+        {
+          "actor": "client",
+          "action": "call",
+          "call": "core.screen_view",
+          "args": {
+            "name": "splash"
+          },
+          "expect": {
+            "accepted": false,
+            "error": "consent_pending",
+            "event": null
+          }
+        },
+        {
+          "actor": "client",
+          "action": "call",
+          "call": "core.feature_used",
+          "args": {
+            "key": "tips"
+          },
+          "expect": {
+            "accepted": false,
+            "error": "consent_pending",
+            "event": null
+          }
+        },
+        {
+          "actor": "client",
+          "action": "call",
+          "call": "core.start_tutorial",
+          "handle": "early_tut",
+          "args": {
+            "id": "early_ftue"
+          },
+          "expect": {
+            "accepted": false,
+            "handle_usable": true,
+            "error": "consent_pending",
+            "event": null
+          }
+        },
+        {
+          "actor": "client",
+          "action": "advance_clock_ms",
+          "ms": 5000
+        },
+        {
+          "actor": "client",
+          "action": "call",
+          "target": "early_lvl",
+          "call": "progression.finish",
+          "args": {
+            "result": "success"
+          },
+          "expect": {
+            "accepted": false,
+            "error": "consent_pending",
+            "event": null
+          }
+        },
+        {
+          "actor": "client",
+          "action": "set_consent",
+          "granted": true,
+          "expect_events": [
+            {
+              "event_name": "tutorial_start",
+              "schema_version": 1,
+              "props": {
+                "tutorial_id": "early_ftue",
+                "late": true
+              }
+            }
+          ]
+        },
+        {
+          "actor": "client",
+          "action": "advance_clock_ms",
+          "ms": 2000
+        },
+        {
+          "actor": "client",
+          "action": "call",
+          "target": "early_tut",
+          "call": "tutorial.step",
+          "args": {
+            "name": "first_tap",
+            "index": 1
+          },
+          "expect": {
+            "accepted": true,
+            "error": null,
+            "event": {
+              "event_name": "tutorial_step_complete",
+              "schema_version": 1,
+              "props": {
+                "tutorial_id": "early_ftue",
+                "step_id": "first_tap",
+                "step_order": 1,
+                "duration_ms": 7000
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "game_resources_single_custom_props_minute_and_background",
+      "summary": "Client economy_tx v3: one call omits count, own-props call emits alone immediately without touching an open bucket, 60s window flushes buffered bucket with count, and background flushes buffered bucket.",
+      "surfaces": [
+        "client"
+      ],
+      "steps": [
+        {
+          "actor": "client",
+          "action": "call",
+          "call": "resources.earn",
+          "args": {
+            "resource": "coins",
+            "amount": 50,
+            "reason": "daily_gift",
+            "balance_after": 150
+          },
+          "expect": {
+            "accepted": true,
+            "error": null,
+            "event": null
+          }
+        },
+        {
+          "actor": "client",
+          "action": "call",
+          "call": "resources.earn",
+          "args": {
+            "resource": "coins",
+            "amount": 25,
+            "reason": "daily_gift",
+            "balance_after": 175,
+            "props": {
+              "source": "quest_chest"
+            }
+          },
+          "expect": {
+            "accepted": true,
+            "error": null,
+            "event": {
+              "event_name": "economy_tx",
+              "schema_version": 3,
+              "props": {
+                "direction": "source",
+                "currency_type": "coins",
+                "amount": 25,
+                "reason": "daily_gift",
+                "balance_after": 175,
+                "source": "quest_chest"
+              },
+              "omitted_props": [
+                "count"
+              ]
+            }
+          }
+        },
+        {
+          "actor": "client",
+          "action": "advance_clock_ms",
+          "ms": 60000,
+          "expect_events": [
+            {
+              "event_name": "economy_tx",
+              "schema_version": 3,
+              "props": {
+                "direction": "source",
+                "currency_type": "coins",
+                "amount": 50,
+                "reason": "daily_gift",
+                "balance_after": 150
+              },
+              "omitted_props": [
+                "count"
+              ]
+            }
+          ]
+        },
+        {
+          "actor": "client",
+          "action": "call",
+          "call": "resources.spend",
+          "args": {
+            "resource": "energy",
+            "amount": 1,
+            "reason": "enter_stage",
+            "balance_after": 4
+          },
+          "expect": {
+            "accepted": true,
+            "error": null,
+            "event": null
+          }
+        },
+        {
+          "actor": "client",
+          "action": "call",
+          "call": "resources.spend",
+          "args": {
+            "resource": "energy",
+            "amount": 2,
+            "reason": "enter_stage",
+            "balance_after": 2
+          },
+          "expect": {
+            "accepted": true,
+            "error": null,
+            "event": null
+          }
+        },
+        {
+          "actor": "client",
+          "action": "background",
+          "expect_events": [
+            {
+              "event_name": "economy_tx",
+              "schema_version": 3,
+              "props": {
+                "direction": "sink",
+                "currency_type": "energy",
+                "amount": 3,
+                "count": 2,
+                "reason": "enter_stage",
+                "balance_after": 2
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "current_progression_newest_by_start_time_after_reopen",
+      "summary": "current_progression returns the newest open progression by original start time, even when an older progression is reopened later.",
+      "surfaces": [
+        "client"
+      ],
+      "steps": [
+        {
+          "actor": "client",
+          "action": "call",
+          "call": "progression.start",
+          "handle": "older",
+          "args": {
+            "kind": "quest",
+            "name": "q_old"
+          },
+          "expect": {
+            "accepted": true,
+            "error": null,
+            "event": {
+              "event_name": "progression_start",
+              "schema_version": 1,
+              "props": {
+                "kind": "quest",
+                "name": "q_old"
+              },
+              "generated_props": {
+                "progression_id": "non_empty_uuid"
+              }
+            }
+          }
+        },
+        {
+          "actor": "client",
+          "action": "advance_clock_ms",
+          "ms": 1000
+        },
+        {
+          "actor": "client",
+          "action": "call",
+          "call": "progression.start",
+          "handle": "newer",
+          "args": {
+            "kind": "quest",
+            "name": "q_new"
+          },
+          "expect": {
+            "accepted": true,
+            "error": null,
+            "event": {
+              "event_name": "progression_start",
+              "schema_version": 1,
+              "props": {
+                "kind": "quest",
+                "name": "q_new"
+              },
+              "generated_props": {
+                "progression_id": "non_empty_uuid"
+              }
+            }
+          }
+        },
+        {
+          "actor": "client",
+          "action": "call",
+          "target": "older",
+          "call": "progression.finish",
+          "args": {
+            "result": "failure"
+          },
+          "expect": {
+            "accepted": true,
+            "error": null,
+            "event": {
+              "event_name": "progression_end",
+              "schema_version": 1,
+              "props": {
+                "kind": "quest",
+                "name": "q_old",
+                "result": "failure",
+                "duration_ms": 1000
+              },
+              "same_handle_prop": {
+                "progression_id": "older"
+              }
+            }
+          }
+        },
+        {
+          "actor": "client",
+          "action": "call",
+          "target": "older",
+          "call": "progression.reopen",
+          "args": {},
+          "expect": {
+            "accepted": true,
+            "error": null,
+            "event": null
+          }
+        },
+        {
+          "actor": "client",
+          "action": "call",
+          "call": "progression.current",
+          "args": {
+            "kind": "quest"
+          },
+          "expect": {
+            "accepted": true,
+            "error": null,
+            "matches_handle": "newer",
+            "event": null
+          }
+        }
+      ]
+    },
+    {
+      "id": "server_resources_v2_rules",
+      "summary": "Server economy_tx v2 sends immediately without count, requires integer amount >= 1, requires progression for match_reward/tower_upgrade, and omits match_id for shop_purchase.",
+      "surfaces": [
+        "server"
+      ],
+      "steps": [
+        {
+          "actor": "server",
+          "player_id": "player_1",
+          "action": "call",
+          "call": "progression.start",
+          "handle": "srv_m",
+          "args": {
+            "kind": "match",
+            "uuid": "9d2e7c2f-1b8f-4e64-ae1f-4c2a3b7d8e01"
+          },
+          "expect": {
+            "accepted": true,
+            "error": null,
+            "event": {
+              "event_name": "progression_start",
+              "schema_version": 2,
+              "props": {
+                "progression_id": "9d2e7c2f-1b8f-4e64-ae1f-4c2a3b7d8e01",
+                "kind": "match"
+              }
+            }
+          }
+        },
+        {
+          "actor": "server",
+          "player_id": "player_1",
+          "action": "call",
+          "call": "resources.earn",
+          "args": {
+            "resource": "gems",
+            "amount": 5,
+            "reason": "match_reward"
+          },
+          "expect": {
+            "accepted": false,
+            "error": "invalid_progression",
+            "event": null
+          }
+        },
+        {
+          "actor": "server",
+          "player_id": "player_1",
+          "action": "call",
+          "call": "resources.earn",
+          "args": {
+            "resource": "gems",
+            "amount": 1.5,
+            "reason": "daily_bonus"
+          },
+          "expect": {
+            "accepted": false,
+            "error": "invalid_amount",
+            "event": null
+          }
+        },
+        {
+          "actor": "server",
+          "player_id": "player_1",
+          "action": "call",
+          "call": "resources.spend",
+          "args": {
+            "resource": "gems",
+            "amount": 10,
+            "reason": "shop_purchase",
+            "progression": "srv_m"
+          },
+          "expect": {
+            "accepted": true,
+            "error": null,
+            "event": {
+              "event_name": "economy_tx",
+              "schema_version": 2,
+              "props": {
+                "direction": "sink",
+                "currency_type": "gems",
+                "amount": 10,
+                "reason": "shop_purchase",
+                "progression_id": "9d2e7c2f-1b8f-4e64-ae1f-4c2a3b7d8e01"
+              },
+              "omitted_props": [
+                "match_id",
+                "count"
+              ]
+            }
           }
         }
       ]

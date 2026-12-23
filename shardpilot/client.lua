@@ -3580,6 +3580,9 @@ function Client:screen_view(screen_name, props)
 	out.previous_screen_name = self.last_screen_name
 	local ok, err = self:track("app.screen_view", out)
 	if not ok then
+		if err == "consent_unknown" then
+			return false, "consent_pending"
+		end
 		return false, err
 	end
 	self.last_screen_name = clean_name
@@ -3602,7 +3605,11 @@ function Client:feature_used(key, props)
 		return self:_record_refusal(props_err)
 	end
 	out.feature_key = clean_key
-	return self:track("app.feature_used", out)
+	local ok, err = self:track("app.feature_used", out)
+	if not ok and err == "consent_unknown" then
+		return false, "consent_pending"
+	end
+	return ok, err
 end
 
 function Client:start_tutorial(tutorial_id, options)

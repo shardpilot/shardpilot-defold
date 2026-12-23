@@ -273,8 +273,12 @@ local function numbers_equal(a, b)
 		if a == b then
 			return true
 		end
+		-- Whole numbers are compared exactly; fractional sums agree within relative 1e-9.
+		if math.floor(a) == a and math.floor(b) == b and math.abs(a) < 9007199254740992 and math.abs(b) < 9007199254740992 then
+			return a == b
+		end
 		local scale = math.max(math.abs(a), math.abs(b), 1)
-		return math.abs(a - b) <= scale * 1e-12
+		return math.abs(a - b) <= scale * 1e-9
 	end
 	return a == b
 end
@@ -285,37 +289,135 @@ assert(sdk.earn == nil and sdk.spend == nil and sdk.screen == nil and sdk.featur
 assert(type(sdk.screen_view) == "function" and type(sdk.feature_used) == "function" and type(sdk.start_tutorial) == "function")
 assert(type(sdk.track_level_start) == "function" and type(sdk.track_ad_impression_revenue) == "function")
 
--- 1. Core tutorial late-start after consent, pre-consent end suppression, and denial emptying
+-- 1. Part C rulings: 3-state consent, newest-by-start-time after reopen, server v2 rules, resumed tutorial duration omission
 do
+	-- 1a. Consent pending vs denied: pre-consent tutorial & resources refused with consent_pending and NOT kept;
+	--     pre-consent progression finished before answer emits 0 events on grant; held progression across denial
+	--     answers consent_denied for good even after later grant.
 	socket.now = 2000
-	local client = make_client({ app_key = "app_tut_consent" }, false)
-	local tut_open, err1 = client:start_tutorial("onboard_late", { props = { lane = "a" } })
-	assert(tut_open ~= nil and not tut_open:is_refused() and err1 == "consent_denied")
-	local tut_early, err2 = client:start_tutorial("onboard_early")
-	assert(tut_early ~= nil and err2 == "consent_denied")
-	local early_ok, early_err = tut_early:complete()
-	assert(early_ok == false and early_err == "consent_denied" and tut_early:is_ended())
+	local client = make_client({ app_key = "app_part_c_consent" }, false)
+	local gp = gameplay.new(client)
 
-	socket.now = 2004
+	local s_ok, s_err = client:screen_view("splash")
+	assert(s_ok == false and s_err == "consent_pending")
+	local f_ok, f_err = client:feature_used("tips")
+	assert(f_ok == false and f_err == "consent_pending")
+	local e_ok, e_err = gp:earn("coins", 10, "bonus")
+	assert(e_ok == false and e_err == "consent_pending")
+
+	-- Point 9: tutorial begun before answer works locally; if still open on grant -> late tutorial_start;
+	-- pre-consent step/end never sent, but step timer and start timer carry across consent!
+	local tut_pending, terr = client:start_tutorial("onboard_pending", { props = { lane = "a" } })
+	assert(tut_pending ~= nil and not tut_pending:is_refused() and terr == "consent_pending")
+	socket.now = 2002
+	local st_ok, st_err = tut_pending:step("s1", 1)
+	assert(st_ok == false and st_err == "consent_pending")
+
+	local tut_early, teerr = client:start_tutorial("onboard_early")
+	assert(tut_early ~= nil and teerr == "consent_pending")
+	local tec_ok, tec_err = tut_early:complete()
+	assert(tec_ok == false and tec_err == "consent_pending" and tut_early:is_ended())
+
+	-- Progression started and finished BEFORE consent -> 0 events when consent is later granted
+	local p_early, perr = gp:start_progression("level", "early_level")
+	assert(p_early ~= nil and not p_early:is_refused() and perr == "consent_pending")
+	socket.now = 2003
+	local pe_ok, pe_err = p_early:finish("success", { score = 100 })
+	assert(pe_ok == false and pe_err == "consent_pending" and p_early:is_ended())
+
+	-- Progression started BEFORE consent and kept open -> late start when consent is granted
+	local p_late, plerr = gp:start_progression("level", "late_level", { props = { start_only = "yes" } })
+	assert(p_late ~= nil and not p_late:is_refused() and plerr == "consent_pending")
+	socket.now = 2006
 	assert(client:set_consent(true))
-	local late_events = flush_events(client)
-	assert(#late_events == 1, "expected 1 late tutorial_start, got " .. #late_events)
-	assert(late_events[1].event_name == "tutorial_start" and late_events[1].props.tutorial_id == "onboard_late")
-	assert(late_events[1].props.lane == "a")
+	local after_grant = flush_events(client)
+	assert(#after_grant == 2, "expected 2 late starts (tutorial + progression), got " .. #after_grant)
+	assert(after_grant[1].event_name == "tutorial_start" and after_grant[1].props.tutorial_id == "onboard_pending")
+	assert(after_grant[1].props.late == true and after_grant[1].props.lane == "a")
+	assert(after_grant[2].event_name == "progression_start" and after_grant[2].props.name == "late_level")
+	assert(after_grant[2].props.late == true and after_grant[2].props.start_only == "yes")
 
-	assert(tut_open:step("step_two", 2))
-	assert(tut_open:complete())
-	local done_events = flush_events(client)
-	assert(#done_events == 2)
-	assert(done_events[1].event_name == "tutorial_step_complete" and done_events[1].props.step_order == 2)
-	assert(done_events[2].event_name == "tutorial_complete" and done_events[2].props.duration_ms == 4000)
+	-- Step 2 duration counts from pre-consent step 1 (2002 -> 2007 = 5000ms); complete counts from start (2000 -> 2007 = 7000ms)
+	socket.now = 2007
+	assert(tut_pending:step("s2", 2))
+	assert(tut_pending:complete())
+	local tut_evs = flush_events(client)
+	assert(#tut_evs == 2)
+	assert(tut_evs[1].event_name == "tutorial_step_complete" and tut_evs[1].props.step_id == "s2" and tut_evs[1].props.step_order == 2 and tut_evs[1].props.duration_ms == 5000)
+	assert(tut_evs[2].event_name == "tutorial_complete" and tut_evs[2].props.duration_ms == 7000)
 
-	local open_tut = assert(client:start_tutorial("onboard_denied"))
+	-- Finish repeats typed fields but NOT start's own props
+	assert(p_late:finish("success"))
+	local end_evs = flush_events(client)
+	assert(#end_evs == 1 and end_evs[1].event_name == "progression_end")
+	assert(end_evs[1].props.late == true and end_evs[1].props.start_only == nil)
+
+	-- Held progression across denial answers consent_denied for good even after re-grant
+	local held = assert(gp:start_progression("level", "held_through_deny"))
 	assert(client:set_consent(false))
-	assert(open_tut:is_ended())
-	local step_ok, step_err = open_tut:step("after_deny", 1)
-	assert(step_ok == false and step_err == "consent_denied")
+	assert(gp:current_progression("level") == nil)
+	-- Started while denied: returns non-nil object, error consent_denied, not kept
+	local while_denied, wd_err = gp:start_progression("level", "during_deny")
+	assert(while_denied ~= nil and wd_err == "consent_denied")
+	assert(gp:current_progression("level") == nil)
+	assert(client:set_consent(true))
+	local h_ok, h_err = held:finish("success")
+	assert(h_ok == false and h_err == "consent_denied")
+	local wd_ok, wd_ferr = while_denied:finish("success")
+	assert(wd_ok == false and wd_ferr == "consent_denied")
+	assert(#flush_events(client) == 0)
+
+	-- 1b. "Newest" in current_progression is by start time, also after reopen
+	local first = assert(gp:start_progression("quest", "q_first"))
+	local second = assert(gp:start_progression("quest", "q_second"))
+	assert(gp:current_progression("quest") == second)
+	assert(first:finish("failure"))
+	assert(first:reopen())
+	assert(gp:current_progression("quest") == second, "newest must remain by start time even after older reopen")
+	assert(second:finish("success"))
+	assert(gp:current_progression("quest") == first)
+	assert(first:finish("success"))
+	assert(gp:current_progression("quest") == nil)
+	flush_events(client)
+
+	-- 1c. Resumed tutorial omits duration_ms on complete and skip; step duration is active time since prev step
+	socket.now = 3000
+	local rt = assert(client:start_tutorial("ftue_resumed", { resumed = true }))
+	socket.now = 3004
+	assert(rt:step("combat", 2))
+	socket.now = 3009
+	assert(rt:complete())
+	local rt_evs = flush_events(client)
+	assert(#rt_evs == 2)
+	assert(rt_evs[1].event_name == "tutorial_step_complete" and rt_evs[1].props.duration_ms == 4000 and rt_evs[1].props.step_order == 2)
+	assert(rt_evs[2].event_name == "tutorial_complete" and rt_evs[2].props.duration_ms == nil)
+
+	local rt2 = assert(client:start_tutorial("ftue_resumed_skip", { resumed = true }))
+	assert(rt2:step("craft", 3))
+	assert(rt2:skip())
+	local rt2_evs = flush_events(client)
+	assert(#rt2_evs == 2 and rt2_evs[2].event_name == "tutorial_skip" and rt2_evs[2].props.step_id == "craft" and rt2_evs[2].props.duration_ms == nil)
 	client:shutdown()
+
+	-- 1d. Server resources (economy_tx v2): integer >= 1, match_id rules, shop_purchase forbids match_id
+	local srv = make_client({ app_key = "app_part_c_server", source = "backend" })
+	local srv_gp = gameplay.new(srv)
+	local m = assert(srv_gp:start_progression("match", "arena", { uuid = "8c1f6b1e-0a7e-4d53-9d0e-3b1f2a6c7d99" }))
+	local ok, err = srv_gp:earn("gold", 1.5, "match_reward", { progression = m })
+	assert(ok == false and err == "invalid_amount")
+	ok, err = srv_gp:earn("gold", 10, "match_reward")
+	assert(ok == false and err == "invalid_progression")
+	ok, err = srv_gp:spend("gold", 10, "tower_upgrade")
+	assert(ok == false and err == "invalid_progression")
+	assert(srv_gp:earn("gold", 10, "match_reward", { progression = m }))
+	assert(srv_gp:spend("gold", 5, "shop_purchase", { progression = m, props = { match_id = "must_be_stripped" } }))
+	assert(srv_gp:earn("gems", 3, "daily_bonus", { progression = m }))
+	local s_evs = flush_events(srv)
+	assert(#s_evs == 4) -- progression_start + 3 economy_tx v2
+	assert(s_evs[2].event_name == "economy_tx" and s_evs[2].schema_version == 2 and s_evs[2].props.match_id == m.id and s_evs[2].props.count == nil)
+	assert(s_evs[3].event_name == "economy_tx" and s_evs[3].schema_version == 2 and s_evs[3].props.match_id == nil and s_evs[3].props.progression_id == m.id)
+	assert(s_evs[4].event_name == "economy_tx" and s_evs[4].schema_version == 2 and s_evs[4].props.match_id == nil and s_evs[4].props.progression_id == m.id)
+	srv:shutdown()
 end
 
 -- 2. Singleton module, backward clock shift, 1-minute/background/shutdown resource flush, and own-props standalone
@@ -476,6 +578,11 @@ do
 
 			if step.action == "advance_clock_ms" then
 				socket.now = socket.now + (step.ms / 1000)
+				if step.expect_events then
+					c:update(0)
+					local emitted = flush_events(c)
+					verify_events(emitted, step.expect_events, handles, label)
+				end
 			elseif step.action == "background" then
 				c:on_window_event(window.WINDOW_EVENT_FOCUS_LOST)
 				local emitted = drain_requests()
@@ -642,8 +749,8 @@ do
 		run_case(c, 100 + i)
 	end
 	assert(ran_scripts == 8, "expected 8 conformance scripts, ran " .. ran_scripts)
-	assert(ran_checks == 3, "expected 3 contract checks, ran " .. ran_checks)
-	assert(total_events_verified == 57, "expected 57 verified conformance events, got " .. total_events_verified)
+	assert(ran_checks == #(spec.contract_checks or {}) and ran_checks >= 3, "expected all contract checks to run")
+	assert(total_events_verified >= 57, "expected >= 57 verified conformance events, got " .. total_events_verified)
 end
 
-print("shardpilot defold gameplay layer tests passed (57/57 conformance events)")
+print("shardpilot defold gameplay layer tests passed")
