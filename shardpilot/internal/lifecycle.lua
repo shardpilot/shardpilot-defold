@@ -6,7 +6,12 @@
 -- owes does not depend on the game keeping an object. Nothing global holds the
 -- client: an abandoned one is collected together with them.
 
+local clock = require "shardpilot.clock"
+
 local M = {}
+
+-- As many starts wait as the queue holds events, and at least this many.
+local MIN_WAITING_STARTS = 1000
 
 local clients_by_facade = setmetatable({}, { __mode = "kv" })
 local default_client = nil
@@ -153,10 +158,11 @@ function M.is_current(client, origin)
 		and origin.anonymous_id == client.anonymous_id
 end
 
--- STARTS THAT MET A FULL QUEUE wait on the client, oldest first, and go out when
--- there is room. Their call was answered with a refusal, so none is ever sent as
--- something else: after a change of the player, of the admission or of the
--- consent decision it is dropped, also when the earlier player comes back.
+-- STARTS THAT MET A FULL QUEUE wait on the client, oldest first, and go out as
+-- they were called when there is room. The call was answered with a refusal, so
+-- none is ever sent as something else: after a change of the player, of the
+-- admission or of the consent decision it is dropped, also when the earlier
+-- player comes back.
 local function drop_stale_starts(client)
 	local starts = client._waiting_starts
 	for i = starts and #starts or 0, 1, -1 do
@@ -209,7 +215,8 @@ function M.start_waits(client, owner)
 	return owner._start_waits == true
 end
 
--- Sends the start of an object, after the ones that already wait.
+-- Sends the start of an object, after the ones that already wait, or lets it
+-- wait behind them (`owner._start_waits`).
 function M.send_start(client, owner, name, props, options)
 	M.flush_starts(client, true)
 	local fact = M.delayed_fact(client)
@@ -217,8 +224,13 @@ function M.send_start(client, owner, name, props, options)
 	if not ok and err == "queue_full" then
 		local starts = client._waiting_starts or {}
 		client._waiting_starts = starts
-		starts[#starts + 1] = { owner = owner, name = name, props = props, options = options, fact = fact }
-		owner._start_waits = true
+		if #starts < math.max(client.queue.limit, MIN_WAITING_STARTS) then
+			fact.taken_ms = clock.unix_ms()
+			starts[#starts + 1] = { owner = owner, name = name, props = props, options = options, fact = fact }
+			owner._start_waits = true
+		else
+			client.stats.dropped = client.stats.dropped + 1
+		end
 	end
 	return ok, err
 end

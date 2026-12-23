@@ -9,9 +9,10 @@
 - A full event queue no longer loses gameplay work. Accepted sums wait for room,
   at most 64 at once (a call that would open a 65th returns
   `false, "queue_full"` and keeps nothing; two sums of one key that together pass
-  `1e308` stay two), and so do the starts of progressions and tutorials. What
-  waits leaves a tenth of the queue to new calls. A refused `finish`, `step`,
-  `complete` or `skip` leaves its object open and unchanged, whatever the reason.
+  `1e308` stay two). The starts of progressions and tutorials wait too, at least
+  1000 of them, and go out with the props and the time of their call. What waits
+  leaves a tenth of the queue to new calls. A refused `finish`, `step`, `complete`
+  or `skip` leaves its object open and unchanged, whatever the reason.
 - A progression that a denial emptied is refused with `consent_denied` when an
   `earn`, a `spend` or a new progression names it, also after a later grant.
 - What waits belongs to the player and the consent answer it was taken under. On

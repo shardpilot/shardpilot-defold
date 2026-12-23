@@ -3632,6 +3632,11 @@ function Client:feature_used(key, props)
 	return ok, err
 end
 
+-- Host props as they are at this moment, for an event that may go out later.
+function Client:_snapshot_props(props)
+	return copy_table(props, "invalid_props")
+end
+
 function Client:start_tutorial(tutorial_id, options)
 	return tutorial.start(self, tutorial_id, options)
 end
@@ -4143,6 +4148,11 @@ function Client:enqueue_event(event_name, props, context, fact, host_event, opti
 	-- Keep the original occurrence distinct from the admission clock. The
 	-- wire timestamp cannot precede a prior event on this session stream.
 	if fact and fact.promotion_ms then now_ms = session_boundary_ms(stream, fact.promotion_ms) end
+	if fact and fact.taken_ms then
+		-- A gameplay start that waited keeps the time of its call. It never looks
+		-- taken later than now, also when the device clock was set back since.
+		now_ms = math.min(now_ms, session_boundary_ms(stream, fact.taken_ms))
+	end
 	local event = {
 		event_id = event_id or id.uuid(),
 		event_name = utf8.repair(event_name),

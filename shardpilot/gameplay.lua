@@ -770,6 +770,9 @@ local function build_progression(bound_target, kind, name, options, restored, pr
 	end
 
 	local start_props, props_err = copy_props(options and options.props or nil)
+	if start_props then
+		start_props, props_err = client:_snapshot_props(start_props)
+	end
 	if not start_props then
 		record_client_refusal(client, props_err)
 		return make_refused_progression(props_err), props_err
@@ -822,7 +825,7 @@ local function build_progression(bound_target, kind, name, options, restored, pr
 
 	start_waits(client, options and options.parent)
 	local ok, err = obj:_send_start()
-	if ok or err == "queue_full" then
+	if ok or obj._start_waits then
 		return obj, err
 	end
 	if err == "consent_unknown" then

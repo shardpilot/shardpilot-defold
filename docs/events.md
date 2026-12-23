@@ -190,11 +190,14 @@ Games can require `shardpilot.gameplay` (verified against
   clock running, and the call can be made again.
 - **Full queue**: accepted sums wait for room and go out when there is some; so
   do the starts of `start_progression()` and `start_tutorial()`, late ones
-  included, whose calls answer `"queue_full"` and give a working object. Whatever
-  names that object (its end, a step, a resource call, a child) follows its
-  start. What waits leaves a tenth of the queue to new calls, so it does not keep
-  the end of another round out. While the queue is full, a frame builds nothing
-  for what waits.
+  included, whose calls answer `"queue_full"` and give a working object. A start
+  goes out as it was called, with those props and that time (a late one with the
+  time of the consent answer), and whatever names its object (an end, a step, a
+  resource call, a child) follows it. As many
+  starts wait as the queue holds events, and at least 1000; one past that gives an
+  object that refuses. What waits leaves a tenth of the queue to new calls, so it
+  does not keep the end of another round out. While the queue is full, a frame
+  builds nothing for what waits.
 - **Another player or a new answer**: before `identify()`,
   `set_anonymous_id()` or `set_consent(true)` takes effect, the SDK sends what
   the queue has room for. A start that still waits is then dropped, counted once

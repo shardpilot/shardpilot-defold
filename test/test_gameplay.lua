@@ -1044,6 +1044,17 @@ do
 		return saved_events()
 	end
 
+	local function new_declaration()
+		local file = assert(io.open("test/golden/advisory-non-objection.publishable.v1.json", "rb"))
+		local golden = decode_json(decode_json(file:read("*a")).golden.request)
+		file:close()
+		local declaration = {}
+		for _, k in ipairs({ "advisory", "age_evidence_class", "attestation", "notice_version", "notice_locale", "policy_version" }) do
+			declaration[k] = golden[k]
+		end
+		return declaration
+	end
+
 	local function refuses(expected, ok, err)
 		assert(ok == false and err == expected, "expected " .. expected .. ", got " .. tostring(ok) .. "/" .. tostring(err))
 	end
@@ -1078,13 +1089,7 @@ do
 	-- ends it with all it admitted. A grant is a new answer, so the starts go, but an
 	-- accepted sum outlives it, still marked as what it was.
 	for _, ending in ipairs({ "another_user", "another_declaration", "grant" }) do
-		local file = assert(io.open("test/golden/advisory-non-objection.publishable.v1.json", "rb"))
-		local golden = decode_json(decode_json(file:read("*a")).golden.request)
-		file:close()
-		local declaration = {}
-		for _, k in ipairs({ "advisory", "age_evidence_class", "attestation", "notice_version", "notice_locale", "policy_version" }) do
-			declaration[k] = golden[k]
-		end
+		local declaration = new_declaration()
 		local c, gp, internal = new_client("app_declared_" .. ending, nil, false)
 		local saved_http = http.request
 		http.request = function() end -- the service has not answered yet
@@ -1133,6 +1138,93 @@ do
 		assert(#evs == (label == "its_own_end" and 2 or 1), label .. ": got " .. #evs)
 		assert(evs[1].event_name == "progression_start" and evs[1].user_id == "user-a")
 		c:shutdown()
+	end
+
+	-- A start that waited goes out as it was called, with those props and that time. A late
+	-- one has the props of its call and the time of the answer.
+	local iso = require("shardpilot.clock").iso_utc
+	for _, answered in ipairs({ true, false }) do
+		local c, gp = new_client("app_as_it_was_called_" .. tostring(answered), nil, answered)
+		if answered then
+			fill(c)
+		end
+		local team, called = { name = "red" }, socket.now
+		gp:start_progression("match", "arena", { props = { team = team } })
+		c:start_tutorial("arena", { props = { team = team } })
+		team.name = "blue"
+		socket.now = socket.now + 30
+		if not answered then
+			assert(c:set_consent(true))
+			called = socket.now
+		end
+		socket.now = socket.now + 30
+		local evs = deliver(c)
+		assert(#evs == 2)
+		for _, ev in ipairs(evs) do
+			assert(ev.props.team.name == "red", ev.event_name .. ": the props of the call, not " .. ev.props.team.name)
+			assert(ev.event_ts == iso(called * 1000), ev.event_name .. ": called " .. iso(called * 1000) .. ", sent with " .. ev.event_ts)
+		end
+		c:shutdown()
+	end
+
+	-- That time is never before an event that went ahead, never later than now, and never in
+	-- the second of the declaration that admits it.
+	for _, case in ipairs({ "an_event_went_ahead", "clock_set_back", "declaration" }) do
+		local c, gp = new_client("app_time_after_" .. case, nil, case ~= "declaration")
+		local saved_http, sent, back = http.request, {}, 0
+		http.request = function(url, method, callback, headers, body)
+			local events = decode_json(body).events
+			for _, ev in ipairs(events or {}) do
+				sent[ev.event_name] = ev
+			end
+			callback(nil, nil, { status = 200, response = events and '{"accepted":1}'
+				or '{"recorded":true,"admission_basis":"advisory_non_objection","replayed":false}' })
+		end
+		if case == "declaration" then
+			assert(c:record_non_objection(new_declaration(), function() end))
+		end
+		fill(c)
+		local _, p_err = gp:start_progression("match", "arena")
+		assert(p_err == "queue_full")
+		local expected = socket.now + (case == "declaration" and 1 or 0)
+		if case == "an_event_went_ahead" then
+			socket.now = socket.now + 10
+			assert(c:flush(10) and c:track("ahead"))
+			expected = socket.now
+		elseif case == "clock_set_back" then
+			back = 3600
+			socket.now = socket.now - back
+			expected = socket.now
+		end
+		if case ~= "clock_set_back" then
+			socket.now = socket.now + 10
+		end
+		assert(c:flush(10))
+		c:update(0)
+		assert(c:flush(10))
+		http.request = saved_http
+		local ts = sent.progression_start and sent.progression_start.event_ts
+		assert(ts == iso(expected * 1000), case .. ": expected " .. iso(expected * 1000) .. ", got " .. tostring(ts))
+		socket.now = socket.now + back
+		c:shutdown()
+	end
+
+	-- As many starts wait as the queue holds events, and at least 1000. One past that is
+	-- refused, counted, and leaves nothing open.
+	do
+		local c, gp, internal = new_client("app_waiting_is_bounded")
+		fill(c)
+		for i = 1, 1000 do
+			local _, p_err = gp:start_progression("wave", "wave_" .. i)
+			assert(p_err == "queue_full")
+		end
+		local dropped = c:snapshot().dropped
+		local p, p_err = gp:start_progression("wave", "one_too_many")
+		local t, t_err = c:start_tutorial("one_too_many")
+		assert(p_err == "queue_full" and p:is_refused() and gp:current_progression("wave", "one_too_many") == nil)
+		assert(t_err == "queue_full" and t:is_refused())
+		assert(#internal._waiting_starts == 1000 and c:snapshot().dropped == dropped + 2)
+		assert(c:set_consent(false) and c:shutdown())
 	end
 
 	-- Accepted sums outlive a change of the player, each for its own one.
