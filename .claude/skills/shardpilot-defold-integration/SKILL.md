@@ -930,7 +930,8 @@ bugs.
   `init()` and returns `false` for unknown names on older and newer SDKs
   alike. Keys today: `"consent_receipt_outbox"`,
   `"consent_state_denied_forced_minor"`,
-  `"experiments_assignment"`, `"experiments_age_band"`, `"event_schema_version"`
+  `"experiments_assignment"`, `"experiments_age_band"`, `"event_schema_version"`,
+  `"game_standard_v1"`
   (`track(name, props, context, { schema_version = n })`, n an integer
   1..65535; anything else answers `schema_version_invalid`).
   `"schema_revision_declaration"` returns `false`. Gate new call shapes on it — including the
@@ -964,11 +965,74 @@ the persisted state stays denied until the purge lands — so retry
 
 ## Sending analytics events
 
+### Standard game calls (start with the round pair)
+
+Use the standard game calls for rounds, tutorials, screens, currency, features,
+and ad revenue so every game emits the same canonical wire shapes. Use
+`shardpilot.track()` only for game-specific events in your event plan.
+
+<!-- doc-region: none -- standard game calls, outside the quick-start policy flow -->
+```lua
+-- 1. Round pair: kind = "level" | "run" | "match"
+shardpilot.round_started("level", "world_1_level_3", 1, "campaign")
+shardpilot.round_ended("won", 1450)                        -- result = "won" | "lost" | "left"
+
+shardpilot.round_started("run", nil, 1, "endless")         -- defaults stage to "run"
+shardpilot.round_ended("lost", 5000)                       -- defaults fail_reason to "run_over"
+
+shardpilot.round_started("match", "arena_north", nil, "ranked", { match_id = "m_1" })
+shardpilot.round_ended("won", 3200, nil, { placement = 1 })
+
+-- 2. First steps (tutorial)
+shardpilot.tutorial_started("onboarding_v1")
+shardpilot.tutorial_step("onboarding_v1", "move_camera", 1)
+shardpilot.tutorial_finished("onboarding_v1")
+
+-- 3. Screen (emits app.screen_view v1 with previous_screen_name)
+shardpilot.screen("shop")
+
+-- 4. Currency (emits economy_tx v2; attaches match_id while a match is open)
+shardpilot.currency_earned("gold", 150, "match_reward", 1150)
+shardpilot.currency_spent("gems", 25, "shop_purchase")
+
+-- 5. Feature (emits app.feature_used v1)
+shardpilot.feature("daily_spin")
+
+-- 6. Ad revenue (emits ad_impression_revenue v1)
+shardpilot.track_ad_impression_revenue("imp_1", "applovin", 12500, "USD", "exact", "rewarded_main", "rewarded", "double_coins")
+```
+
+- **Round lifecycle and timing**: `round_started` remembers the open round and
+  measures foreground duration automatically (excluding background time reported
+  through `on_window_event`); pass `{ duration_ms = ... }` in `round_ended` to
+  override. `level` and `run` emit `level_start` v1, `level_complete` v1, and
+  `level_fail` v1 (`lost` defaults `fail_reason` to `"lost"` for levels and
+  `"run_over"` for runs; `left` emits `fail_reason = "quit"` with optional
+  `reason_detail`; a `run` refuses `"won"` with `invalid_round_result`). `match`
+  emits `match_start` v1 (generating a UUID `match_id` if omitted) and
+  `match_end` v2 (`elimination_reason` is `"victory"`, `"defeat"`, or
+  `"voluntary_quit"`; `quit_flag` is `true` only for `"left"`). Ending with no
+  open round returns `false, "round_not_started"` and sends nothing; starting
+  while one is open begins the new round, leaves the previous round unended, and
+  returns `true, nil, "previous_round_open"`.
+- **Ownership boundaries**: one side reports a match (your server when you have
+  one, else the client); either server or client reports currency, never both;
+  **purchases** are reported only by a server SDK (`purchase` v1) or through a
+  connected store — this client SDK has no purchase call. Crashes go through
+  `shardpilot.crash`.
+- **Tutorials and screens**: `tutorial_step` measures foreground `duration_ms`
+  since the prior step (or `tutorial_started`), and `tutorial_finished` measures
+  total foreground `duration_ms` since `tutorial_started`. `screen(name)` emits
+  `app.screen_view` v1 with `screen_name` and `previous_screen_name` (omitted on
+  the first screen) and never emits `mobile_screen_view`.
+
+### General tracking and legacy level verbs
+
 <!-- doc-region: none -- the consent API surface, listed call by call -->
 ```lua
 shardpilot.set_consent(true)                    -- prerequisite: nothing flows before this
 shardpilot.session_start()                      -- emits app.session_started
-shardpilot.screen_view("menu")                  -- emits app.screen_view
+shardpilot.screen("menu")                       -- emits app.screen_view with previous_screen_name
 shardpilot.track("play_cta_click", { cta_source = "main_menu" })
 shardpilot.observe_ping_ms(42)                  -- feeds network_summary
 ```

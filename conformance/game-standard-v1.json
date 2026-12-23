@@ -1,0 +1,1087 @@
+{
+  "schema_version": 1,
+  "standard": "game-standard-v1",
+  "description": "Canonical conformance table for ShardPilot Standard Calls v1 across Unity, Defold, Godot, Unreal, and Go SDKs. Every SDK copies this file verbatim and verifies every applicable case against the exact event_name, schema_version, props, omitted_props, and status/error/warning codes.",
+  "naming": {
+    "snake_case": {
+      "sdks": ["defold", "godot"],
+      "calls": {
+        "round_started": "round_started",
+        "round_ended": "round_ended",
+        "tutorial_started": "tutorial_started",
+        "tutorial_step": "tutorial_step",
+        "tutorial_finished": "tutorial_finished",
+        "screen": "screen",
+        "currency_earned": "currency_earned",
+        "currency_spent": "currency_spent",
+        "feature": "feature",
+        "ad_impression_revenue": "track_ad_impression_revenue",
+        "purchase": null
+      }
+    },
+    "pascal_case_client": {
+      "sdks": ["unity", "unreal"],
+      "calls": {
+        "round_started": "RoundStarted",
+        "round_ended": "RoundEnded",
+        "tutorial_started": "TutorialStarted",
+        "tutorial_step": "TutorialStep",
+        "tutorial_finished": "TutorialFinished",
+        "screen": "Screen",
+        "currency_earned": "CurrencyEarned",
+        "currency_spent": "CurrencySpent",
+        "feature": "Feature",
+        "ad_impression_revenue": "TrackAdImpressionRevenue",
+        "purchase": null
+      }
+    },
+    "pascal_case_server": {
+      "sdks": ["go"],
+      "calls": {
+        "round_started": "RoundStarted",
+        "round_ended": "RoundEnded",
+        "tutorial_started": "TutorialStarted",
+        "tutorial_step": "TutorialStep",
+        "tutorial_finished": "TutorialFinished",
+        "screen": null,
+        "currency_earned": "CurrencyEarned",
+        "currency_spent": "CurrencySpent",
+        "feature": "Feature",
+        "ad_impression_revenue": null,
+        "purchase": "Purchase"
+      }
+    }
+  },
+  "rules": {
+    "round_kinds": ["level", "run", "match"],
+    "round_results": ["won", "lost", "left"],
+    "duration_measurement": "The SDK tracks elapsed foreground milliseconds for open rounds and tutorials, excluding time spent while the application is backgrounded/paused. When a caller supplies an explicit duration_ms, that value is used instead.",
+    "run_defaults": {
+      "default_stage": "run",
+      "default_lost_reason": "run_over",
+      "allows_won": false
+    },
+    "level_defaults": {
+      "default_attempt": 1,
+      "default_lost_reason": "lost",
+      "left_fail_reason": "quit"
+    },
+    "match_mapping": {
+      "won": { "elimination_reason": "victory", "quit_flag": false },
+      "lost": { "elimination_reason": "defeat", "quit_flag": false },
+      "left": { "elimination_reason": "voluntary_quit", "quit_flag": true }
+    },
+    "match_reporting": "One side reports a match: the server where there is one, otherwise the client.",
+    "currency_reporting": "Either the server or the client reports economy_tx, never both. While a match round is open on the client, currency_earned and currency_spent automatically attach match_id.",
+    "screen_views": "The ready screen call emits app.screen_view v1 only. mobile_screen_view is never emitted.",
+    "purchase_boundary": "Only a server SDK exposes Purchase (purchase v1). Client SDKs have no purchase call; a game without a server connects its store.",
+    "legacy_level_calls": "Existing TrackLevelStart / TrackLevelComplete / TrackLevelFail (and snake_case equivalents) remain available and emit the same level_start / level_complete / level_fail wire events.",
+    "error_codes": {
+      "round_not_started": "round_ended called with no open round; refused and nothing is sent.",
+      "previous_round_open": "round_started called while a previous round is still open; the new round starts and emits its start event, the previous round stays without an end, and the call reports warning previous_round_open.",
+      "invalid_round_kind": "round_started called with a kind outside level, run, match.",
+      "invalid_round_result": "round_ended called with a result outside won, lost, left, or with won on a run.",
+      "invalid_stage": "round_started called for level with an empty or whitespace stage.",
+      "invalid_attempt": "attempt outside 1..65535.",
+      "invalid_duration": "explicit duration_ms outside 0..4294967295.",
+      "invalid_score": "score outside 0..4294967295.",
+      "invalid_placement": "placement outside 1..65535.",
+      "invalid_tutorial_id": "tutorial_id is empty or whitespace.",
+      "invalid_step_id": "step_id is empty or whitespace.",
+      "invalid_step_order": "step_order outside 1..65535.",
+      "invalid_screen_name": "screen name is empty or whitespace.",
+      "invalid_currency": "currency is empty or whitespace.",
+      "invalid_amount": "currency amount is less than 1, or purchase amount is negative or non-finite.",
+      "invalid_reason": "currency reason is empty or whitespace.",
+      "invalid_balance_after": "balance_after is negative.",
+      "invalid_feature_key": "feature key is empty or whitespace.",
+      "invalid_product": "purchase product is empty or whitespace.",
+      "invalid_quantity": "purchase quantity is less than 1.",
+      "invalid_transaction_id": "purchase transaction_id is empty or whitespace."
+    }
+  },
+  "sequences": [
+    {
+      "id": "round.level.won_with_pause_exclusion",
+      "surface": "all",
+      "description": "Level round started with default attempt=1 and mode, paused in background for 5000ms, then won with score; background time is excluded from duration_ms.",
+      "steps": [
+        {
+          "action": "call",
+          "call": "round_started",
+          "args": {
+            "kind": "level",
+            "stage": "world_1_level_3",
+            "mode": "campaign"
+          },
+          "expect": {
+            "accepted": true,
+            "warning": null,
+            "error": null,
+            "event": {
+              "event_name": "level_start",
+              "schema_version": 1,
+              "props": {
+                "level_id": "world_1_level_3",
+                "attempt": 1,
+                "mode": "campaign",
+                "round_kind": "level"
+              },
+              "omitted_props": ["duration_ms", "score", "fail_reason"]
+            }
+          }
+        },
+        { "action": "advance_clock_ms", "ms": 4200 },
+        { "action": "background" },
+        { "action": "advance_clock_ms", "ms": 5000 },
+        { "action": "foreground" },
+        { "action": "advance_clock_ms", "ms": 1800 },
+        {
+          "action": "call",
+          "call": "round_ended",
+          "args": {
+            "result": "won",
+            "score": 1450
+          },
+          "expect": {
+            "accepted": true,
+            "warning": null,
+            "error": null,
+            "event": {
+              "event_name": "level_complete",
+              "schema_version": 1,
+              "props": {
+                "level_id": "world_1_level_3",
+                "attempt": 1,
+                "mode": "campaign",
+                "round_kind": "level",
+                "duration_ms": 6000,
+                "score": 1450
+              },
+              "omitted_props": ["fail_reason", "reason_detail"]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "round.level.lost_default_reason_and_explicit_duration",
+      "surface": "all",
+      "description": "Level round with explicit attempt=2 and no mode ends lost with no reason; fail_reason defaults to \"lost\" and explicit duration_ms overrides the clock.",
+      "steps": [
+        {
+          "action": "call",
+          "call": "round_started",
+          "args": {
+            "kind": "level",
+            "stage": "level_7",
+            "attempt": 2
+          },
+          "expect": {
+            "accepted": true,
+            "warning": null,
+            "error": null,
+            "event": {
+              "event_name": "level_start",
+              "schema_version": 1,
+              "props": {
+                "level_id": "level_7",
+                "attempt": 2,
+                "round_kind": "level"
+              },
+              "omitted_props": ["mode"]
+            }
+          }
+        },
+        { "action": "advance_clock_ms", "ms": 9000 },
+        {
+          "action": "call",
+          "call": "round_ended",
+          "args": {
+            "result": "lost",
+            "duration_ms": 7500
+          },
+          "expect": {
+            "accepted": true,
+            "warning": null,
+            "error": null,
+            "event": {
+              "event_name": "level_fail",
+              "schema_version": 1,
+              "props": {
+                "level_id": "level_7",
+                "attempt": 2,
+                "round_kind": "level",
+                "duration_ms": 7500,
+                "fail_reason": "lost"
+              },
+              "omitted_props": ["mode", "score", "reason_detail"]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "round.level.lost_custom_reason_and_score",
+      "surface": "all",
+      "description": "Level round lost with explicit reason and score sends fail_reason=reason and score.",
+      "steps": [
+        {
+          "action": "call",
+          "call": "round_started",
+          "args": {
+            "kind": "level",
+            "stage": "boss_2",
+            "attempt": 3
+          },
+          "expect": {
+            "accepted": true,
+            "warning": null,
+            "error": null,
+            "event": {
+              "event_name": "level_start",
+              "schema_version": 1,
+              "props": {
+                "level_id": "boss_2",
+                "attempt": 3,
+                "round_kind": "level"
+              },
+              "omitted_props": ["mode"]
+            }
+          }
+        },
+        { "action": "advance_clock_ms", "ms": 3100 },
+        {
+          "action": "call",
+          "call": "round_ended",
+          "args": {
+            "result": "lost",
+            "score": 820,
+            "reason": "out_of_moves"
+          },
+          "expect": {
+            "accepted": true,
+            "warning": null,
+            "error": null,
+            "event": {
+              "event_name": "level_fail",
+              "schema_version": 1,
+              "props": {
+                "level_id": "boss_2",
+                "attempt": 3,
+                "round_kind": "level",
+                "duration_ms": 3100,
+                "score": 820,
+                "fail_reason": "out_of_moves"
+              },
+              "omitted_props": ["mode", "reason_detail"]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "round.level.left_with_and_without_reason_detail",
+      "surface": "all",
+      "description": "Level round left emits level_fail with fail_reason=\"quit\"; reason_detail is included only when reason is given.",
+      "steps": [
+        {
+          "action": "call",
+          "call": "round_started",
+          "args": {
+            "kind": "level",
+            "stage": "level_4"
+          },
+          "expect": {
+            "accepted": true,
+            "warning": null,
+            "error": null,
+            "event": {
+              "event_name": "level_start",
+              "schema_version": 1,
+              "props": {
+                "level_id": "level_4",
+                "attempt": 1,
+                "round_kind": "level"
+              },
+              "omitted_props": ["mode"]
+            }
+          }
+        },
+        { "action": "advance_clock_ms", "ms": 1500 },
+        {
+          "action": "call",
+          "call": "round_ended",
+          "args": {
+            "result": "left",
+            "reason": "pause_menu_exit"
+          },
+          "expect": {
+            "accepted": true,
+            "warning": null,
+            "error": null,
+            "event": {
+              "event_name": "level_fail",
+              "schema_version": 1,
+              "props": {
+                "level_id": "level_4",
+                "attempt": 1,
+                "round_kind": "level",
+                "duration_ms": 1500,
+                "fail_reason": "quit",
+                "reason_detail": "pause_menu_exit"
+              },
+              "omitted_props": ["mode", "score"]
+            }
+          }
+        },
+        {
+          "action": "call",
+          "call": "round_started",
+          "args": {
+            "kind": "level",
+            "stage": "level_5"
+          },
+          "expect": {
+            "accepted": true,
+            "warning": null,
+            "error": null,
+            "event": {
+              "event_name": "level_start",
+              "schema_version": 1,
+              "props": {
+                "level_id": "level_5",
+                "attempt": 1,
+                "round_kind": "level"
+              },
+              "omitted_props": ["mode"]
+            }
+          }
+        },
+        { "action": "advance_clock_ms", "ms": 900 },
+        {
+          "action": "call",
+          "call": "round_ended",
+          "args": {
+            "result": "left"
+          },
+          "expect": {
+            "accepted": true,
+            "warning": null,
+            "error": null,
+            "event": {
+              "event_name": "level_fail",
+              "schema_version": 1,
+              "props": {
+                "level_id": "level_5",
+                "attempt": 1,
+                "round_kind": "level",
+                "duration_ms": 900,
+                "fail_reason": "quit"
+              },
+              "omitted_props": ["mode", "score", "reason_detail"]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "round.run.defaults_and_no_win",
+      "surface": "all",
+      "description": "Run defaults stage to \"run\" when omitted, refuses result=\"won\" with invalid_round_result, and ends lost with default fail_reason=\"run_over\".",
+      "steps": [
+        {
+          "action": "call",
+          "call": "round_started",
+          "args": {
+            "kind": "run",
+            "mode": "endless"
+          },
+          "expect": {
+            "accepted": true,
+            "warning": null,
+            "error": null,
+            "event": {
+              "event_name": "level_start",
+              "schema_version": 1,
+              "props": {
+                "level_id": "run",
+                "attempt": 1,
+                "mode": "endless",
+                "round_kind": "run"
+              },
+              "omitted_props": []
+            }
+          }
+        },
+        { "action": "advance_clock_ms", "ms": 12000 },
+        {
+          "action": "call",
+          "call": "round_ended",
+          "args": {
+            "result": "won",
+            "score": 5000
+          },
+          "expect": {
+            "accepted": false,
+            "warning": null,
+            "error": "invalid_round_result",
+            "event": null
+          }
+        },
+        {
+          "action": "call",
+          "call": "round_ended",
+          "args": {
+            "result": "lost",
+            "score": 5000
+          },
+          "expect": {
+            "accepted": true,
+            "warning": null,
+            "error": null,
+            "event": {
+              "event_name": "level_fail",
+              "schema_version": 1,
+              "props": {
+                "level_id": "run",
+                "attempt": 1,
+                "mode": "endless",
+                "round_kind": "run",
+                "duration_ms": 12000,
+                "score": 5000,
+                "fail_reason": "run_over"
+              },
+              "omitted_props": ["reason_detail"]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "round.match.lifecycle_and_currency_correlation",
+      "surface": "all",
+      "description": "Match round emits match_start v1, correlates currency_earned/currency_spent with its match_id while open, and emits match_end v2 with elimination_reason and quit_flag.",
+      "steps": [
+        {
+          "action": "call",
+          "call": "round_started",
+          "args": {
+            "kind": "match",
+            "stage": "arena_north",
+            "mode": "ranked_2v2",
+            "match_id": "m_0195c000-0000-7000-8000-000000000001"
+          },
+          "expect": {
+            "accepted": true,
+            "warning": null,
+            "error": null,
+            "event": {
+              "event_name": "match_start",
+              "schema_version": 1,
+              "props": {
+                "match_id": "m_0195c000-0000-7000-8000-000000000001",
+                "game_type": "ranked_2v2",
+                "stage": "arena_north"
+              },
+              "omitted_props": ["level_id", "attempt", "round_kind"]
+            }
+          }
+        },
+        { "action": "advance_clock_ms", "ms": 25000 },
+        {
+          "action": "call",
+          "call": "currency_earned",
+          "args": {
+            "currency": "gold",
+            "amount": 150,
+            "reason": "match_reward",
+            "balance_after": 1150
+          },
+          "expect": {
+            "accepted": true,
+            "warning": null,
+            "error": null,
+            "event": {
+              "event_name": "economy_tx",
+              "schema_version": 2,
+              "props": {
+                "direction": "source",
+                "currency_type": "gold",
+                "amount": 150,
+                "reason": "match_reward",
+                "balance_after": 1150,
+                "match_id": "m_0195c000-0000-7000-8000-000000000001"
+              },
+              "omitted_props": []
+            }
+          }
+        },
+        { "action": "advance_clock_ms", "ms": 5000 },
+        {
+          "action": "call",
+          "call": "round_ended",
+          "args": {
+            "result": "won",
+            "score": 3200,
+            "placement": 1
+          },
+          "expect": {
+            "accepted": true,
+            "warning": null,
+            "error": null,
+            "event": {
+              "event_name": "match_end",
+              "schema_version": 2,
+              "props": {
+                "match_id": "m_0195c000-0000-7000-8000-000000000001",
+                "elimination_reason": "victory",
+                "quit_flag": false,
+                "survival_time_ms": 30000,
+                "score": 3200,
+                "placement": 1
+              },
+              "omitted_props": ["level_id", "fail_reason", "duration_ms"]
+            }
+          }
+        },
+        {
+          "action": "call",
+          "call": "currency_spent",
+          "args": {
+            "currency": "gems",
+            "amount": 25,
+            "reason": "shop_purchase"
+          },
+          "expect": {
+            "accepted": true,
+            "warning": null,
+            "error": null,
+            "event": {
+              "event_name": "economy_tx",
+              "schema_version": 2,
+              "props": {
+                "direction": "sink",
+                "currency_type": "gems",
+                "amount": 25,
+                "reason": "shop_purchase"
+              },
+              "omitted_props": ["balance_after", "match_id"]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "round.match.auto_id_and_left_quit_flag",
+      "surface": "all",
+      "description": "Match started without match_id generates a non-empty UUID; ending with left sets elimination_reason=\"voluntary_quit\" and quit_flag=true.",
+      "steps": [
+        {
+          "action": "call",
+          "call": "round_started",
+          "args": {
+            "kind": "match"
+          },
+          "expect": {
+            "accepted": true,
+            "warning": null,
+            "error": null,
+            "event": {
+              "event_name": "match_start",
+              "schema_version": 1,
+              "props": {},
+              "generated_props": {
+                "match_id": "non_empty_uuid"
+              },
+              "omitted_props": ["game_type", "stage"]
+            }
+          }
+        },
+        { "action": "advance_clock_ms", "ms": 4000 },
+        {
+          "action": "call",
+          "call": "round_ended",
+          "args": {
+            "result": "left"
+          },
+          "expect": {
+            "accepted": true,
+            "warning": null,
+            "error": null,
+            "event": {
+              "event_name": "match_end",
+              "schema_version": 2,
+              "props": {
+                "elimination_reason": "voluntary_quit",
+                "quit_flag": true,
+                "survival_time_ms": 4000
+              },
+              "same_as_previous_step_props": ["match_id"],
+              "omitted_props": ["score", "placement"]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "round.match.lost_elimination_reason",
+      "surface": "all",
+      "description": "Match ended with lost sets elimination_reason=\"defeat\" and quit_flag=false.",
+      "steps": [
+        {
+          "action": "call",
+          "call": "round_started",
+          "args": {
+            "kind": "match",
+            "match_id": "m_0195c000-0000-7000-8000-000000000002"
+          },
+          "expect": {
+            "accepted": true,
+            "warning": null,
+            "error": null,
+            "event": {
+              "event_name": "match_start",
+              "schema_version": 1,
+              "props": {
+                "match_id": "m_0195c000-0000-7000-8000-000000000002"
+              },
+              "omitted_props": ["game_type", "stage"]
+            }
+          }
+        },
+        { "action": "advance_clock_ms", "ms": 8800 },
+        {
+          "action": "call",
+          "call": "round_ended",
+          "args": {
+            "result": "lost",
+            "placement": 4
+          },
+          "expect": {
+            "accepted": true,
+            "warning": null,
+            "error": null,
+            "event": {
+              "event_name": "match_end",
+              "schema_version": 2,
+              "props": {
+                "match_id": "m_0195c000-0000-7000-8000-000000000002",
+                "elimination_reason": "defeat",
+                "quit_flag": false,
+                "survival_time_ms": 8800,
+                "placement": 4
+              },
+              "omitted_props": ["score"]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "round.guards.end_without_start_and_double_start",
+      "surface": "all",
+      "description": "round_ended without an open round refuses with round_not_started and emits nothing; a second round_started while one is open starts the new round, emits its start event, leaves the previous round unended, and reports warning previous_round_open.",
+      "steps": [
+        {
+          "action": "call",
+          "call": "round_ended",
+          "args": {
+            "result": "won"
+          },
+          "expect": {
+            "accepted": false,
+            "warning": null,
+            "error": "round_not_started",
+            "event": null
+          }
+        },
+        {
+          "action": "call",
+          "call": "round_started",
+          "args": {
+            "kind": "level",
+            "stage": "level_1"
+          },
+          "expect": {
+            "accepted": true,
+            "warning": null,
+            "error": null,
+            "event": {
+              "event_name": "level_start",
+              "schema_version": 1,
+              "props": {
+                "level_id": "level_1",
+                "attempt": 1,
+                "round_kind": "level"
+              },
+              "omitted_props": ["mode"]
+            }
+          }
+        },
+        { "action": "advance_clock_ms", "ms": 2000 },
+        {
+          "action": "call",
+          "call": "round_started",
+          "args": {
+            "kind": "level",
+            "stage": "level_2"
+          },
+          "expect": {
+            "accepted": true,
+            "warning": "previous_round_open",
+            "error": null,
+            "event": {
+              "event_name": "level_start",
+              "schema_version": 1,
+              "props": {
+                "level_id": "level_2",
+                "attempt": 1,
+                "round_kind": "level"
+              },
+              "omitted_props": ["mode"]
+            }
+          }
+        },
+        { "action": "advance_clock_ms", "ms": 1500 },
+        {
+          "action": "call",
+          "call": "round_ended",
+          "args": {
+            "result": "won"
+          },
+          "expect": {
+            "accepted": true,
+            "warning": null,
+            "error": null,
+            "event": {
+              "event_name": "level_complete",
+              "schema_version": 1,
+              "props": {
+                "level_id": "level_2",
+                "attempt": 1,
+                "round_kind": "level",
+                "duration_ms": 1500
+              },
+              "omitted_props": ["mode", "score"]
+            }
+          }
+        },
+        {
+          "action": "call",
+          "call": "round_ended",
+          "args": {
+            "result": "lost"
+          },
+          "expect": {
+            "accepted": false,
+            "warning": null,
+            "error": "round_not_started",
+            "event": null
+          }
+        }
+      ]
+    },
+    {
+      "id": "tutorial.lifecycle_with_pause_exclusion",
+      "surface": "all",
+      "description": "tutorial_started -> tutorial_step (measuring duration_ms since prior step, excluding background) -> tutorial_finished (measuring total foreground duration_ms since start).",
+      "steps": [
+        {
+          "action": "call",
+          "call": "tutorial_started",
+          "args": {
+            "id": "onboarding_v1"
+          },
+          "expect": {
+            "accepted": true,
+            "warning": null,
+            "error": null,
+            "event": {
+              "event_name": "tutorial_start",
+              "schema_version": 1,
+              "props": {
+                "tutorial_id": "onboarding_v1"
+              },
+              "omitted_props": ["duration_ms"]
+            }
+          }
+        },
+        { "action": "advance_clock_ms", "ms": 1200 },
+        { "action": "background" },
+        { "action": "advance_clock_ms", "ms": 3000 },
+        { "action": "foreground" },
+        { "action": "advance_clock_ms", "ms": 800 },
+        {
+          "action": "call",
+          "call": "tutorial_step",
+          "args": {
+            "id": "onboarding_v1",
+            "step": "move_camera",
+            "order": 1
+          },
+          "expect": {
+            "accepted": true,
+            "warning": null,
+            "error": null,
+            "event": {
+              "event_name": "tutorial_step_complete",
+              "schema_version": 1,
+              "props": {
+                "tutorial_id": "onboarding_v1",
+                "step_id": "move_camera",
+                "step_order": 1,
+                "duration_ms": 2000
+              },
+              "omitted_props": []
+            }
+          }
+        },
+        { "action": "advance_clock_ms", "ms": 3500 },
+        {
+          "action": "call",
+          "call": "tutorial_step",
+          "args": {
+            "id": "onboarding_v1",
+            "step": "first_battle",
+            "order": 2
+          },
+          "expect": {
+            "accepted": true,
+            "warning": null,
+            "error": null,
+            "event": {
+              "event_name": "tutorial_step_complete",
+              "schema_version": 1,
+              "props": {
+                "tutorial_id": "onboarding_v1",
+                "step_id": "first_battle",
+                "step_order": 2,
+                "duration_ms": 3500
+              },
+              "omitted_props": []
+            }
+          }
+        },
+        { "action": "advance_clock_ms", "ms": 1500 },
+        {
+          "action": "call",
+          "call": "tutorial_finished",
+          "args": {
+            "id": "onboarding_v1"
+          },
+          "expect": {
+            "accepted": true,
+            "warning": null,
+            "error": null,
+            "event": {
+              "event_name": "tutorial_complete",
+              "schema_version": 1,
+              "props": {
+                "tutorial_id": "onboarding_v1",
+                "duration_ms": 7000
+              },
+              "omitted_props": []
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "screen.tracks_previous_and_never_emits_mobile_screen_view",
+      "surface": "client",
+      "description": "screen(name) emits app.screen_view v1 with previous_screen_name omitted on first call and set to the prior screen on subsequent calls; mobile_screen_view is never emitted.",
+      "steps": [
+        {
+          "action": "call",
+          "call": "screen",
+          "args": {
+            "name": "home"
+          },
+          "expect": {
+            "accepted": true,
+            "warning": null,
+            "error": null,
+            "event": {
+              "event_name": "app.screen_view",
+              "schema_version": 1,
+              "props": {
+                "screen_name": "home"
+              },
+              "omitted_props": ["previous_screen_name"]
+            }
+          }
+        },
+        {
+          "action": "call",
+          "call": "screen",
+          "args": {
+            "name": "shop"
+          },
+          "expect": {
+            "accepted": true,
+            "warning": null,
+            "error": null,
+            "event": {
+              "event_name": "app.screen_view",
+              "schema_version": 1,
+              "props": {
+                "screen_name": "shop",
+                "previous_screen_name": "home"
+              },
+              "omitted_props": []
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "feature.used",
+      "surface": "all",
+      "description": "feature(key) emits app.feature_used v1 with feature_key.",
+      "steps": [
+        {
+          "action": "call",
+          "call": "feature",
+          "args": {
+            "key": "daily_spin"
+          },
+          "expect": {
+            "accepted": true,
+            "warning": null,
+            "error": null,
+            "event": {
+              "event_name": "app.feature_used",
+              "schema_version": 1,
+              "props": {
+                "feature_key": "daily_spin"
+              },
+              "omitted_props": []
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "ad_revenue.impression",
+      "surface": "client",
+      "description": "Existing ad_impression_revenue v1 call emits exact impression properties.",
+      "steps": [
+        {
+          "action": "call",
+          "call": "ad_impression_revenue",
+          "args": {
+            "impression_id": "imp_0195c000-0000-7000-8000-000000000009",
+            "network": "applovin",
+            "revenue_micros": 12500,
+            "currency": "USD",
+            "revenue_precision": "exact",
+            "ad_unit": "rewarded_main",
+            "ad_format": "rewarded",
+            "placement": "double_coins"
+          },
+          "expect": {
+            "accepted": true,
+            "warning": null,
+            "error": null,
+            "event": {
+              "event_name": "ad_impression_revenue",
+              "schema_version": 1,
+              "props": {
+                "impression_id": "imp_0195c000-0000-7000-8000-000000000009",
+                "network": "applovin",
+                "revenue_micros": 12500,
+                "currency": "USD",
+                "revenue_precision": "exact",
+                "ad_unit": "rewarded_main",
+                "ad_format": "rewarded",
+                "placement": "double_coins"
+              },
+              "omitted_props": []
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "purchase.server_only",
+      "surface": "server",
+      "description": "Only server SDKs expose purchase v1; client SDKs must not expose a purchase call.",
+      "steps": [
+        {
+          "action": "call",
+          "call": "purchase",
+          "args": {
+            "amount": 4.99,
+            "currency": "USD",
+            "product": "gems_pack_500",
+            "sku": "gems_pack_500",
+            "quantity": 1,
+            "transaction_id": "txn_0195c000-0000-7000-8000-000000000010"
+          },
+          "expect": {
+            "accepted": true,
+            "warning": null,
+            "error": null,
+            "event": {
+              "event_name": "purchase",
+              "schema_version": 1,
+              "props": {
+                "amount": 4.99,
+                "currency": "USD",
+                "product": "gems_pack_500",
+                "sku": "gems_pack_500",
+                "quantity": 1,
+                "transaction_id": "txn_0195c000-0000-7000-8000-000000000010"
+              },
+              "omitted_props": []
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "validation.refusals",
+      "surface": "all",
+      "description": "Invalid inputs are refused with typed codes and emit nothing.",
+      "steps": [
+        {
+          "action": "call",
+          "call": "round_started",
+          "args": { "kind": "level", "stage": "   " },
+          "expect": { "accepted": false, "warning": null, "error": "invalid_stage", "event": null }
+        },
+        {
+          "action": "call",
+          "call": "tutorial_started",
+          "args": { "id": "" },
+          "expect": { "accepted": false, "warning": null, "error": "invalid_tutorial_id", "event": null }
+        },
+        {
+          "action": "call",
+          "call": "tutorial_step",
+          "args": { "id": "onboarding_v1", "step": "step_1", "order": 0 },
+          "expect": { "accepted": false, "warning": null, "error": "invalid_step_order", "event": null }
+        },
+        {
+          "action": "call",
+          "call": "currency_earned",
+          "args": { "currency": "gold", "amount": 0, "reason": "reward" },
+          "expect": { "accepted": false, "warning": null, "error": "invalid_amount", "event": null }
+        },
+        {
+          "action": "call",
+          "call": "currency_spent",
+          "args": { "currency": "gold", "amount": 10, "reason": "upgrade", "balance_after": -1 },
+          "expect": { "accepted": false, "warning": null, "error": "invalid_balance_after", "event": null }
+        },
+        {
+          "action": "call",
+          "call": "feature",
+          "args": { "key": "  " },
+          "expect": { "accepted": false, "warning": null, "error": "invalid_feature_key", "event": null }
+        }
+      ]
+    }
+  ]
+}

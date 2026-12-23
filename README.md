@@ -114,6 +114,47 @@ Only a grant starts a session. The SDK reports `app.session_started` for
 you. For mobile delivery, forward window events from your existing listener
 to `shardpilot.on_window_event(event)`. See [session handling](docs/sdk-reference.md#offline-durability-event-spool).
 
+## Standard game calls
+
+Use the standard calls so every game sends the same event shapes:
+
+<!-- doc-region: none -- standard game calls reference, outside the minimal init script -->
+```lua
+-- 1. Round (pair first): kind is "level", "run", or "match"
+shardpilot.round_started("level", "world_1_level_3", 1, "campaign")
+shardpilot.round_ended("won", 1450)                      -- "won", "lost", or "left"
+
+-- Runs default stage to "run", have no win, and default lost reason to "run_over"
+shardpilot.round_started("run", nil, 1, "endless")
+shardpilot.round_ended("lost", 5000)
+
+-- Matches: one side reports a match (your server if you have one, else the client)
+shardpilot.round_started("match", "arena_north", nil, "ranked", { match_id = "m_1" })
+shardpilot.round_ended("won", 3200, nil, { placement = 1 })
+
+-- 2. First steps (tutorial)
+shardpilot.tutorial_started("onboarding_v1")
+shardpilot.tutorial_step("onboarding_v1", "move_camera", 1)
+shardpilot.tutorial_finished("onboarding_v1")
+
+-- 3. Screen (tracks previous_screen_name automatically)
+shardpilot.screen("shop")
+
+-- 4. In-game currency (server or client, never both; attaches match_id while a match is open)
+shardpilot.currency_earned("gold", 150, "match_reward", 1150)
+shardpilot.currency_spent("gems", 25, "shop_purchase")
+
+-- 5. Feature
+shardpilot.feature("daily_spin")
+
+-- 6. Ad revenue (client)
+shardpilot.track_ad_impression_revenue("imp_1", "applovin", 12500, "USD", "exact", "rewarded_main", "rewarded", "double_coins")
+```
+
+- **Rounds**: `round_started` and `round_ended` track foreground duration automatically and exclude time spent in the background (pass `{ duration_ms = ... }` to supply your own length). Calling `round_ended` without an open round returns `false, "round_not_started"` and sends nothing; calling `round_started` while a round is open begins the new round, leaves the previous round without an end event, and returns `true, nil, "previous_round_open"`.
+- **Purchases**: reported by your server SDK (`purchase` v1) or through a connected store — client SDKs do not expose a purchase call.
+- **Crashes**: reported via `shardpilot.crash`. Any other game-specific event goes through `shardpilot.track(name, props)`.
+
 ## See the event
 
 Open **Data → DebugView** in the same app and environment and look for

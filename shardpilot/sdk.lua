@@ -49,6 +49,7 @@ local capabilities = {
 	promotions_shelf = true,
 	purchase_reference = true,
 	feedback = true,
+	game_standard_v1 = true,
 }
 
 function M.supports(capability)
@@ -86,6 +87,15 @@ local instance_methods = {
 	session_end = 1,
 	mark_activity = 0,
 	screen_view = 2,
+	screen = 1,
+	round_started = 5,
+	round_ended = 4,
+	tutorial_started = 1,
+	tutorial_step = 4,
+	tutorial_finished = 2,
+	currency_earned = 4,
+	currency_spent = 4,
+	feature = 1,
 	track = 4,
 	track_level_start = 3,
 	track_level_complete = 5,
@@ -377,6 +387,42 @@ end
 
 function M.screen_view(screen_name, props)
 	return with_default("screen_view", screen_name, props)
+end
+
+function M.screen(name)
+	return with_default("screen", name)
+end
+
+function M.round_started(kind, stage, attempt, mode, options)
+	return with_default("round_started", kind, stage, attempt, mode, options)
+end
+
+function M.round_ended(result, score, reason, options)
+	return with_default("round_ended", result, score, reason, options)
+end
+
+function M.tutorial_started(tutorial_id)
+	return with_default("tutorial_started", tutorial_id)
+end
+
+function M.tutorial_step(tutorial_id, step_id, step_order, options)
+	return with_default("tutorial_step", tutorial_id, step_id, step_order, options)
+end
+
+function M.tutorial_finished(tutorial_id, options)
+	return with_default("tutorial_finished", tutorial_id, options)
+end
+
+function M.currency_earned(currency, amount, reason, balance_after)
+	return with_default("currency_earned", currency, amount, reason, balance_after)
+end
+
+function M.currency_spent(currency, amount, reason, balance_after)
+	return with_default("currency_spent", currency, amount, reason, balance_after)
+end
+
+function M.feature(key)
+	return with_default("feature", key)
 end
 
 function M.track(event_name, props, context, options)

@@ -20,6 +20,7 @@ local queue = require "shardpilot.queue"
 local remote_config_mod = require "shardpilot.remote_config"
 local purchase = require "shardpilot.purchase_reference"
 local feedback = require "shardpilot.feedback"
+local game_standard = require "shardpilot.game_standard"
 local sampling = require "shardpilot.sampling"
 local storage = require "shardpilot.storage"
 local transport = require "shardpilot.transport"
@@ -3053,6 +3054,7 @@ function Client:set_consent(decision, notice)
 		-- published when it delivers), so this wipe is the point where an
 		-- owed summary becomes a real, terminal loss.
 		self:reset_samplers()
+		game_standard.clear(self)
 		if #self.owed_summaries > 0 then
 			self.stats.dropped = self.stats.dropped + #self.owed_summaries
 		end
@@ -3417,6 +3419,9 @@ function Client:on_window_event(event)
 		local entering = not self.backgrounded
 		self.backgrounded = true
 		self.promotions:pause()
+		if entering then
+			game_standard.pause(self, clock.unix_ms())
+		end
 		local session = self.session
 		if session and (not self.paused or self.paused.session ~= session) then
 			local now = clock.unix_ms()
@@ -3439,8 +3444,12 @@ function Client:on_window_event(event)
 		return saved, err
 	end
 	if signal == "foreground" then
+		local now = self.backgrounded and clock.unix_ms() or nil
+		if self.backgrounded then
+			game_standard.resume(self, now)
+		end
 		if self.backgrounded and self.session then
-			self.session.active_since_ms = clock.unix_ms()
+			self.session.active_since_ms = now
 			self.session.active_since_frames = self.frame_seconds
 			self.session.background_reported = false
 		end
@@ -3526,6 +3535,42 @@ function Client:screen_view(screen_name, props)
 	end
 	out.screen_name = screen_name
 	return self:track("app.screen_view", out)
+end
+
+function Client:round_started(kind, stage, attempt, mode, options)
+	return game_standard.round_started(self, kind, stage, attempt, mode, options)
+end
+
+function Client:round_ended(result, score, reason, options)
+	return game_standard.round_ended(self, result, score, reason, options)
+end
+
+function Client:tutorial_started(tutorial_id)
+	return game_standard.tutorial_started(self, tutorial_id)
+end
+
+function Client:tutorial_step(tutorial_id, step_id, step_order, options)
+	return game_standard.tutorial_step(self, tutorial_id, step_id, step_order, options)
+end
+
+function Client:tutorial_finished(tutorial_id, options)
+	return game_standard.tutorial_finished(self, tutorial_id, options)
+end
+
+function Client:screen(name)
+	return game_standard.screen(self, name)
+end
+
+function Client:currency_earned(currency, amount, reason, balance_after)
+	return game_standard.currency_earned(self, currency, amount, reason, balance_after)
+end
+
+function Client:currency_spent(currency, amount, reason, balance_after)
+	return game_standard.currency_spent(self, currency, amount, reason, balance_after)
+end
+
+function Client:feature(key)
+	return game_standard.feature(self, key)
 end
 
 -- The progression schemas' bounds: attempt is a count from 1 that fits 16
@@ -4105,6 +4150,7 @@ function Client:shift_times(back)
 	end
 	feedback.shift_times(self, back)
 	purchase.shift_times(self, back)
+	game_standard.shift_times(self, back)
 end
 
 function Client:update(dt)
@@ -4295,6 +4341,7 @@ function Client:enqueue_summaries(flush_ids)
 	-- belt-and-suspenders clear is only reachable already-empty).
 	if not self:analytics_admitted() then
 		self:reset_samplers()
+		game_standard.clear(self)
 		self.owed_summaries = {}
 		return
 	end
@@ -7672,6 +7719,7 @@ function Client:bounded_shutdown(timeout_seconds, callback)
 	self.closing = closing
 	play.stop(self)
 	feedback.clear(self)
+	game_standard.clear(self)
 	purchase.poll(self)
 	self.promotions:close()
 	non_objection_recording.poll(self, "shutdown")
@@ -7808,6 +7856,7 @@ end
 function Client:shutdown()
 	play.stop(self)
 	feedback.clear(self)
+	game_standard.clear(self)
 	self.promotions:close()
 	self.non_objection_closing = true
 	purchase.poll(self)
@@ -8055,6 +8104,7 @@ end
 function Client:finish_teardown()
 	play.stop(self)
 	feedback.clear(self)
+	game_standard.clear(self)
 	self.non_objection_closing = true
 	purchase.invalidate(self)
 	purchase.poll(self)

@@ -27,12 +27,21 @@ Do not use legacy public SDK fields: `project_id`, `game_id`, `env`,
 Built-in helpers enqueue (wire `event_name`, with the helper in parentheses
 where it differs):
 
-- `level_start`, `level_complete`, `level_fail` (from the typed progression
-  verbs `track_level_start()`, `track_level_complete()`, `track_level_fail()`)
+- `level_start`, `level_complete`, `level_fail` (from `round_started()` /
+  `round_ended()` for `"level"` and `"run"`, as well as the existing
+  `track_level_start()`, `track_level_complete()`, `track_level_fail()`)
+- `match_start` v1, `match_end` v2 (from `round_started("match", ...)` /
+  `round_ended()`)
+- `tutorial_start`, `tutorial_step_complete`, `tutorial_complete` (from
+  `tutorial_started()`, `tutorial_step()`, `tutorial_finished()`)
+- `app.screen_view` (from `screen()`, which also tracks `previous_screen_name`,
+  and the existing `screen_view()` helper)
+- `economy_tx` v2 (from `currency_earned()` / `currency_spent()`, attaching
+  `match_id` while a match round is open)
+- `app.feature_used` (from `feature()`)
 - `ad_impression_revenue` (from `track_ad_impression_revenue()`)
 - `app.session_started` (from the `session_start()` helper)
 - `app.session_ended` (from the `session_end()` helper)
-- `app.screen_view` (from the `screen_view()` helper)
 - `perf_summary`
 - `network_summary`
 
@@ -131,31 +140,29 @@ an already-expired background pause first, emitting one `idle_timeout` end at
 its deadline and opening no replacement. End events require no duration prop,
 and are suppressed unless analytics consent is granted.
 
-## Removed: `tutorial_start`, `tutorial_step_complete`, `tutorial_complete`
+## Standard game calls (`round_started` / `round_ended`, tutorials, screen, currency, feature)
 
-These three helpers were removed in 2026-08-29. They emitted event names with no
-schema in the registry, so their events already produced no fact anywhere, and
-ingest now refuses each of them per event (a whole-batch `400` only for a batch
-of nothing but unregistered events).
+The SDK provides standard game calls matching the cross-SDK table in
+`conformance/game-standard-v1.json`:
 
-They were not renamed, because no registered equivalent exists, and no schema was
-minted for them: game-specific names and tracking helpers belong in a game's own
-adapter rather than in a universal telemetry SDK, and the other four ShardPilot
-SDKs already work that way — Defold was the only one shipping typed game verbs.
-
-**That reasoning does not cover the progression verbs added in 2026-09-02**, and
-the sentence above should be read with this paragraph. `level_start`,
-`level_complete` and `level_fail` are REGISTERED canonical schemas
-(analytics.level_start.v1 / level_complete.v1 / level_fail.v1) with facts behind
-them, which is exactly what the tutorial names lacked; and every ShardPilot SDK
-now ships the same three typed verbs, so the parity argument now points the
-other way. A verb is worth having when it builds a registered event and
-validates the schema's own bounds before anything is queued — not when it wraps
-a name the platform never heard of.
-
-**Migration:** call `track()` directly with whatever name your analytics contract
-registers — `client:track("your_event", { … })`. The removed helpers did nothing
-but wrap that call.
+- **Rounds**: `round_started(kind, stage, attempt, mode, options)` and
+  `round_ended(result, score, reason, options)` for `kind` in `"level"`,
+  `"run"`, or `"match"`, measuring foreground duration automatically (excluding
+  background time reported via `on_window_event`) unless `duration_ms` is
+  passed explicitly. `match_end` uses `schema_version = 2`.
+- **Tutorials**: `tutorial_started(id)`, `tutorial_step(id, step, order)`, and
+  `tutorial_finished(id)` emit `tutorial_start` v1, `tutorial_step_complete` v1,
+  and `tutorial_complete` v1 with foreground `duration_ms` measurements.
+- **Screen**: `screen(name)` emits `app.screen_view` v1 with `screen_name` and
+  `previous_screen_name` (omitted on the first screen). `mobile_screen_view` is
+  never emitted.
+- **Currency**: `currency_earned(currency, amount, reason, balance_after)` and
+  `currency_spent(currency, amount, reason, balance_after)` emit `economy_tx`
+  v2 with `direction` `"source"` or `"sink"`, attaching `match_id` while a
+  match round is open.
+- **Feature**: `feature(key)` emits `app.feature_used` v1 with `feature_key`.
+- **Purchases**: reported only by a server SDK (`purchase` v1) or through a
+  connected store; client SDKs do not expose a purchase call.
 
 `perf_summary` aggregates frame samples from `update(dt)` and uses
 `avg_fps`, `p50_frame_time_ms`, `p95_frame_time_ms`, `max_frame_time_ms`,
