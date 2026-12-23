@@ -21,6 +21,7 @@ local remote_config_mod = require "shardpilot.remote_config"
 local purchase = require "shardpilot.purchase_reference"
 local feedback = require "shardpilot.feedback"
 local lifecycle = require "shardpilot.internal.lifecycle"
+local tutorial = require "shardpilot.internal.tutorial"
 local sampling = require "shardpilot.sampling"
 local storage = require "shardpilot.storage"
 local transport = require "shardpilot.transport"
@@ -3170,7 +3171,12 @@ function Client:set_consent(decision, notice)
 	self.consent_denial_record_pending = (not granted) and not persisted
 	self.consent_denial_marker_pending = (not granted) and not marker_durable
 	local receipt_safe = self:send_consent_decision(captured_notice)
-	if granted then self:release_saved_events() end
+	if granted then
+		self:release_saved_events()
+		lifecycle.admitted(self)
+	else
+		lifecycle.denied(self)
+	end
 	if not purged then
 		-- The denial applied, but the durable spool purge
 		-- failed: previously spooled envelopes are still on disk. Calling
@@ -3417,11 +3423,11 @@ function Client:on_window_event(event)
 	local signal = window_signal(event, self.config.platform)
 	if signal == "background" then
 		local entering = not self.backgrounded
-		self.backgrounded = true
-		self.promotions:pause()
 		if entering then
 			lifecycle.pause(self, clock.unix_ms())
 		end
+		self.backgrounded = true
+		self.promotions:pause()
 		local session = self.session
 		if session and (not self.paused or self.paused.session ~= session) then
 			local now = clock.unix_ms()
@@ -3526,17 +3532,6 @@ function Client:run_boundary(deadline)
 	return true
 end
 
-function Client:screen_view(screen_name, props)
-	local out = {}
-	if type(props) == "table" then
-		for key, value in pairs(props) do
-			out[key] = value
-		end
-	end
-	out.screen_name = screen_name
-	return self:track("app.screen_view", out)
-end
-
 local function trim_non_empty_ascii(value)
 	if type(value) ~= "string" then
 		return nil
@@ -3548,25 +3543,37 @@ local function trim_non_empty_ascii(value)
 	return trimmed
 end
 
-function Client:screen(name, props)
+local function copy_user_props(props)
+	if props == nil then
+		return {}
+	end
+	if type(props) ~= "table" then
+		return nil, "invalid_props"
+	end
+	local out = {}
+	for key, value in pairs(props) do
+		if type(key) == "string" and key:sub(1, 3) == "sp_" then
+			return nil, "invalid_prop_key"
+		end
+		out[key] = value
+	end
+	return out
+end
+
+function Client:screen_view(screen_name, props)
 	if not self.initialized or self.closing then
 		return self:_record_refusal("shutdown")
 	end
 	if not self:_require_client_source() then
 		return self:_record_refusal("source_not_client")
 	end
-	local clean_name = trim_non_empty_ascii(name)
+	local clean_name = trim_non_empty_ascii(screen_name)
 	if not clean_name then
 		return self:_record_refusal("invalid_screen_name")
 	end
-	if props ~= nil and type(props) ~= "table" then
-		return self:_record_refusal("invalid_props")
-	end
-	local out = {}
-	if props ~= nil then
-		for key, value in pairs(props) do
-			out[key] = value
-		end
+	local out, props_err = copy_user_props(props)
+	if not out then
+		return self:_record_refusal(props_err)
 	end
 	out.screen_name = clean_name
 	out.previous_screen_name = self.last_screen_name
@@ -3578,7 +3585,7 @@ function Client:screen(name, props)
 	return true
 end
 
-function Client:feature(key, props)
+function Client:feature_used(key, props)
 	if not self.initialized or self.closing then
 		return self:_record_refusal("shutdown")
 	end
@@ -3589,17 +3596,16 @@ function Client:feature(key, props)
 	if not clean_key then
 		return self:_record_refusal("invalid_feature_key")
 	end
-	if props ~= nil and type(props) ~= "table" then
-		return self:_record_refusal("invalid_props")
-	end
-	local out = {}
-	if props ~= nil then
-		for k, value in pairs(props) do
-			out[k] = value
-		end
+	local out, props_err = copy_user_props(props)
+	if not out then
+		return self:_record_refusal(props_err)
 	end
 	out.feature_key = clean_key
 	return self:track("app.feature_used", out)
+end
+
+function Client:start_tutorial(tutorial_id, options)
+	return tutorial.start(self, tutorial_id, options)
 end
 
 -- The progression schemas' bounds: attempt is a count from 1 that fits 16
@@ -4218,6 +4224,9 @@ function Client:update(dt)
 		self.experiments:tick(dt)
 	end
 	self.promotions:tick()
+	if not self.closing then
+		lifecycle.tick(self, clock.unix_ms())
+	end
 	-- The full-queue trigger is suppressed while a RETAINED batch is inside
 	-- its own backoff. The retained batch is dispatched first, so the queue
 	-- behind it cannot drain, and start_publish_batch(automatic) refuses every
@@ -7330,6 +7339,9 @@ function Client:flush(options)
 	if type(options) ~= "table" then
 		options = {}
 	end
+	if self.initialized and not self.closing then
+		lifecycle.tick(self, clock.unix_ms())
+	end
 	-- Keep the dispatch budget even if a synchronous response settles and
 	-- removes its drain. Automatic dispatch can serve every still-live drain.
 	local deadline_ms = options.deadline_ms
@@ -7741,6 +7753,7 @@ function Client:bounded_shutdown(timeout_seconds, callback)
 		end
 		return false, "invalid_timeout_seconds"
 	end
+	lifecycle.before_shutdown(self, clock.unix_ms())
 	closing = {
 		deadline_ms = clock.unix_ms() + timeout_seconds * 1000,
 		callbacks = { callback },
@@ -7883,6 +7896,9 @@ end
 -- be made durable yet; bounded_shutdown retries it until its deadline and then
 -- tears down regardless.
 function Client:shutdown()
+	if self.initialized and not self.closing then
+		lifecycle.before_shutdown(self, clock.unix_ms())
+	end
 	play.stop(self)
 	feedback.clear(self)
 	self.last_screen_name = nil

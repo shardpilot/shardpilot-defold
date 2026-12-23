@@ -1,12 +1,13 @@
--- Internal weak-reference bridge between client instances and optional SDK
--- modules. Keeps pause, resume and clock-shift notifications event-driven with
--- no per-frame work and no strong references to abandoned caller objects.
+-- Internal weak-reference bridge between client instances and SDK modules.
+-- Keeps pause, resume, clock-shift, consent and periodic tick hooks
+-- event-driven with zero per-frame allocations when idle.
 
 local M = {}
 
 local clients_by_facade = setmetatable({}, { __mode = "kv" })
 local observers_by_client = setmetatable({}, { __mode = "k" })
 local default_client = nil
+local next_observer_seq = 0
 
 function M.bind(public_facade, client)
 	if public_facade and client then
@@ -34,7 +35,10 @@ function M.observe(client, observer)
 		set = setmetatable({}, { __mode = "k" })
 		observers_by_client[client] = set
 	end
-	set[observer] = true
+	if not set[observer] then
+		next_observer_seq = next_observer_seq + 1
+		set[observer] = next_observer_seq
+	end
 end
 
 function M.unobserve(client, observer)
@@ -44,12 +48,28 @@ function M.unobserve(client, observer)
 	end
 end
 
-function M.pause(client, now_ms)
+local function ordered_observers(client)
 	local set = client and observers_by_client[client]
 	if not set then
+		return nil
+	end
+	local ordered = {}
+	for observer, seq in pairs(set) do
+		ordered[#ordered + 1] = { observer = observer, seq = seq }
+	end
+	table.sort(ordered, function(a, b)
+		return a.seq < b.seq
+	end)
+	return ordered
+end
+
+function M.pause(client, now_ms)
+	local ordered = ordered_observers(client)
+	if not ordered then
 		return
 	end
-	for observer in pairs(set) do
+	for i = 1, #ordered do
+		local observer = ordered[i].observer
 		if observer.on_pause then
 			observer:on_pause(now_ms)
 		end
@@ -80,11 +100,69 @@ function M.shift_times(client, back_ms)
 	end
 end
 
+function M.admitted(client)
+	local ordered = ordered_observers(client)
+	if not ordered then
+		return
+	end
+	for i = 1, #ordered do
+		local observer = ordered[i].observer
+		if observer.on_admitted then
+			observer:on_admitted()
+		end
+	end
+end
+
+function M.denied(client)
+	local ordered = ordered_observers(client)
+	if not ordered then
+		return
+	end
+	for i = 1, #ordered do
+		local observer = ordered[i].observer
+		if observer.on_denied then
+			observer:on_denied()
+		end
+	end
+end
+
+function M.tick(client, now_ms)
+	local set = client and observers_by_client[client]
+	if not set then
+		return
+	end
+	for observer in pairs(set) do
+		if observer.on_tick then
+			observer:on_tick(now_ms)
+		end
+	end
+end
+
+function M.before_shutdown(client, now_ms)
+	local ordered = ordered_observers(client)
+	if not ordered then
+		return
+	end
+	for i = 1, #ordered do
+		local observer = ordered[i].observer
+		if observer.on_before_shutdown then
+			observer:on_before_shutdown(now_ms)
+		end
+	end
+end
+
 function M.source(client)
 	if client and client.config and client.config.source then
 		return client.config.source
 	end
 	return "client"
+end
+
+function M.is_admitted(client)
+	if not client or not client.analytics_admitted then
+		return false
+	end
+	return client:analytics_admitted() == true
 end
 
 return M

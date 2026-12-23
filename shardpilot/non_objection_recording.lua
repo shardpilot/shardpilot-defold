@@ -3,6 +3,7 @@
 -- are taken from the declaration on. They wait, saved on the device, until the
 -- service has recorded it, and a refusal deletes them.
 local clock = require "shardpilot.clock"
+local lifecycle = require "shardpilot.internal.lifecycle"
 local id = require "shardpilot.id"
 local sha256 = require "shardpilot.sha256"
 local snapshot = require "shardpilot.non_objection"
@@ -230,6 +231,9 @@ function M.record(client, record, callback)
 		client.non_objection_admission = admission
 	end
 	client:release_saved_events()
+	if client:analytics_admitted() then
+		lifecycle.admitted(client)
+	end
 	client:try_send_consent_outbox()
 	return true
 end

@@ -27,9 +27,11 @@ Do not use legacy public SDK fields: `project_id`, `game_id`, `env`,
 Built-in helpers enqueue (wire `event_name`, with the helper in parentheses
 where it differs):
 
-- `app.screen_view` (from `screen()` with automatic `previous_screen_name`, and
-  the existing `screen_view()` helper)
-- `app.feature_used` (from `feature()`)
+- `app.screen_view` (from `screen_view()` with automatic `previous_screen_name`)
+- `app.feature_used` (from `feature_used()`)
+- `tutorial_start`, `tutorial_step_complete`, `tutorial_complete`,
+  `tutorial_skip` (v1; from `start_tutorial()` and `:step()`, `:complete()`,
+  `:skip()`)
 - `level_start`, `level_complete`, `level_fail` (from the existing typed
   progression verbs `track_level_start()`, `track_level_complete()`,
   `track_level_fail()`)
@@ -42,13 +44,10 @@ where it differs):
 The optional `shardpilot.gameplay` module additionally enqueues:
 
 - `progression_start`, `progression_end` (v1 from a game client, v2 from a
-  backend source; from `gameplay.start()` / `gameplay.resume()` and
-  `:complete()`, `:fail()`, `:draw()`, `:abandon()`, `:finish()`)
-- `tutorial_start`, `tutorial_step_complete`, `tutorial_complete`,
-  `tutorial_skip` (v1; from `gameplay.tutorial()` and `:step()`, `:complete()`,
-  `:skip()`)
-- `economy_tx` (v3 from a game client, v2 from a backend source; from
-  `gameplay.earn()` / `gameplay.spend()`)
+  backend source; from `gameplay.start_progression()` /
+  `gameplay.restore_progression()`, `:finish(result, options)`, and `:reopen()`)
+- `economy_tx` (v3 from a game client with `count` aggregation, v2 from a
+  backend source; from `gameplay.earn()` / `gameplay.spend()`)
 
 Every name on this list is registered in the platform's schema registry, as
 measured on 2026-08-29. Ingest refuses an event name with no registered schema
@@ -145,33 +144,43 @@ an already-expired background pause first, emitting one `idle_timeout` end at
 its deadline and opening no replacement. End events require no duration prop,
 and are suppressed unless analytics consent is granted.
 
-## Optional Gameplay Layer (`shardpilot.gameplay`) and core `screen` / `feature`
+## Core `screen_view`, `feature_used`, `start_tutorial` and optional Gameplay Layer (`shardpilot.gameplay`)
 
-The core SDK keeps `screen(name, props)` (`app.screen_view` v1 with automatic
-`previous_screen_name`; never emits `mobile_screen_view`) and
-`feature(key, props)` (`app.feature_used` v1) domain-neutral.
+The core SDK keeps `screen_view(name, props)` (`app.screen_view` v1 with
+automatic `previous_screen_name`), `feature_used(key, props)`
+(`app.feature_used` v1), and `start_tutorial(id, { resumed, props })`
+(`tutorial_start`, `tutorial_step_complete` with studio-given `index`,
+`tutorial_complete`, `tutorial_skip` v1) domain-neutral.
 
 Games can require `shardpilot.gameplay` (verified against
 `conformance/gameplay-v1.json`) for:
 
-- **Progressions**: `gameplay.start(kind, name, options)` and
-  `gameplay.resume(id, kind, name, elapsed_ms, options)` return a stateful
-  object that measures foreground duration (excluding background pauses from
-  `on_window_event`), supports arbitrary concurrent or nested (`parent`)
-  progressions, and ends at most once via `:complete()`, `:fail()`, `:draw()`,
-  `:abandon()`, or `:finish()` (`result = "ended"`).
-- **Tutorials / onboarding**: `gameplay.tutorial(id, options)` returns a
-  stateful object with `:step(step_id, props)`, `:complete(props)`, and
-  `:skip(props)`, tracking `step_order`, last reached `step_id`, and foreground
-  `duration_ms`.
-- **Resources**: `gameplay.earn()` and `gameplay.spend()` emit `economy_tx` v3
-  from a game client (or v2 from a backend source) with positive finite floating
-  point `amount` (supporting idle-game magnitudes such as `1.5e33`) and optional
-  `balance_after`, `item_type`, `item_id`, and `progression` (`progression_id`).
+- **Progressions**: `gameplay.start_progression(kind, name, options)` (`kind` in
+  `[a-z_]` 1..40, no digits; optional `index`, `attempt`, `mode`, real `uuid`,
+  `parent`, `props`), `gameplay.current_progression(kind, name)`, and
+  `gameplay.restore_progression(id, kind, name, options)` return SDK-owned
+  progression objects (never `nil`: refused calls return a refused object with
+  its error code). Progressions measure active foreground duration excluding
+  background pauses from `on_window_event`, finish via
+  `:finish(result, { score, reason, duration_ms, props })` (`success`,
+  `failure`, `draw`, `abandoned`, or `ended`), and support `:reopen()` to
+  continue the same try (carrying `continues` on the later `progression_end`).
+- **Consent**: objects started before consent emit their start with `late = true`
+  if still open when consent is granted; objects ended before consent are never
+  sent; consent denial empties open objects and drops pending resource buckets.
+- **Resources**: `gameplay.earn()` and `gameplay.spend()` accept positive finite
+  floating-point amounts (including idle scales such as `1.5e33`). On a game
+  client, calls without own `props` aggregate by direction, resource, reason,
+  item, and progression and emit `economy_tx` v3 (with summed `amount`, `count`,
+  and last `balance_after`) once per minute, at progression finish, before
+  background, and on clean shutdown; calls with own `props` emit standalone.
+  Backend sources emit `economy_tx` v2.
+- **Custom props**: keys beginning with `sp_` are refused, and typed keys always
+  win over custom props.
 
 All existing helpers (`track_level_start`, `track_level_complete`,
-`track_level_fail`, `track_ad_impression_revenue`, `screen_view`) and arbitrary
-custom events via `track()` remain unchanged.
+`track_level_fail`, `track_ad_impression_revenue`) and arbitrary custom events
+via `track()` remain unchanged.
 
 `perf_summary` aggregates frame samples from `update(dt)` and uses
 `avg_fps`, `p50_frame_time_ms`, `p95_frame_time_ms`, `max_frame_time_ms`,

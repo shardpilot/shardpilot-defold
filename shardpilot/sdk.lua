@@ -1,5 +1,6 @@
 local facade = require "shardpilot.internal.facade"
 local lifecycle = require "shardpilot.internal.lifecycle"
+local tutorial = require "shardpilot.internal.tutorial"
 local client_mod = require "shardpilot.client"
 local purchase = require "shardpilot.purchase_reference"
 local promotions_methods = require("shardpilot.promotions_runtime").methods
@@ -87,8 +88,8 @@ local instance_methods = {
 	session_end = 1,
 	mark_activity = 0,
 	screen_view = 2,
-	screen = 2,
-	feature = 2,
+	feature_used = 2,
+	start_tutorial = 2,
 	track = 4,
 	track_level_start = 3,
 	track_level_complete = 5,
@@ -384,12 +385,16 @@ function M.screen_view(screen_name, props)
 	return with_default("screen_view", screen_name, props)
 end
 
-function M.screen(name, props)
-	return with_default("screen", name, props)
+function M.feature_used(key, props)
+	return with_default("feature_used", key, props)
 end
 
-function M.feature(key, props)
-	return with_default("feature", key, props)
+function M.start_tutorial(tutorial_id, options)
+	local client = default()
+	if not client then
+		return tutorial.refused("not_initialized"), "not_initialized"
+	end
+	return client:start_tutorial(tutorial_id, options)
 end
 
 function M.track(event_name, props, context, options)

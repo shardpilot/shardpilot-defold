@@ -1,7 +1,7 @@
-# Optional Gameplay Layer and core screen/feature helpers
+# Core screen_view / feature_used / start_tutorial and optional Gameplay Layer
 
 Target files for the next fold: `AGENTS.md`.
 
-- Core (`shardpilot/client.lua`, `shardpilot/sdk.lua`) adds domain-neutral `screen(name, props)` (`app.screen_view` v1 with automatic `previous_screen_name`) and `feature(key, props)` (`app.feature_used` v1), plus an internal weak-reference lifecycle observer bridge (`shardpilot/internal/lifecycle.lua`) for pause, resume, and clock-shift notifications. Core names nothing of games.
-- Optional module `shardpilot/gameplay.lua` provides stateful progression handles (`start`, `resume`, `:complete`, `:fail`, `:draw`, `:abandon`, `:finish`), stateful tutorial handles (`tutorial`, `:step`, `:complete`, `:skip`), and resource helpers (`earn`, `spend` with floating-point amounts and `economy_tx` v3 for game clients / v2 for backend sources).
-- `conformance/gameplay-v1.json` is the verbatim cross-SDK conformance table verified by `test/test_gameplay.lua` across all eight genre scripts and all three contract checks.
+- Core (`shardpilot/client.lua`, `shardpilot/sdk.lua`, `shardpilot/internal/tutorial.lua`, `shardpilot/internal/lifecycle.lua`) upgrades `screen_view(name, props)` (`app.screen_view` v1 with automatic `previous_screen_name`), adds `feature_used(key, props)` (`app.feature_used` v1) and `start_tutorial(id, { resumed, props })` (non-nil tutorial object with `:step(name, index, props)`, `:complete(props)`, `:skip(props)`), and provides an internal weak-reference lifecycle bridge for pause, resume, clock-shift, consent admission/denial, periodic tick, and shutdown notifications. Core names nothing of games.
+- Optional module `shardpilot/gameplay.lua` provides SDK-owned progression handles (`start_progression`, `current_progression`, `restore_progression`, `:finish(result, options)`, `:reopen()` with `continues` and late-start-after-consent / denial-emptying) and resource accounting (`earn`, `spend` with 1-minute / progression-end / pre-background / shutdown aggregation into `economy_tx` v3 for game clients and `economy_tx` v2 for backend sources, plus standalone own-props sends and `sp_` key guard).
+- `conformance/gameplay-v1.json` and `test/test_gameplay.lua` verify all eight scripts and contract checks.
