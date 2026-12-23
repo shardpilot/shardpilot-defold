@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.27.0
+
 - The first consent-policy request sent to the network in each launch now
   carries `"launch": "first"` automatically so studios can count game starts
   before consent; concurrent and later requests in the same launch omit the
