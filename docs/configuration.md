@@ -264,10 +264,13 @@ During the close, experiment cache writes and owed facts continue draining, whil
 assignment revalidation starts no further request. Each key rechecks this state if
 a synchronous host hook begins shutdown during a revalidation tick. Mismatch
 corrections and grammar retries are fenced too; closing never remints for a retry.
-Retained gameplay resource buckets (up to 64 waiting buckets per client) and
-deferred progression or tutorial starts also count as owed work during `shutdown()`
-and drain across repeated passes until empty or the shutdown deadline arrives; see
-[`docs/events.md`](events.md) for the full-queue retry and open-state rules.
+Gameplay sums (up to 64 per client) and progression or tutorial starts that wait
+behind a full queue are part of what `shutdown()` delivers. It sends them in as
+many rounds as its deadline allows, ahead of the `app_final` end, so they stay in
+their session and open no other. At the deadline the rest goes to the durable
+spool, where there is one. Until the queue has taken them they are only in memory,
+so a process that ends before the answer can lose the ones that still wait. See
+[`docs/events.md`](events.md) for the full-queue rules.
 
 The callback runs once, on the main loop, with `true` or `false` and a code:
 

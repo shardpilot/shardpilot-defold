@@ -234,6 +234,9 @@ local function make_client(overrides, grant)
 			cfg[k] = v
 		end
 	end
+	if cfg.token_provider then
+		cfg.publishable_key = nil
+	end
 	local client, err = sdk.new(cfg)
 	assert(client, "sdk.new failed: " .. tostring(err))
 	if grant ~= false then
@@ -779,8 +782,11 @@ do
 	assert(emit_calls == 1, "full-queue tick must try only the oldest due bucket, got " .. emit_calls .. " calls")
 	internal_cap._gameplay_state.emit_bucket = orig_emit
 
-	-- Zero allocations per tick inside lifecycle.tick / gameplay on_tick across 1000 full-queue ticks
+	-- Zero allocations per tick inside lifecycle.tick / gameplay on_tick across 1000 full-queue ticks,
+	-- also while a start waits
 	local lifecycle = require("shardpilot.internal.lifecycle")
+	local _, waiting_err = gp_cap:start_progression("level", "waits")
+	assert(waiting_err == "queue_full")
 	local tick_now_ms = socket.now * 1000
 	local function run_ticks(n)
 		for _ = 1, n do
@@ -952,6 +958,467 @@ do
 		end
 	end
 	assert(multi_seen == 10, "shutdown must deliver all 10 accepted buckets across multiple passes, got " .. multi_seen)
+end
+
+-- 2c. What waits behind a full queue: whose it is, when it goes out and when it is dropped.
+do
+	local lifecycle = require("shardpilot.internal.lifecycle")
+	local big = { text = string.rep("x", 3000) }
+	socket.now = 26000
+
+	-- A client with room for two events, unless the scene needs more.
+	local function new_client(app_key, overrides, grant)
+		socket.now = socket.now + 1000
+		local cfg = { app_key = app_key, buffer_size = 2, batch_size = 2, flush_interval_seconds = 9999 }
+		for k, v in pairs(overrides or {}) do
+			cfg[k] = v
+		end
+		local client = make_client(cfg, grant)
+		return client, gameplay.new(client), lifecycle.resolve(client)
+	end
+
+	-- Takes every free place of the queue.
+	local function fill(client)
+		local q = lifecycle.resolve(client).queue
+		while #q.items < q.limit do
+			assert(client:track("filler"))
+		end
+	end
+
+	-- What the next frames send, without the fillers.
+	local function deliver(client)
+		local out = {}
+		for _ = 1, 8 do
+			client:update(0)
+			for _, ev in ipairs(flush_events(client)) do
+				if ev.event_name ~= "filler" then
+					out[#out + 1] = ev
+				end
+			end
+		end
+		return out
+	end
+
+	local function refuses(expected, ok, err)
+		assert(ok == false and err == expected, "expected " .. expected .. ", got " .. tostring(ok) .. "/" .. tostring(err))
+	end
+
+	-- A start belongs to the player, the admission and the answer it was made under.
+	-- Any change drops it for good, counted once. The object itself goes on.
+	for label, change in pairs({
+		another_user = function(c) return c:identify("user-b") end,
+		another_user_and_back = function(c) return c:identify("user-b") and c:identify("user-a") end,
+		another_device_id = function(c) return c:set_anonymous_id("device-b") end,
+		a_new_consent = function(c) return c:set_consent(true) end,
+	}) do
+		local c, gp, internal = new_client("app_start_" .. label)
+		assert(c:identify("user-a"))
+		fill(c)
+		local dropped = c:snapshot().dropped
+		local p, p_err = gp:start_progression("level", "waits")
+		local t, t_err = c:start_tutorial("waits")
+		assert(p_err == "queue_full" and t_err == "queue_full" and not p:is_refused() and not t:is_refused())
+		assert(c:snapshot().dropped == dropped, label .. ": a start that waits is no drop")
+		assert(change(c))
+		assert(c:snapshot().dropped == dropped + 2, label .. ": a lost start counts once")
+		assert(not lifecycle.has_owed_work(internal), label .. ": a dropped start is not owed")
+		assert(#deliver(c) == 0, label .. ": a start that waited must never go out under the new one")
+		assert(p:finish("success") and t:complete())
+		local ends = deliver(c)
+		assert(#ends == 2 and ends[1].event_name == "progression_end" and ends[2].event_name == "tutorial_complete")
+		c:shutdown()
+	end
+
+	-- The same under a declaration instead of a grant: another user or another declaration
+	-- ends it with all it admitted. A grant is a new answer, so the starts go, but an
+	-- accepted sum outlives it, still marked as what it was.
+	for _, ending in ipairs({ "another_user", "another_declaration", "grant" }) do
+		local file = assert(io.open("test/golden/advisory-non-objection.publishable.v1.json", "rb"))
+		local golden = decode_json(decode_json(file:read("*a")).golden.request)
+		file:close()
+		local declaration = {}
+		for _, k in ipairs({ "advisory", "age_evidence_class", "attestation", "notice_version", "notice_locale", "policy_version" }) do
+			declaration[k] = golden[k]
+		end
+		local c, gp, internal = new_client("app_declared_" .. ending, nil, false)
+		local saved_http = http.request
+		http.request = function() end -- the service has not answered yet
+		assert(c:record_non_objection(declaration, function() end))
+		fill(c)
+		local _, p_err = gp:start_progression("level", "declared")
+		local _, t_err = c:start_tutorial("declared")
+		assert(p_err == "queue_full" and t_err == "queue_full")
+		assert(gp:earn("coins", 40, "loot"))
+		if ending == "another_user" then
+			assert(c:identify("user-b"))
+		elseif ending == "another_declaration" then
+			declaration.notice_version = declaration.notice_version .. "b"
+			assert(c:record_non_objection(declaration, function() end))
+		end
+		assert(lifecycle.has_owed_work(internal) == (ending == "grant"), "an ended declaration owes nothing")
+		http.request = saved_http
+		assert(c:set_consent(true))
+		assert(c:flush(10)) -- the fillers leave
+		c:update(0)
+		local waiting = internal.queue.items
+		if ending ~= "grant" then
+			assert(#waiting == 0, "nothing of an ended declaration may go out under a later grant")
+		else
+			assert(#waiting == 1 and waiting[1].event_name == "economy_tx" and waiting[1].props.amount == 40,
+				"a grant drops the starts that waited and keeps the accepted sum")
+			assert(require("shardpilot.analytics_retry").mark(waiting[1]) ~= nil, "the sum keeps its admission")
+		end
+		c:shutdown()
+	end
+
+	-- Room, but no frame yet: the start goes out before a change, for the player it was taken
+	-- from, and before the end of its own object.
+	for label, call in pairs({
+		another_user = function(c) return c:identify("user-b") end,
+		a_new_consent = function(c) return c:set_consent(true) end,
+		its_own_end = function(_, p) return p:finish("success") end,
+	}) do
+		local c, gp = new_client("app_room_before_" .. label)
+		assert(c:identify("user-a"))
+		fill(c)
+		local p, p_err = gp:start_progression("level", "fits")
+		assert(p_err == "queue_full" and #flush_events(c) == 2)
+		assert(call(c, p))
+		local evs = deliver(c)
+		assert(#evs == (label == "its_own_end" and 2 or 1), label .. ": got " .. #evs)
+		assert(evs[1].event_name == "progression_start" and evs[1].user_id == "user-a")
+		c:shutdown()
+	end
+
+	-- Accepted sums outlive a change of the player, each for its own one.
+	do
+		local c, gp = new_client("app_sums_of_two_players")
+		assert(c:identify("user-a"))
+		fill(c)
+		assert(gp:earn("coins", 10, "loot"))
+		assert(c:identify("user-b"))
+		assert(gp:earn("coins", 5, "loot"))
+		socket.now = socket.now + 61
+		local evs = deliver(c)
+		assert(#evs == 2, "two players make two sums, got " .. #evs)
+		assert(evs[1].user_id == "user-a" and evs[1].props.amount == 10)
+		assert(evs[2].user_id == "user-b" and evs[2].props.amount == 5)
+		c:shutdown()
+	end
+
+	-- With a token per player the change waits until the earlier player's work is out.
+	do
+		local c, gp = new_client("app_sums_and_tokens", {
+			token_provider = function(callback)
+				callback("token-placeholder", nil, nil)
+			end,
+		})
+		fill(c) -- anonymous events do not hold a sign-in
+		assert(c:identify("user-a"))
+		local _, p_err = gp:start_progression("level", "waits")
+		assert(p_err == "queue_full")
+		refuses("events_pending", c:identify("user-b"))
+		assert(#flush_events(c) == 2)
+		refuses("events_pending", c:identify("user-b")) -- the start is in the queue now
+		local evs = flush_events(c)
+		assert(#evs == 1 and evs[1].props.name == "waits" and evs[1].user_id == "user-a")
+		assert(gp:earn("coins", 10, "loot"))
+		refuses("events_pending", c:identify("user-b"))
+		evs = flush_events(c)
+		assert(#evs == 1 and evs[1].props.amount == 10 and evs[1].user_id == "user-a")
+		assert(c:identify("user-b"))
+		c:shutdown()
+	end
+
+	-- A late start that meets a full queue waits too, and it stays late, as does its end.
+	do
+		local c, gp = new_client("app_late_and_full", nil, false)
+		local last
+		for i = 1, 3 do
+			local p, p_err = gp:start_progression("level", "late_" .. i)
+			assert(p_err == "consent_pending")
+			last = p
+		end
+		local t, t_err = c:start_tutorial("late")
+		assert(t_err == "consent_pending")
+		assert(c:set_consent(true))
+		local evs = deliver(c)
+		assert(#evs == 4, "every late start goes out, got " .. #evs)
+		for _, ev in ipairs(evs) do
+			assert(ev.props.late == true)
+		end
+		assert(last:finish("success") and t:complete())
+		evs = deliver(c)
+		assert(#evs == 2 and evs[1].event_name == "progression_end" and evs[1].props.late == true)
+		c:shutdown()
+	end
+
+	-- The client holds what it owes: a start goes out although the game let go of the object.
+	for _, answered in ipairs({ true, false }) do
+		local c = new_client("app_let_go_" .. tostring(answered), nil, answered)
+		do
+			if answered then
+				fill(c)
+			end
+			local _, t_err = c:start_tutorial("let_go")
+			assert(t_err == (answered and "queue_full" or "consent_pending"))
+		end
+		collectgarbage("collect")
+		collectgarbage("collect")
+		assert(c:set_consent(true) and (answered or #flush_events(c) == 1))
+		if answered then
+			assert(#deliver(c) == 0) -- a new consent drops it, see above
+			fill(c)
+			c:start_tutorial("let_go")
+			collectgarbage("collect")
+			collectgarbage("collect")
+			local evs = deliver(c)
+			assert(#evs == 1 and evs[1].props.tutorial_id == "let_go")
+		end
+		c:shutdown()
+	end
+
+	-- A refusal changes nothing, whatever the reason: the object stays open, its clock runs
+	-- on, and a refused step moves neither the name nor the time of the last one.
+	do
+		local c, gp = new_client("app_refusal_changes_nothing", { buffer_size = 50, batch_size = 50 })
+		local p = assert(gp:start_progression("level", "goes_on"))
+		local t = assert(c:start_tutorial("goes_on"))
+		assert(t:step("first", 1))
+		socket.now = socket.now + 4
+		refuses("event_too_large", p:finish("success", { props = big }))
+		refuses("event_too_large", t:step("refused", 2, big))
+		refuses("event_too_large", t:skip(big))
+		assert(not p:is_ended() and not t:is_ended() and gp:current_progression("level") == p)
+		socket.now = socket.now + 2
+		assert(p:finish("success") and t:step("second", 2))
+		refuses("event_too_large", t:step("refused", 3, big))
+		assert(t:skip())
+		local evs = deliver(c)
+		assert(#evs == 6)
+		assert(evs[4].event_name == "progression_end" and evs[4].props.duration_ms == 6000)
+		assert(evs[5].props.step_id == "second" and evs[5].props.duration_ms == 6000)
+		assert(evs[6].event_name == "tutorial_skip" and evs[6].props.step_id == "second")
+
+		-- A start that can never be sent gives an object that refuses and says why.
+		local bad, bad_err = gp:start_progression("level", "too_large", { props = big })
+		local bad_tut, bad_tut_err = c:start_tutorial("too_large", { props = big })
+		assert(bad_err == "event_too_large" and bad:is_refused() and gp:current_progression("level") == nil)
+		assert(bad_tut_err == "event_too_large" and bad_tut:is_refused())
+		refuses("event_too_large", bad:finish("success"))
+		refuses("event_too_large", bad_tut:complete())
+		assert(#deliver(c) == 0)
+		c:shutdown()
+	end
+
+	-- A step before the answer is never sent, but it was made: its name counts. A step that
+	-- a full queue refused does not count.
+	do
+		local c = new_client("app_step_before_the_answer", nil, false)
+		local t = c:start_tutorial("early")
+		refuses("consent_pending", t:step("made", 1))
+		assert(c:set_consent(true))
+		fill(c)
+		refuses("queue_full", t:step("refused", 2))
+		assert(#deliver(c) == 1) -- the late start
+		assert(t:skip())
+		local evs = deliver(c)
+		assert(#evs == 1 and evs[1].props.step_id == "made", "got " .. tostring(evs[1] and evs[1].props.step_id))
+		c:shutdown()
+	end
+
+	-- Restored, resumed or already ended under a denial: consent_denied for good, also after
+	-- a later yes. Restoring again after that yes gives an object that works.
+	do
+		local c, gp = new_client("app_restored_under_a_denial", { buffer_size = 50 })
+		local saved = "0195c000-0000-7000-8000-000000000777"
+		local ended = assert(gp:start_progression("level", "ended_before"))
+		assert(ended:finish("success"))
+		assert(c:set_consent(false))
+		local r, r_err = gp:restore_progression(saved, "quest", "saved")
+		local t, t_err = c:start_tutorial("saved", { resumed = true })
+		assert(r_err == "consent_denied" and t_err == "consent_denied" and not r:is_refused() and not t:is_refused())
+		for _ = 1, 2 do
+			refuses("consent_denied", r:finish("success"))
+			refuses("consent_denied", r:reopen())
+			refuses("consent_denied", r:set_duration_ms(5))
+			refuses("consent_denied", t:step("one", 1))
+			refuses("consent_denied", t:complete())
+			refuses("consent_denied", ended:finish("success"))
+			refuses("consent_denied", ended:reopen())
+			assert(c:set_consent(true))
+		end
+		assert(gp:current_progression("quest") == nil)
+		requests = {}
+		local again, again_err = gp:restore_progression(saved, "quest", "saved")
+		assert(again ~= r and again_err == nil and again:finish("success"))
+		local evs = deliver(c)
+		assert(#evs == 1 and evs[1].event_name == "progression_end" and evs[1].props.progression_id == saved)
+		c:shutdown()
+	end
+
+	-- One free place is not enough while a session has to open first: the frames until there
+	-- are two neither build an event nor count a drop.
+	do
+		local c, gp, internal = new_client("app_one_place_left")
+		assert(c:session_start() and c:flush(10) and c:session_end())
+		requests = {}
+		local _, p_err = gp:start_progression("level", "needs_two")
+		assert(p_err == "queue_full" and gp:earn("coins", 3, "loot"))
+		socket.now = socket.now + 61
+		local dropped, built, enqueue_event = c:snapshot().dropped, 0, internal.enqueue_event
+		internal.enqueue_event = function(...)
+			built = built + 1
+			return enqueue_event(...)
+		end
+		for _ = 1, 50 do
+			c:update(0)
+		end
+		internal.enqueue_event = nil
+		assert(built == 0 and c:snapshot().dropped == dropped, "built " .. built .. " events in 50 frames")
+		local evs = deliver(c)
+		assert(#evs == 2 and evs[1].event_name == "progression_start" and evs[2].event_name == "economy_tx")
+		c:shutdown()
+	end
+
+	-- During a close every call is refused and changes nothing. The close itself sends the
+	-- starts and the sums that waited, in the session they were taken in, and ends it last.
+	for _, answers in ipairs({ "at_once", "later" }) do
+		local c, gp, internal = new_client("app_close_answered_" .. answers)
+		assert(c:session_start() and c:flush(10))
+		fill(c)
+		local p, p_err = gp:start_progression("level", "closing")
+		local t, t_err = c:start_tutorial("closing")
+		assert(p_err == "queue_full" and t_err == "queue_full")
+		for i = 1, 10 do
+			assert(gp:earn("res_" .. i, i, "exit"))
+		end
+		local saved_http, held = http.request, {}
+		local seen, last = {}, nil
+		http.request = function(url, method, callback, headers, body)
+			for _, ev in ipairs(decode_json(body).events or {}) do
+				last = ev.event_name
+				seen[last] = (seen[last] or 0) + 1
+			end
+			held[#held + 1] = callback
+			if answers == "at_once" then
+				callback(nil, nil, { status = 202, response = '{"accepted":1}' })
+			end
+		end
+		local closed, ok, err
+		assert(c:shutdown(5, function(done, code)
+			closed, ok, err = true, done, code
+		end))
+		assert((closed == true) == (answers == "at_once"), "a close waits for its answers")
+		local queued = #internal.queue.items
+		refuses("shutdown", p:finish("success"))
+		refuses("shutdown", t:step("one", 1))
+		refuses("shutdown", t:complete())
+		assert(not p:is_ended() and not t:is_ended() and #internal.queue.items == queued)
+		for _ = 1, 40 do
+			local answering = held
+			held = {}
+			for i = 1, answers == "later" and #answering or 0 do
+				answering[i](nil, nil, { status = 202, response = '{"accepted":1}' })
+			end
+			c:update(0.1)
+		end
+		http.request = saved_http
+		assert(closed and ok == true and err == nil, "close answered " .. tostring(ok) .. "/" .. tostring(err))
+		assert(seen.progression_start == 1 and seen.tutorial_start == 1 and seen.economy_tx == 10)
+		assert(seen["app.session_started"] == nil, "a close must not open sessions")
+		assert(seen["app.session_ended"] == 1 and last == "app.session_ended")
+	end
+
+	-- A server has no session whose end would keep its close going.
+	do
+		local c, gp = new_client("app_close_of_a_server", { source = "backend" })
+		fill(c)
+		for i = 1, 5 do
+			local _, p_err = gp:start_progression("match", "match_" .. i)
+			assert(p_err == "queue_full")
+		end
+		requests = {}
+		assert(c:shutdown(5))
+		local starts = 0
+		for _, ev in ipairs(drain_requests()) do
+			starts = starts + (ev.event_name == "progression_start" and 1 or 0)
+		end
+		assert(starts == 5, "a close sends every start that waited, got " .. starts)
+	end
+
+	-- A close sends in as many rounds as its deadline allows, and not one round longer.
+	do
+		local c, gp = new_client("app_close_on_a_slow_connection")
+		fill(c)
+		for i = 1, 40 do
+			assert(gp:earn("res_" .. i, i, "exit"))
+		end
+		local saved_http, sent = http.request, 0
+		http.request = function(url, method, callback, headers, body)
+			socket.now = socket.now + 1
+			sent = sent + #decode_json(body).events
+			callback(nil, nil, { status = 202, response = '{"accepted":1}' })
+		end
+		local from = socket.now
+		local ok
+		assert(c:shutdown(5, function(done)
+			ok = done
+		end))
+		c:update(0.1)
+		http.request = saved_http
+		assert(ok == false and sent >= 8 and socket.now - from <= 7,
+			"sent " .. sent .. " in " .. (socket.now - from) .. " s, answered " .. tostring(ok))
+	end
+
+	-- Past its deadline a close sends nothing more, but the durable spool takes every
+	-- accepted sum for the next launch, however many rounds that needs.
+	do
+		local files = {}
+		local function copy(value)
+			if type(value) ~= "table" then
+				return value
+			end
+			local out = {}
+			for k, v in pairs(value) do
+				out[k] = copy(v)
+			end
+			return out
+		end
+		sys.get_save_file = function(app, name)
+			return app .. "/" .. name
+		end
+		sys.save = function(path, record)
+			files[path] = copy(record)
+			return true
+		end
+		sys.load = function(path)
+			return copy(files[path]) or {}
+		end
+		local c, gp = new_client("app_close_without_network", { buffer_size = 4, spool_enabled = true })
+		local saved_http = http.request
+		http.request = function() end
+		fill(c)
+		for i = 1, 30 do
+			assert(gp:earn("res_" .. i, i, "exit"))
+		end
+		local closed, ok, err
+		assert(c:shutdown(5, function(done, code)
+			closed, ok, err = true, done, code
+		end))
+		socket.now = socket.now + 6
+		c:update(0.1)
+		http.request = saved_http
+		sys.get_save_file, sys.save, sys.load = nil, nil, nil
+		local kept = 0
+		for _, record in pairs(files) do
+			for _, ev in ipairs(type(record.events) == "table" and record.events or {}) do
+				kept = kept + (ev.event_name == "economy_tx" and 1 or 0)
+			end
+		end
+		assert(kept == 30, "kept " .. kept .. " of 30 accepted sums")
+		assert(closed and ok == false and err == "pending", "close answered " .. tostring(ok) .. "/" .. tostring(err))
+	end
 end
 
 -- 3. Canonical conformance runner against verbatim conformance/gameplay-v1.json

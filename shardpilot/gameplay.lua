@@ -230,8 +230,6 @@ local function get_state(client)
 	if not state then
 		state = setmetatable({
 			client = client,
-			denial_epoch = 0,
-			pending_start_count = 0,
 			open_list = {},
 			open_by_id = {},
 			active_by_key = {},
@@ -261,17 +259,24 @@ function ClientState:unregister_open(prog)
 	end
 end
 
-local BUCKET_RETRY_FACT = { activity = true, retryable = true, retained_errors = { queue_full = true } }
 local ECONOMY_V3_OPTIONS = { schema_version = 3 }
 
+-- What was taken under a declaration goes out under the same one, or once the
+-- player granted.
+local function may_send(client, bucket)
+	return client.consent_state == "granted" or lifecycle.is_current(client, bucket.fact.origin)
+end
+
+-- Sends a sum as it was taken: for the player of its calls, whoever plays now.
 function ClientState:emit_bucket(bucket)
-	if bucket.admission_mark ~= nil and lifecycle.admission_mark(self.client) ~= bucket.admission_mark then
+	local client = self.client
+	if not may_send(client, bucket) then
 		return false, "consent_changed"
 	end
-	if not self.client or not self.client.initialized then
+	if not client.initialized then
 		return false, "shutdown"
 	end
-	if lifecycle.is_queue_full(self.client) then
+	if lifecycle.is_queue_full(client) then
 		return false, "queue_full"
 	end
 	local out = {
@@ -287,7 +292,7 @@ function ClientState:emit_bucket(bucket)
 	if bucket.count and bucket.count > 1 then
 		out.count = bucket.count
 	end
-	return self.client:enqueue_event("economy_tx", out, nil, BUCKET_RETRY_FACT, false, ECONOMY_V3_OPTIONS)
+	return client:enqueue_event("economy_tx", out, nil, bucket.fact, false, ECONOMY_V3_OPTIONS)
 end
 
 function ClientState:remove_bucket_at(index)
@@ -304,25 +309,6 @@ function ClientState:remove_bucket(target)
 		if q[i] == target then
 			self:remove_bucket_at(i)
 			break
-		end
-	end
-end
-
-function ClientState:flush_pending_starts(allow_closing)
-	if self.pending_start_count <= 0 then
-		return
-	end
-	if lifecycle.is_queue_full(self.client) then
-		return
-	end
-	local list = self.open_list
-	for i = 1, #list do
-		local prog = list[i]
-		if prog._pending_queue_start then
-			local ok, err = prog:_flush_pending_queue_start(allow_closing)
-			if not ok and err == "queue_full" then
-				return
-			end
 		end
 	end
 end
@@ -348,60 +334,27 @@ function ClientState:flush_due_buckets(now_ms)
 	end
 end
 
-function ClientState:flush_progression_buckets(prog_id)
+-- Sends the sums of one progression, or all of them, oldest first. Once the
+-- queue is full the rest of them stay and are due.
+function ClientState:flush_buckets(prog_id)
 	local q = self.bucket_queue
-	if #q == 0 or not prog_id then
-		return
-	end
 	local full = false
 	local i = 1
 	while i <= #q do
 		local bucket = q[i]
-		if bucket and bucket.progression_id == prog_id then
+		if prog_id == nil or bucket.progression_id == prog_id then
+			if not full then
+				local ok, err = self:emit_bucket(bucket)
+				full = not ok and err == "queue_full"
+			end
 			if full then
 				bucket.due = true
 				i = i + 1
 			else
-				local ok, err = self:emit_bucket(bucket)
-				if not ok and err == "queue_full" then
-					bucket.due = true
-					full = true
-					i = i + 1
-				else
-					self:remove_bucket_at(i)
-				end
+				self:remove_bucket_at(i)
 			end
 		else
 			i = i + 1
-		end
-	end
-end
-
-function ClientState:flush_all_buckets()
-	local q = self.bucket_queue
-	if #q == 0 then
-		return
-	end
-	local full = false
-	local i = 1
-	while i <= #q do
-		local bucket = q[i]
-		if bucket then
-			if full then
-				bucket.due = true
-				i = i + 1
-			else
-				local ok, err = self:emit_bucket(bucket)
-				if not ok and err == "queue_full" then
-					bucket.due = true
-					full = true
-					i = i + 1
-				else
-					self:remove_bucket_at(i)
-				end
-			end
-		else
-			table.remove(q, i)
 		end
 	end
 end
@@ -419,8 +372,7 @@ end
 
 function ClientState:on_pause(now_ms)
 	now_ms = now_ms or clock.unix_ms()
-	self:flush_pending_starts(false)
-	self:flush_all_buckets()
+	self:flush_buckets()
 	local list = self.open_list
 	for i = 1, #list do
 		pause_timer(list[i]._timer, self.client, now_ms)
@@ -457,14 +409,11 @@ function ClientState:on_admitted()
 end
 
 function ClientState:on_denied()
-	self.denial_epoch = self.denial_epoch + 1
-	self.pending_start_count = 0
 	self:clear_buckets()
 	local list = self.open_list
 	for i = #list, 1, -1 do
 		local prog = list[i]
 		prog._pending_late_start = false
-		prog._pending_queue_start = false
 		prog._ended = true
 		prog._denied = true
 		self.open_by_id[prog.id] = nil
@@ -472,23 +421,32 @@ function ClientState:on_denied()
 	end
 end
 
-function ClientState:on_flush_resources()
-	self:flush_pending_starts(true)
-	self:flush_all_buckets()
+-- Another player or another admission: the sums that wait go out as they were
+-- taken, or not at all, and the next calls open sums of their own.
+function ClientState:on_origin_changed()
+	local q = self.bucket_queue
+	for i = #q, 1, -1 do
+		local bucket = q[i]
+		if not may_send(self.client, bucket) then
+			self:remove_bucket_at(i)
+		elseif not lifecycle.is_current(self.client, bucket.fact.origin) then
+			bucket.due = true
+			if self.active_by_key[bucket.key] == bucket then
+				self.active_by_key[bucket.key] = nil
+			end
+		end
+	end
 end
 
-function ClientState:on_clear_resources()
-	self:clear_buckets()
+function ClientState:on_flush_resources()
+	self:flush_buckets()
 end
 
 function ClientState:has_owed_work()
-	return #self.bucket_queue > 0 or self.pending_start_count > 0
+	return #self.bucket_queue > 0
 end
 
 function ClientState:on_tick(now_ms)
-	if self.pending_start_count > 0 then
-		self:flush_pending_starts(false)
-	end
 	if #self.bucket_queue == 0 then
 		return
 	end
@@ -496,21 +454,7 @@ function ClientState:on_tick(now_ms)
 end
 
 function ClientState:on_before_shutdown()
-	if lifecycle.is_admitted(self.client) then
-		self:flush_pending_starts(true)
-		self:flush_all_buckets()
-	else
-		self:clear_buckets()
-		self.pending_start_count = 0
-	end
-	local list = self.open_list
-	for i = #list, 1, -1 do
-		local prog = list[i]
-		if not prog._pending_queue_start then
-			self.open_by_id[prog.id] = nil
-			table.remove(list, i)
-		end
-	end
+	self.open_list, self.open_by_id = {}, {}
 end
 
 -- Progression object methods
@@ -570,6 +514,9 @@ function Progression:set_duration_ms(ms)
 	if self._refused then
 		return false, self._refusal_reason
 	end
+	if lifecycle.was_denied(self._client, self) then
+		return false, "consent_denied"
+	end
 	if not valid_unsigned_32(ms) then
 		return record_client_refusal(self._client, "invalid_duration_ms")
 	end
@@ -577,65 +524,34 @@ function Progression:set_duration_ms(ms)
 	return true
 end
 
+-- The typed fields that a start and its end share. They win over own props.
+function Progression:_typed(out)
+	out.progression_id = self.id
+	out.kind = self.kind
+	out.name = self.name
+	out.index = self.index
+	out.attempt = self.attempt
+	out.mode = self.mode
+	out.parent_id = self.parent_id
+	out.late = self._late or nil
+	return out
+end
+
+function Progression:_send_start()
+	local client = self._client
+	local out = copy_props(self._start_props)
+	local version = progression_schema_version(client)
+	return lifecycle.send_start(client, self, "progression_start", self:_typed(out),
+		version ~= 1 and { schema_version = version } or nil)
+end
+
 function Progression:_emit_late_start()
 	if not self._pending_late_start or self._ended then
 		return
 	end
 	self._pending_late_start = false
-	local out = copy_props(self._start_props) or {}
-	out.progression_id = self.id
-	out.kind = self.kind
-	out.name = self.name
-	out.index = self.index
-	out.attempt = self.attempt
-	out.mode = self.mode
-	out.parent_id = self.parent_id
-	out.late = true
-	local version = progression_schema_version(self._client)
-	local ok = track_event(self._client, "progression_start", out, version)
-	if ok then
-		self._late = true
-	end
-end
-
-function Progression:_flush_pending_queue_start(allow_closing)
-	if not self._pending_queue_start or self._ended then
-		return true
-	end
-	local client = self._client
-	if not client or not client.initialized or (not allow_closing and client.closing) then
-		return false, "shutdown"
-	end
-	if lifecycle.is_queue_full(client) then
-		return false, "queue_full"
-	end
-	local out = copy_props(self._start_props) or {}
-	out.progression_id = self.id
-	out.kind = self.kind
-	out.name = self.name
-	out.index = self.index
-	out.attempt = self.attempt
-	out.mode = self.mode
-	out.parent_id = self.parent_id
-	out.late = nil
-	local version = progression_schema_version(client)
-	local ok, err
-	if allow_closing then
-		local opts = version ~= 1 and { schema_version = version } or nil
-		ok, err = client:enqueue_event("progression_start", out, nil, BUCKET_RETRY_FACT, false, opts)
-	else
-		ok, err = track_event(client, "progression_start", out, version)
-	end
-	if ok or err ~= "queue_full" then
-		self._pending_queue_start = false
-		if self._state and self._state.pending_start_count > 0 then
-			self._state.pending_start_count = self._state.pending_start_count - 1
-		end
-	end
-	if ok then
-		return true
-	end
-	return false, err
+	self._late = true
+	self:_send_start()
 end
 
 function Progression:reopen()
@@ -646,8 +562,7 @@ function Progression:reopen()
 	if not client or not client.initialized or client.closing then
 		return record_client_refusal(client, "shutdown")
 	end
-	if self._denied or (self._state and self._state.denial_epoch ~= self._denial_epoch) or lifecycle.is_denied(client) then
-		self._denied = true
+	if lifecycle.was_denied(client, self) then
 		return record_client_refusal(client, "consent_denied")
 	end
 	if not self._ended then
@@ -669,7 +584,7 @@ function Progression:finish(result, options)
 	if self._refused then
 		return false, self._refusal_reason
 	end
-	if self._denied then
+	if lifecycle.was_denied(self._client, self) then
 		return false, "consent_denied"
 	end
 	if self._ended then
@@ -710,25 +625,13 @@ function Progression:finish(result, options)
 		duration_ms = read_timer_ms(self._timer, self._client, clock.unix_ms())
 	end
 
-	if self._pending_queue_start then
-		local qok, qerr = self:_flush_pending_queue_start(false)
-		if not qok and qerr == "queue_full" then
-			return false, "queue_full"
-		end
+	local blocked = lifecycle.blocked_by(self._client, self)
+	if blocked then
+		return record_client_refusal(self._client, blocked)
 	end
+	self._state:flush_buckets(self.id)
 
-	if self._state then
-		self._state:flush_progression_buckets(self.id)
-	end
-
-	out.progression_id = self.id
-	out.kind = self.kind
-	out.name = self.name
-	out.index = self.index
-	out.attempt = self.attempt
-	out.mode = self.mode
-	out.parent_id = self.parent_id
-	out.late = self._late and true or nil
+	self:_typed(out)
 	out.result = result
 	out.duration_ms = duration_ms
 	out.score = score
@@ -737,21 +640,19 @@ function Progression:finish(result, options)
 
 	local version = progression_schema_version(self._client)
 	local ok, err = track_event(self._client, "progression_end", out, version)
-	if not ok and err == "queue_full" then
-		return false, "queue_full"
+	if not ok and err ~= "consent_unknown" then
+		-- A refusal changes nothing: the progression stays open, its clock runs on.
+		return false, err
 	end
 
-	if self._state then
-		self._state:unregister_open(self)
-	end
+	self._state:unregister_open(self)
 	self._pending_late_start = false
 	self._ended = true
 	self._final_duration_ms = duration_ms
-
-	if not ok and err == "consent_unknown" then
+	if not ok then
 		return false, "consent_pending"
 	end
-	return ok, err
+	return true
 end
 
 local function build_progression(bound_target, kind, name, options, restored, prog_id_override)
@@ -860,7 +761,6 @@ local function build_progression(bound_target, kind, name, options, restored, pr
 		record_client_refusal(client, props_err)
 		return make_refused_progression(props_err), props_err
 	end
-	local out = copy_props(start_props)
 
 	local now_ms = clock.unix_ms()
 	next_start_seq = next_start_seq + 1
@@ -875,12 +775,11 @@ local function build_progression(bound_target, kind, name, options, restored, pr
 		parent_id = parent_id,
 		_client = client,
 		_state = state,
-		_denial_epoch = state.denial_epoch,
+		_denials = lifecycle.denials(client),
 		_start_seq = start_seq,
 		_timer = new_timer(client, now_ms, initial_elapsed_ms),
 		_start_props = start_props,
 		_pending_late_start = false,
-		_pending_queue_start = false,
 		_late = false,
 		_continues = 0,
 		_refused = false,
@@ -908,35 +807,16 @@ local function build_progression(bound_target, kind, name, options, restored, pr
 		return obj, nil
 	end
 
-	out.progression_id = obj.id
-	out.kind = obj.kind
-	out.name = obj.name
-	out.index = obj.index
-	out.attempt = obj.attempt
-	out.mode = obj.mode
-	out.parent_id = obj.parent_id
-	out.late = nil
-
-	local version = progression_schema_version(client)
-	local ok, err = track_event(client, "progression_start", out, version)
-	if ok then
-		return obj, nil
-	end
-	if err == "queue_full" then
-		obj._pending_queue_start = true
-		state.pending_start_count = state.pending_start_count + 1
-		return obj, "queue_full"
+	local ok, err = obj:_send_start()
+	if ok or err == "queue_full" then
+		return obj, err
 	end
 	if err == "consent_unknown" then
 		obj._pending_late_start = true
 		return obj, "consent_pending"
 	end
-	if err == "consent_denied" then
-		state:unregister_open(obj)
-		obj._denied = true
-		obj._ended = true
-	end
-	return obj, err
+	state:unregister_open(obj)
+	return make_refused_progression(err), err
 end
 
 local function current_progression_impl(bound_target, kind, name)
@@ -1050,9 +930,7 @@ local function track_resource(bound_target, direction, resource, amount, reason,
 		end
 		local state = get_state(client)
 		local now_ms = clock.unix_ms()
-		local admission_mark = lifecycle.admission_mark(client)
-		local key = (admission_mark or "")
-			.. "\0" .. direction
+		local key = direction
 			.. "\0" .. clean_resource
 			.. "\0" .. clean_reason
 			.. "\0" .. (item_type or "")
@@ -1107,7 +985,7 @@ local function track_resource(bound_target, direction, resource, amount, reason,
 		end
 		local new_bucket = {
 			key = key,
-			admission_mark = admission_mark,
+			fact = lifecycle.delayed_fact(client),
 			direction = direction,
 			currency_type = clean_resource,
 			amount = amount,

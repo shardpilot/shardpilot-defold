@@ -6,15 +6,17 @@
   `start_tutorial`, and the optional `shardpilot.gameplay` module (`start_progression`,
   `current_progression`, `restore_progression`, `:finish`, `:reopen`, `earn`,
   `spend`).
-- Full-queue handling for gameplay resources, progressions, and tutorials: up to
-  64 distinct aggregated resource buckets wait at once (a 65th distinct bucket
-  returns `false, "queue_full"` and keeps nothing; same-key sums exceeding
-  `1e308` split into two buckets within the 64 limit), buckets refused by
-  `queue_full` are retained and retried when room frees (including across
-  multi-pass shutdown until deadline, with zero-allocation oldest-only tick
-  probing while full), `finish`/`step`/`complete`/`skip` leave objects open and
-  unchanged on `queue_full`, and `start_progression`/`start_tutorial` defer
-  their start event until queue capacity frees.
+- A full event queue no longer loses gameplay work. Accepted sums wait for room,
+  at most 64 at once (a call that would open a 65th returns
+  `false, "queue_full"` and keeps nothing; two sums of one key that together pass
+  `1e308` stay two), and so do the starts of progressions and tutorials. A
+  refused `finish`, `step`, `complete` or `skip` leaves its object open and
+  unchanged, whatever the reason.
+- What waits belongs to the player and the consent answer it was taken under. On
+  `identify`, `set_anonymous_id` or a new consent answer a start that still waits
+  is dropped and never sent under the new one; a sum goes out for its own player.
+- `shutdown` sends waiting sums and starts before the session end, as long as its
+  deadline allows, and leaves the rest to the durable spool.
 
 ## v0.27.0
 

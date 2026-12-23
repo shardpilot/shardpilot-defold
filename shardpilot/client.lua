@@ -2330,7 +2330,9 @@ function Client:user_events_pending_for_other(user_id)
 			return true
 		end
 	end
-	return false
+	-- Gameplay starts and sums of this user that wait behind a full queue, even
+	-- when all it holds is anonymous. A flush lets them in.
+	return self.user_id ~= nil and queue.size(self.queue) > 0 and lifecycle.has_owed_work(self)
 end
 
 function Client:discard_promotion_retries()
@@ -2343,6 +2345,11 @@ function Client:identify(user_id)
 		return false, "invalid_user_id"
 	end
 	local identity_changed = user_id ~= self.user_id
+	if identity_changed then
+		-- Gameplay starts and sums that wait were taken for the player of now:
+		-- what the queue has room for goes in as theirs, before the check below.
+		lifecycle.flush_resources(self)
+	end
 	-- A Mode B identity CHANGE is REFUSED while event work snapshotted to
 	-- another verified user remains undrained (queued, in flight, or on the
 	-- durable spool) — the event-plane twin of set_anonymous_id's rotation
@@ -2366,6 +2373,7 @@ function Client:identify(user_id)
 		purchase.invalidate(self)
 	end
 	self.user_id = user_id
+	lifecycle.origin_changed(self)
 	if identity_changed and self.config.token_provider then
 		-- A cached Mode B JWT vouches for the session it was minted in — the
 		-- anonymous session, or a previously identified user. Reusing it for
@@ -2479,7 +2487,13 @@ function Client:set_anonymous_id(anonymous_id)
 	--     first would ship an old-anon summary under a token minted for the
 	--     new anon — the same whole-batch bind_anon rejection as the spool
 	--     case.
+	--   * gameplay starts and sums that wait for room keep the old anon too. The
+	--     flush here puts in what fits, and a queue that takes no more is not
+	--     empty, so the queue check covers them.
 	-- The host retries the rotation once the pending work clears.
+	if anonymous_id ~= self.anonymous_id then
+		lifecycle.flush_resources(self)
+	end
 	local rotating = self.config.token_provider and anonymous_id ~= self.anonymous_id
 	if rotating and (queue.size(self.queue) > 0 or self.in_flight_batch ~= nil
 		or self.token_request_in_flight or self:consent_outbox_anon_pending()
@@ -2520,6 +2534,7 @@ function Client:set_anonymous_id(anonymous_id)
 		purchase.invalidate(self)
 	end
 	self.anonymous_id = anonymous_id
+	lifecycle.origin_changed(self)
 	self:persist_identity()
 	if rotating then
 		-- A cached Mode B JWT was minted with bind_anon = the OLD anon. Even with
@@ -2971,9 +2986,9 @@ function Client:set_consent(decision, notice)
 		self.delivery_epoch = self.delivery_epoch + 1
 	end
 	purchase.invalidate(self)
-	if granted and self.consent_state ~= "granted" and non_objection_recording.admitted(self) then
-		-- Flush pending resource buckets accepted under non-objection BEFORE
-		-- flipping to granted so they retain their non-objection admission mark.
+	if granted and self:analytics_admitted() then
+		-- Gameplay starts and sums that wait were taken under the earlier answer:
+		-- what the queue has room for goes in under it, BEFORE this one counts.
 		lifecycle.flush_resources(self)
 	end
 	self.consent_state = next_state
@@ -4028,6 +4043,10 @@ function Client:enqueue_event(event_name, props, context, fact, host_event, opti
 		return self:_record_refusal("consent_unknown", fact)
 	end
 	local mark = self.consent_state ~= "granted" and non_objection_recording.mark(self) or nil
+	-- A gameplay start or sum that waited for room is sent as what it was when
+	-- it was taken: under that admission, for that player.
+	local origin = fact and fact.origin
+	if origin then mark = origin.mark ~= "granted" and origin.mark or nil end
 	-- Keep ASCII-only normalization identical at admission and on the wire.
 	-- Only public track calls reject owned names; typed producers bypass that
 	-- predicate while retaining all lifecycle, consent and delivery gates.
@@ -4087,6 +4106,9 @@ function Client:enqueue_event(event_name, props, context, fact, host_event, opti
 		event_id = fact.event_id
 		if fact.omit_user_id then
 			user_id = nil
+		end
+		if origin then
+			user_id, anonymous_override = origin.user_id, origin.anonymous_id
 		end
 		-- An owed experiment fact enqueued LATE carries the identity of
 		-- the moment its treatment applied. The full envelope audit for a
@@ -7932,6 +7954,12 @@ function Client:shutdown()
 	self:retry_spool_purge()
 	local suppress_wire = not self:analytics_admitted()
 	local session_end_owed = false
+	if not suppress_wire then
+		-- Gameplay starts and sums that waited for room go before the session
+		-- end, here and in the loop below: after it each would open a session of
+		-- its own. While some still wait the queue is full and refuses the end.
+		lifecycle.flush_resources(self)
+	end
 	if self.session_active then
 		-- session_end completes the local teardown even while consent is
 		-- denied or unknown (the wire event is suppressed inside session_end);
@@ -8030,8 +8058,8 @@ function Client:shutdown()
 	-- deferred session end and the owed exposure facts get their chance to
 	-- enqueue — in PASSES, because the freed room may be as small as one
 	-- slot (buffer_size = 1 is a valid config): each pass enqueues what
-	-- fits (the session end first), then delivers or durably spools the
-	-- just-queued events to free room for the next pass. The loop ends
+	-- fits (waiting gameplay work, then the session end, first), then
+	-- delivers or durably spools it to free room for the next pass. The loop ends
 	-- when nothing deliverable is owed, or when a pass moves nothing —
 	-- and the shutdown contract governs throughout: every owed fact is
 	-- SENT, durably SPOOLED, or shutdown stays retryable, never dropped
@@ -8042,6 +8070,11 @@ function Client:shutdown()
 	local owed_session_end = session_end_owed
 	while true do
 		local enqueued_any = false
+		if not suppress_wire then
+			local before_resources = queue.size(self.queue)
+			lifecycle.flush_resources(self)
+			enqueued_any = queue.size(self.queue) > before_resources
+		end
 		if owed_session_end and self.session_active then
 			-- The room the full queue denied session_end() may exist now:
 			-- complete the session teardown. Only a STILL-full queue is
@@ -8053,13 +8086,6 @@ function Client:shutdown()
 				enqueued_any = true
 			elseif retry_err ~= "queue_full" then
 				return false, retry_err
-			end
-		end
-		if not suppress_wire then
-			local before_resources = queue.size(self.queue)
-			lifecycle.flush_resources(self)
-			if queue.size(self.queue) > before_resources then
-				enqueued_any = true
 			end
 		end
 		if not suppress_wire and #self.owed_summaries > 0 then
@@ -8113,7 +8139,10 @@ function Client:shutdown()
 			or (self.consent_state == "granted" and self.experiments ~= nil
 				and self.experiments:has_owed_exposures())
 		if enqueued_any then
-			local sent, send_err = self:flush({ include_summaries = false })
+			-- Past the deadline of a bounded close this sends nothing more: what
+			-- is left goes to the durable spool, or the close answers for it.
+			local sent, send_err = self:flush({ include_summaries = false,
+				deadline_ms = self.closing and self.closing.deadline_ms })
 			if not sent then
 				-- Same posture as the first flush: a terminal rejection
 				-- dropped the batch (no remnant), and a vacuous capture
@@ -8131,9 +8160,6 @@ function Client:shutdown()
 		end
 		if not still_owed then
 			break
-		end
-		if self.closing and self.closing.deadline_ms and clock.unix_ms() >= self.closing.deadline_ms then
-			return false, self:flush_deadline_code()
 		end
 		if not enqueued_any then
 			-- A full pass moved nothing into the queue while something is

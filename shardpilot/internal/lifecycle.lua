@@ -1,11 +1,14 @@
--- Internal weak-reference bridge between client instances and SDK modules.
--- Keeps pause, resume, clock-shift, consent and periodic tick hooks
--- event-driven with zero per-frame allocations when idle.
+-- Internal bridge between a client and the SDK modules that watch it. Pause,
+-- resume, clock-shift, consent and periodic tick hooks are event-driven with
+-- zero per-frame allocations when idle.
+--
+-- The client owns its observers and the starts that wait for room, so what it
+-- owes does not depend on the game keeping an object. Nothing global holds the
+-- client: an abandoned one is collected together with them.
 
 local M = {}
 
 local clients_by_facade = setmetatable({}, { __mode = "kv" })
-local observers_by_client = setmetatable({}, { __mode = "k" })
 local default_client = nil
 local next_observer_seq = 0
 
@@ -30,10 +33,10 @@ function M.observe(client, observer)
 	if not client or not observer then
 		return
 	end
-	local set = observers_by_client[client]
+	local set = client._observers
 	if not set then
-		set = setmetatable({}, { __mode = "k" })
-		observers_by_client[client] = set
+		set = {}
+		client._observers = set
 	end
 	if not set[observer] then
 		next_observer_seq = next_observer_seq + 1
@@ -42,152 +45,31 @@ function M.observe(client, observer)
 end
 
 function M.unobserve(client, observer)
-	local set = client and observers_by_client[client]
+	local set = client and client._observers
 	if set and observer then
 		set[observer] = nil
 	end
 end
 
-local function ordered_observers(client)
-	local set = client and observers_by_client[client]
+-- Calls the hook on every observer that has it, in the order they came.
+local function notify(client, hook, argument)
+	local set = client and client._observers
 	if not set then
-		return nil
+		return
 	end
 	local ordered = {}
 	for observer, seq in pairs(set) do
-		ordered[#ordered + 1] = { observer = observer, seq = seq }
+		if observer[hook] then
+			ordered[#ordered + 1] = { observer = observer, seq = seq }
+		end
 	end
 	table.sort(ordered, function(a, b)
 		return a.seq < b.seq
 	end)
-	return ordered
-end
-
-function M.pause(client, now_ms)
-	local ordered = ordered_observers(client)
-	if not ordered then
-		return
-	end
 	for i = 1, #ordered do
 		local observer = ordered[i].observer
-		if observer.on_pause then
-			observer:on_pause(now_ms)
-		end
+		observer[hook](observer, argument)
 	end
-end
-
-function M.resume(client, now_ms)
-	local set = client and observers_by_client[client]
-	if not set then
-		return
-	end
-	for observer in pairs(set) do
-		if observer.on_resume then
-			observer:on_resume(now_ms)
-		end
-	end
-end
-
-function M.shift_times(client, back_ms)
-	local set = client and observers_by_client[client]
-	if not set then
-		return
-	end
-	for observer in pairs(set) do
-		if observer.on_shift_times then
-			observer:on_shift_times(back_ms)
-		end
-	end
-end
-
-function M.admitted(client)
-	local ordered = ordered_observers(client)
-	if not ordered then
-		return
-	end
-	for i = 1, #ordered do
-		local observer = ordered[i].observer
-		if observer.on_admitted then
-			observer:on_admitted()
-		end
-	end
-end
-
-function M.denied(client)
-	local ordered = ordered_observers(client)
-	if not ordered then
-		return
-	end
-	for i = 1, #ordered do
-		local observer = ordered[i].observer
-		if observer.on_denied then
-			observer:on_denied()
-		end
-	end
-end
-
-function M.tick(client, now_ms)
-	local set = client and observers_by_client[client]
-	if not set then
-		return
-	end
-	for observer in pairs(set) do
-		if observer.on_tick then
-			observer:on_tick(now_ms)
-		end
-	end
-end
-
-function M.before_shutdown(client, now_ms)
-	local ordered = ordered_observers(client)
-	if not ordered then
-		return
-	end
-	for i = 1, #ordered do
-		local observer = ordered[i].observer
-		if observer.on_before_shutdown then
-			observer:on_before_shutdown(now_ms)
-		end
-	end
-end
-
-function M.flush_resources(client)
-	local ordered = ordered_observers(client)
-	if not ordered then
-		return
-	end
-	for i = 1, #ordered do
-		local observer = ordered[i].observer
-		if observer.on_flush_resources then
-			observer:on_flush_resources()
-		end
-	end
-end
-
-function M.clear_resources(client)
-	local ordered = ordered_observers(client)
-	if not ordered then
-		return
-	end
-	for i = 1, #ordered do
-		local observer = ordered[i].observer
-		if observer.on_clear_resources then
-			observer:on_clear_resources()
-		end
-	end
-end
-
-function M.has_owed_work(client)
-	local set = client and observers_by_client[client]
-	if not set then
-		return false
-	end
-	for observer in pairs(set) do
-		if observer.has_owed_work and observer:has_owed_work() then
-			return true
-		end
-	end
-	return false
 end
 
 function M.source(client)
@@ -211,9 +93,14 @@ function M.is_denied(client)
 	return client.consent_state == "denied" or client.consent_state == "denied_forced_minor"
 end
 
-function M.is_queue_full(client)
-	local q = client and client.queue
-	return q ~= nil and #q.items >= q.limit
+function M.denials(client)
+	return client._denials or 0
+end
+
+-- Whether an object was made under a denial or lived through one: it answers
+-- consent_denied for good, also after a later yes.
+function M.was_denied(client, owner)
+	return owner._denied == true or owner._denials ~= M.denials(client) or M.is_denied(client)
 end
 
 function M.admission_mark(client)
@@ -227,6 +114,184 @@ function M.admission_mark(client)
 		return client.non_objection_admission.mark
 	end
 	return nil
+end
+
+-- Whether the queue has no room for one more event. The first event after a
+-- session ended opens the next one, whose own start needs a place as well.
+function M.is_queue_full(client)
+	local q = client and client.queue
+	if q == nil then
+		return false
+	end
+	local opens = client.session == nil and client.ended_session ~= nil and M.source(client) ~= "backend"
+	return #q.items + (opens and 2 or 1) > q.limit
+end
+
+-- The fact of an event that may go out later than it was taken: a full queue
+-- only delays it, and it keeps the admission and the player of its own moment.
+local ONLY_DELAYED_BY = { queue_full = true }
+
+function M.delayed_fact(client)
+	return {
+		activity = true,
+		retryable = true,
+		retained_errors = ONLY_DELAYED_BY,
+		origin = {
+			mark = M.admission_mark(client),
+			decision = client.consent_decision_seq,
+			user_id = client.user_id,
+			anonymous_id = client.anonymous_id,
+		},
+	}
+end
+
+function M.is_current(client, origin)
+	return origin.mark == M.admission_mark(client)
+		and origin.user_id == client.user_id
+		and origin.anonymous_id == client.anonymous_id
+end
+
+-- STARTS THAT MET A FULL QUEUE wait on the client, oldest first, and go out when
+-- there is room. Their call was answered with a refusal, so none is ever sent as
+-- something else: after a change of the player, of the admission or of the
+-- consent decision it is dropped, also when the earlier player comes back.
+local function drop_stale_starts(client)
+	local starts = client._waiting_starts
+	for i = starts and #starts or 0, 1, -1 do
+		local start = starts[i]
+		local origin = start.fact.origin
+		if origin.decision ~= client.consent_decision_seq or not M.is_current(client, origin) then
+			table.remove(starts, i)
+			start.owner._start_waits = false
+			client.stats.dropped = client.stats.dropped + 1
+		end
+	end
+end
+
+function M.flush_starts(client)
+	local starts = client._waiting_starts
+	if not starts or not starts[1] or M.is_queue_full(client) then
+		return
+	end
+	drop_stale_starts(client)
+	while starts[1] and not M.is_queue_full(client) do
+		local start = table.remove(starts, 1)
+		local ok, err = client:enqueue_event(start.name, start.props, nil, start.fact, false, start.options)
+		if not ok and err == "queue_full" then
+			table.insert(starts, 1, start)
+			return
+		end
+		start.owner._start_waits = false
+	end
+end
+
+-- Sends the start of an object, after the ones that already wait.
+function M.send_start(client, owner, name, props, options)
+	M.flush_starts(client)
+	local fact = M.delayed_fact(client)
+	local ok, err = client:enqueue_event(name, props, nil, fact, true, options)
+	if not ok and err == "queue_full" then
+		local starts = client._waiting_starts or {}
+		client._waiting_starts = starts
+		starts[#starts + 1] = { owner = owner, name = name, props = props, options = options, fact = fact }
+		owner._start_waits = true
+	end
+	return ok, err
+end
+
+-- Why a step or an end of an object cannot be sent now, if it cannot: the client
+-- closes, or the start still waits, which goes out before anything else.
+function M.blocked_by(client, owner)
+	if not client.initialized or client.closing then
+		return "shutdown"
+	end
+	if owner._start_waits then
+		M.flush_starts(client)
+	end
+	return owner._start_waits and "queue_full" or nil
+end
+
+-- The player, the admission or the consent decision changed.
+function M.origin_changed(client)
+	drop_stale_starts(client)
+	notify(client, "on_origin_changed")
+end
+
+function M.admitted(client)
+	M.origin_changed(client)
+	notify(client, "on_admitted")
+end
+
+function M.denied(client)
+	client._denials = M.denials(client) + 1
+	drop_stale_starts(client)
+	notify(client, "on_denied")
+end
+
+function M.pause(client, now_ms)
+	M.flush_starts(client)
+	notify(client, "on_pause", now_ms)
+end
+
+function M.resume(client, now_ms)
+	local set = client and client._observers
+	if not set then
+		return
+	end
+	for observer in pairs(set) do
+		if observer.on_resume then
+			observer:on_resume(now_ms)
+		end
+	end
+end
+
+function M.shift_times(client, back_ms)
+	local set = client and client._observers
+	if not set then
+		return
+	end
+	for observer in pairs(set) do
+		if observer.on_shift_times then
+			observer:on_shift_times(back_ms)
+		end
+	end
+end
+
+function M.tick(client, now_ms)
+	M.flush_starts(client)
+	local set = client._observers
+	if not set then
+		return
+	end
+	for observer in pairs(set) do
+		if observer.on_tick then
+			observer:on_tick(now_ms)
+		end
+	end
+end
+
+-- Sends what waits, starts before sums, as far as the queue has room.
+function M.flush_resources(client)
+	M.flush_starts(client)
+	notify(client, "on_flush_resources")
+end
+
+function M.before_shutdown(client)
+	M.flush_resources(client)
+	notify(client, "on_before_shutdown")
+end
+
+function M.has_owed_work(client)
+	local starts = client._waiting_starts
+	if starts and starts[1] then
+		return true
+	end
+	for observer in pairs(client._observers or {}) do
+		if observer.has_owed_work and observer:has_owed_work() then
+			return true
+		end
+	end
+	return false
 end
 
 return M
