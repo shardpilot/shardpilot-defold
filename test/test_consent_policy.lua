@@ -3031,10 +3031,14 @@ end
 local function test_the_age_ads_rules_are_asked_for_only_when_requested()
 	for _, ask in ipairs({ "__nil__", false, true }) do
 		reset()
-		prepare(context({ workspace_key = "ws_1", app_key = "app_1", environment_key = "env_1",
-			locale = "en-GB", platform = "android", age_ads_rules = ask }))
+		local ctx = context({ workspace_key = "ws_1", app_key = "app_1", environment_key = "env_1",
+			locale = "en-GB", platform = "android", age_ads_rules = ask })
+		prepare(ctx)
+		prepare(ctx)
 		local expected = ask == true and AGE_ADS_REQUEST or (AGE_ADS_REQUEST:gsub('"age_ads_rules_schema":1,', "", 1))
-		assert_equal(requests[1] and requests[1].body, expected, "the request bytes, asked " .. tostring(ask))
+		local marked = expected:gsub('"locale":', '"launch":"first","locale":', 1)
+		assert_equal(requests[1] and requests[1].body, marked, "the first request bytes, asked " .. tostring(ask))
+		assert_equal(requests[2] and requests[2].body, expected, "the unmarked request bytes, asked " .. tostring(ask))
 	end
 	for _, extra in ipairs({ { age_band = { vocabulary = "coarse", band = "adult" } }, { age_ads_rules = "true" }, { age_ads_rules = 1 } }) do
 		reset()
@@ -3160,11 +3164,19 @@ local function test_scope_key_wire_contract()
 			local sent = json.decode(requests[1].body)
 			local expected = { workspace_key = ctx.workspace_key, app_key = ctx.app_key,
 				environment_key = ctx.environment_key, app_version = ctx.app_version,
-				locale = ctx.locale, platform = ctx.platform, store = ctx.store }
+				locale = ctx.locale, platform = ctx.platform, store = ctx.store,
+				launch = "first" }
 			if advisory then expected.advisory = true end
 			for key, value in pairs(expected) do assert_equal(sent[key], value, key) end
 			for key in pairs(sent) do assert_true(expected[key] ~= nil, "unexpected request field " .. key) end
 			assert_unsigned(decision, tostring(decision.reason))
+			local second_decision, second_calls = prepare(ctx)
+			assert_equal(second_calls, 1); assert_equal(#requests, 2)
+			local second_sent = json.decode(requests[2].body)
+			expected.launch = nil
+			for key, value in pairs(expected) do assert_equal(second_sent[key], value, "second " .. key) end
+			for key in pairs(second_sent) do assert_true(expected[key] ~= nil, "unexpected second request field " .. key) end
+			assert_unsigned(second_decision, tostring(second_decision.reason))
 		end)
 	end
 	for _, axis in ipairs({ "workspace", "app", "environment", "all" }) do
@@ -3262,6 +3274,215 @@ local function test_the_request_platform_is_folded_to_the_twelve()
 	end
 end
 
+local function launch_field(request)
+	assert_true(request ~= nil, "expected a captured request")
+	return json.decode(request.body).launch
+end
+
+local function test_launch_mark_marks_only_first_answered_request()
+	reset()
+	next_response_body = plan({ scope = { workspace_key = "ws_1", app_key = "app_1", environment_key = "env_1" } })
+	local plain_ctx = context({ workspace_key = "ws_1", app_key = "app_1", environment_key = "env_1",
+		locale = "en-GB", platform = "android" })
+	local unmarked_bytes = AGE_ADS_REQUEST:gsub('"age_ads_rules_schema":1,', "", 1)
+	local marked_bytes = unmarked_bytes:gsub('"locale":', '"launch":"first","locale":', 1)
+
+	local first, first_calls = prepare(plain_ctx)
+	assert_equal(first_calls, 1)
+	assert_unsigned(first, "first answered request")
+	local second, second_calls = prepare(plain_ctx)
+	assert_equal(second_calls, 1)
+	assert_unsigned(second, "second answered request")
+	assert_equal(#requests, 2, "two requests sent")
+	assert_equal(requests[1].body, marked_bytes, "first request carries launch=first")
+	assert_equal(requests[2].body, unmarked_bytes, "second request omits launch byte for byte")
+end
+
+local function test_launch_mark_side_by_side_requests_mark_only_the_first()
+	reset()
+	local saved_request = http.request
+	local pending = {}
+	http.request = function(url, method, callback, headers, body, options)
+		requests[#requests + 1] = { url = url, method = method, headers = headers, body = body, options = options }
+		pending[#pending + 1] = callback
+	end
+	local first_decision, second_decision = nil, nil
+	consent_policy.prepare(golden_context(), function(decision) first_decision = decision end)
+	consent_policy.prepare(golden_advisory_context(), function(decision) second_decision = decision end)
+	http.request = saved_request
+
+	assert_equal(#requests, 2, "both side-by-side requests sent")
+	assert_equal(launch_field(requests[1]), "first", "only the first side-by-side request is marked")
+	assert_equal(launch_field(requests[2]), nil, "the second side-by-side request is unmarked")
+
+	pending[1](nil, nil, { status = 200, response = golden("resolved"), headers = next_response_headers })
+	pending[2](nil, nil, { status = 200, response = golden("resolved-advisory"), headers = next_response_headers })
+	assert_unsigned(first_decision, "first side-by-side caller receives its answer")
+	assert_unsigned(second_decision, "second side-by-side caller receives its answer")
+	assert_true(second_decision.advisory ~= nil, "second side-by-side caller receives its advisory")
+end
+
+local function test_launch_mark_returns_when_no_status_before_deadline()
+	-- Status 0 before deadline returns the mark so the next request carries it.
+	reset()
+	next_status = 0
+	next_response_body = ""
+	prepare(context())
+	next_status = 200
+	next_response_body = plan()
+	prepare(context())
+	prepare(context())
+	assert_equal(#requests, 3)
+	assert_equal(launch_field(requests[1]), "first", "first no-connection attempt is marked")
+	assert_equal(launch_field(requests[2]), "first", "retry after status 0 before deadline is marked")
+	assert_equal(launch_field(requests[3]), nil, "call after answered retry is unmarked")
+
+	-- A nil response (no status) before deadline and a synchronous reentrant retry also carry the mark.
+	reset()
+	local saved_request = http.request
+	local attempt = 0
+	http.request = function(url, method, callback, headers, body, options)
+		attempt = attempt + 1
+		requests[#requests + 1] = { url = url, method = method, headers = headers, body = body, options = options }
+		if attempt == 1 then
+			callback(nil, nil, nil)
+		else
+			callback(nil, nil, { status = 200, response = plan(), headers = next_response_headers })
+		end
+	end
+	local retried = nil
+	consent_policy.prepare(context(), function(decision)
+		if decision.reason == "transport_error" then
+			consent_policy.prepare(context(), function(second) retried = second end)
+		end
+	end)
+	http.request = saved_request
+	assert_unsigned(retried, "reentrant retry succeeds")
+	assert_equal(#requests, 2)
+	assert_equal(launch_field(requests[1]), "first")
+	assert_equal(launch_field(requests[2]), "first")
+
+	-- A synchronous transport error raised by http.request returns the mark.
+	reset()
+	local saved_throw = http.request
+	http.request = function() error("transport threw") end
+	local ok = pcall(consent_policy.prepare, context(), function() end)
+	http.request = saved_throw
+	assert_true(not ok, "transport error propagates")
+	next_status = 200
+	next_response_body = plan()
+	prepare(context())
+	assert_equal(#requests, 1)
+	assert_equal(launch_field(requests[1]), "first", "mark survives a transport throw")
+end
+
+local function test_launch_mark_is_spent_on_http_400_and_500()
+	for _, status in ipairs({ 400, 500 }) do
+		reset()
+		next_status = status
+		next_response_body = golden("refusal")
+		prepare(context())
+		next_status = 200
+		next_response_body = plan()
+		prepare(context())
+		assert_equal(#requests, 2, "two requests for status " .. status)
+		assert_equal(launch_field(requests[1]), "first", "first marked for status " .. status)
+		assert_equal(launch_field(requests[2]), nil, "second unmarked after status " .. status)
+	end
+end
+
+local function test_launch_mark_is_spent_on_deadline()
+	for _, status in ipairs({ 0, 200 }) do
+		reset()
+		local saved_request = http.request
+		http.request = function(url, method, callback, headers, body, options)
+			requests[#requests + 1] = { url = url, method = method, headers = headers, body = body, options = options }
+			socket.now = socket.now + 16
+			callback(nil, nil, { status = status, response = status == 200 and plan() or "" })
+		end
+		local first_decision = nil
+		consent_policy.prepare(context(), function(decision) first_decision = decision end)
+		http.request = saved_request
+		assert_equal(first_decision.reason, "deadline_exceeded")
+
+		next_status = 200
+		next_response_body = plan()
+		prepare(context())
+		assert_equal(#requests, 2, "two requests for deadline status " .. status)
+		assert_equal(launch_field(requests[1]), "first")
+		assert_equal(launch_field(requests[2]), nil, "deadline spends the mark even on status " .. status)
+	end
+end
+
+local function test_launch_mark_survives_pre_send_refusals()
+	reset()
+	local bad_decision, bad_calls = prepare(context({ workspace_key = "" }))
+	assert_equal(bad_calls, 1)
+	assert_equal(bad_decision.reason, "invalid_request")
+
+	-- Caller cannot supply launch directly (closed context vocabulary).
+	local caller_launch = prepare(context({ launch = "first" }))
+	assert_equal(caller_launch.reason, "invalid_request")
+
+	local saved_http = http
+	http = nil
+	local no_http = prepare(context())
+	http = saved_http
+	assert_equal(no_http.reason, "transport_unavailable")
+
+	local saved_encode = json.encode
+	json.encode = function() error("encode failed") end
+	local bad_encode = prepare(context())
+	json.encode = saved_encode
+	assert_equal(bad_encode.reason, "encoder_failed")
+
+	assert_equal(#requests, 0, "none of the pre-send refusals sent a network request")
+
+	next_status = 200
+	next_response_body = plan()
+	prepare(context())
+	assert_equal(#requests, 1, "one network request sent")
+	assert_equal(launch_field(requests[1]), "first", "first network request after refusals is marked")
+end
+
+local function test_launch_mark_not_renewed_by_focus_locale_or_invalidate()
+	reset()
+	next_status = 200
+	next_response_body = plan()
+
+	-- 1. First request of launch.
+	prepare(context({ locale = "en" }))
+	-- 2. Return from background / focus gained (as in examples/minimal/main.script).
+	consent_policy.invalidate()
+	prepare(context({ locale = "en" }))
+	-- 3. Another language.
+	prepare(context({ locale = "de" }))
+	-- 4. Explicit invalidate followed by another prepare.
+	consent_policy.invalidate()
+	prepare(context({ locale = "de" }))
+
+	assert_equal(#requests, 4, "four requests sent")
+	assert_equal(launch_field(requests[1]), "first", "only the first request carries launch")
+	assert_equal(launch_field(requests[2]), nil, "focus return does not renew the mark")
+	assert_equal(launch_field(requests[3]), nil, "locale change does not renew the mark")
+	assert_equal(launch_field(requests[4]), nil, "invalidate does not renew the mark")
+end
+
+local function test_launch_mark_starts_fresh_in_a_new_process()
+	reset()
+	next_status = 200
+	next_response_body = plan()
+	prepare(context())
+	assert_equal(launch_field(requests[1]), "first", "first process request is marked")
+
+	-- Fresh process: reload the module with no persisted state.
+	package.loaded["shardpilot.consent_policy"] = nil
+	consent_policy = require "shardpilot.consent_policy"
+	prepare(context())
+	assert_equal(#requests, 2)
+	assert_equal(launch_field(requests[2]), "first", "new process starts with a fresh launch mark")
+end
+
 local tests = {
 	test_the_request_platform_is_folded_to_the_twelve,
 	test_no_unauthenticated_plan_has_authority,
@@ -3341,6 +3562,14 @@ local tests = {
 	test_the_age_ads_rules_are_asked_for_only_when_requested,
 	test_each_age_ads_fixture_parses_into_the_rules,
 	test_malformed_or_unknown_age_ads_rules_yield_none,
+	test_launch_mark_marks_only_first_answered_request,
+	test_launch_mark_side_by_side_requests_mark_only_the_first,
+	test_launch_mark_returns_when_no_status_before_deadline,
+	test_launch_mark_is_spent_on_http_400_and_500,
+	test_launch_mark_is_spent_on_deadline,
+	test_launch_mark_survives_pre_send_refusals,
+	test_launch_mark_not_renewed_by_focus_locale_or_invalidate,
+	test_launch_mark_starts_fresh_in_a_new_process,
 }
 
 -- ⚠ ipairs STOPS AT A NIL HOLE, SILENTLY. A scene renamed or deleted but left

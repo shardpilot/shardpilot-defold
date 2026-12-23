@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- The first consent-policy request sent to the network in each launch now
+  carries `"launch": "first"` automatically so studios can count game starts
+  before consent; concurrent and later requests in the same launch omit the
+  field and stay byte-for-byte unchanged. Needs the ShardPilot service of
+  23 December 2026 or later; an older self-hosted copy answers 400 to the first
+  request.
+
 ## v0.26.3
 
 - A pause ends when it should, also after the device clock was set back. The SDK keeps
