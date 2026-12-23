@@ -124,6 +124,10 @@ local active_context = nil
 -- A response must belong to the current context epoch.
 local generation = 0
 
+-- In-memory launch mark: only the first network request of a launch carries
+-- `"launch": "first"`. Values: "ready", "in_flight", "spent".
+local launch_mark = "ready"
+
 -- Requests of one context share an epoch and stand side by side, whatever each
 -- asks for: every caller gets its own answer.
 
@@ -1563,7 +1567,12 @@ function M.prepare(context, callback)
 	-- it cannot represent, and an error thrown out of prepare is not a strict
 	-- decision — it is NO decision, so the one callback this module promises
 	-- never arrives and the caller has nothing to fail closed on.
-	local encoded_ok, encoded = pcall(json.encode, request_body(context))
+	local payload = request_body(context)
+	local marked = launch_mark == "ready"
+	if marked then
+		payload.launch = "first"
+	end
+	local encoded_ok, encoded = pcall(json.encode, payload)
 	if not encoded_ok or type(encoded) ~= "string" then
 		callback(fallback("encoder_failed", "the request body could not be encoded"))
 		return
@@ -1584,14 +1593,34 @@ function M.prepare(context, callback)
 		callback(decision)
 	end
 
+	local function finish_launch(response, arrived)
+		if not marked or launch_mark ~= "in_flight" then
+			return
+		end
+		local has_status = type(response) == "table" and type(response.status) == "number" and response.status > 0
+		local past_deadline = arrived ~= nil and arrived > deadline
+		if has_status or past_deadline then
+			launch_mark = "spent"
+		else
+			launch_mark = "ready"
+		end
+	end
+
 	local origin, origin_field = policy_origin(context)
 	local headers = { ["Content-Type"] = "application/json", [sdk_header.NAME] = sdk_header.VALUE }
 	if origin_field == "app_url" and platform.detect() ~= "web" then
 		-- Avoid leaving the native pool an app connection when ingest starts.
 		headers.Connection = "close"
 	end
-	http.request(trim_slash(origin) .. ROUTE, "POST", function(_, _, response)
+	if marked then
+		launch_mark = "in_flight"
+	end
+	local sent_ok, send_err = pcall(http.request, trim_slash(origin) .. ROUTE, "POST", function(_, _, response)
+		if settled then
+			return
+		end
 		local arrived = now_seconds()
+		finish_launch(response, arrived)
 		if not arrived then
 			settle(fallback("clock_unavailable", "no clock is available to hold the deadline"))
 			return
@@ -1701,6 +1730,12 @@ function M.prepare(context, callback)
 		end
 		settle(decision)
 	end, headers, encoded, { timeout = limit })
+	if not sent_ok then
+		if marked and launch_mark == "in_flight" then
+			launch_mark = "ready"
+		end
+		error(send_err, 0)
+	end
 end
 
 return M
