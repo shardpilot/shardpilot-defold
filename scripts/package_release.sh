@@ -22,6 +22,7 @@ zip -r "$out_dir/$name" \
   CHANGELOG.md \
   SECURITY.md \
   docs \
+  .claude/skills/connect-a-game/SKILL.md \
   .claude/skills/shardpilot-defold-integration/SKILL.md
 
 echo "$out_dir/$name"

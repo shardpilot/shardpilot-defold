@@ -652,8 +652,12 @@ the `other` fallback retain their existing behavior; see the
 
 ## AI-assisted integration
 
-Integrating with an AI coding tool (Claude Code or similar)? This repo ships a
-customer-facing integration skill at
+Connecting a game with an AI coding tool (Claude Code or similar)? Point it at
+[`.claude/skills/connect-a-game/SKILL.md`](../.claude/skills/connect-a-game/SKILL.md).
+It is one page: what every game sends, with the calls, and the check that all of
+it has arrived.
+
+For the details this repo ships a second, customer-facing integration skill at
 [`.claude/skills/shardpilot-defold-integration/SKILL.md`](../.claude/skills/shardpilot-defold-integration/SKILL.md)
 — point your tool at it for the install paths, credential rules, the
 consent-first contract, and a verify-your-integration checklist, all written
