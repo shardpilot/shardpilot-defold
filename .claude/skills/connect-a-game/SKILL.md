@@ -13,8 +13,8 @@ Write down what it has: levels, matches or runs; a tutorial; screens; features s
 bonus; coins, energy or lives; ads; purchases; accounts. For each, find where it begins, ends or
 changes. Search for calls that send events already.
 
-Ask the person only what the code cannot tell: the addresses and keys that the SDK needs, an
-analytics read key for step 6, and whether the game has a server.
+Ask the person only what the code cannot tell: the SDK's addresses and keys, an analytics read key
+for step 6, and whether the game has a server.
 
 ## 2. Start the SDK
 
@@ -23,7 +23,7 @@ Follow the README of the SDK (https://github.com/shardpilot/shardpilot-defold). 
 Crash reports start with `crash.init` and a key of their own. Set `crash_hooks_enabled = true`, or errors of scripts are not reported. For a test report call `error("test")` in `on_message`.
 
 **Leave consent and age alone.** The game's question, its words, moment and default stay as they
-are. Pass the answer on with `shardpilot.set_consent`, also one given earlier. The SDK keeps it and sends no event before it: do not work around that. Crash reports do not wait.
+are. Pass each answer on once with `shardpilot.set_consent`, an older one too, but not at every start: the SDK keeps it. It sends no event before the answer: do not work around that. Crash reports do not wait.
 
 ## 3. Send what every game sends
 
@@ -79,7 +79,7 @@ shardpilot.track("boss_met", { boss = "dragon" })
   the logic.
 
 **Never send one of these things under a name of your own**, such as `level_started` or
-`coins_spent`. Replace such a name when you find it.
+`coins_spent`. Replace one that you find.
 
 ## 4. Add the game's own events
 
