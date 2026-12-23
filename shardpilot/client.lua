@@ -7826,6 +7826,32 @@ function Client:bounded_shutdown(timeout_seconds, callback)
 	return true
 end
 
+-- Gameplay starts and sums that waited behind a full queue leave in rounds, as
+-- long as rounds succeed and there is time: what fits goes in and is drained like
+-- the rest, and the session ends after the last of it. Whatever is left then, the
+-- finish step keeps on disk or answers for.
+function Client:drain_waiting_gameplay(closing)
+	while closing.drained and closing.drained[1] and self:analytics_admitted()
+		and (lifecycle.has_owed_work(self) or (closing.gameplay_rounds and self.session_active)) do
+		local left_ms, before = closing.deadline_ms - clock.unix_ms(), queue.size(self.queue)
+		lifecycle.flush_resources(self)
+		if not lifecycle.has_owed_work(self) then
+			self:session_end("app_final")
+		end
+		if left_ms <= 0 or queue.size(self.queue) == before then
+			return
+		end
+		closing.gameplay_rounds = true
+		closing.drained = nil
+		self:bounded_flush(left_ms / 1000, function(ok, code)
+			closing.drained = closing.drained or { ok, code }
+		end)
+		if not closing.drained then
+			self:persist()
+		end
+	end
+end
+
 -- Finish the close once the drain has settled, or force it at the deadline.
 -- Runs from bounded_shutdown and from every update() while closing.
 function Client:advance_close()
@@ -7833,6 +7859,7 @@ function Client:advance_close()
 	if not closing or closing.result then
 		return
 	end
+	self:drain_waiting_gameplay(closing)
 	local expired = clock.unix_ms() >= closing.deadline_ms
 	if not closing.drained and not expired then
 		return

@@ -999,6 +999,44 @@ do
 		return out
 	end
 
+	-- Runs a scene with a save-file store. The scene and the caller get a call that returns
+	-- the events in it.
+	local function with_disk(scene)
+		local files = {}
+		local function saved_events()
+			local out = {}
+			for _, record in pairs(files) do
+				for _, ev in ipairs(type(record.events) == "table" and record.events or {}) do
+					out[#out + 1] = ev
+				end
+			end
+			return out
+		end
+		local function copy(value)
+			if type(value) ~= "table" then
+				return value
+			end
+			local out = {}
+			for k, v in pairs(value) do
+				out[k] = copy(v)
+			end
+			return out
+		end
+		sys.get_save_file = function(app, name)
+			return app .. "/" .. name
+		end
+		sys.save = function(path, record)
+			files[path] = copy(record)
+			return true
+		end
+		sys.load = function(path)
+			return copy(files[path]) or {}
+		end
+		scene(saved_events)
+		sys.get_save_file, sys.save, sys.load = nil, nil, nil
+		return saved_events()
+	end
+
 	local function refuses(expected, ok, err)
 		assert(ok == false and err == expected, "expected " .. expected .. ", got " .. tostring(ok) .. "/" .. tostring(err))
 	end
@@ -1283,68 +1321,92 @@ do
 
 	-- During a close every call is refused and changes nothing. The close itself sends the
 	-- starts and the sums that waited, in the session they were taken in, and ends it last.
-	for _, answers in ipairs({ "at_once", "later" }) do
-		local c, gp, internal = new_client("app_close_answered_" .. answers)
-		assert(c:session_start() and c:flush(10))
-		fill(c)
-		local p, p_err = gp:start_progression("level", "closing")
-		local t, t_err = c:start_tutorial("closing")
-		assert(p_err == "queue_full" and t_err == "queue_full")
-		for i = 1, 10 do
-			assert(gp:earn("res_" .. i, i, "exit"))
-		end
-		local saved_http, held = http.request, {}
-		local seen, last = {}, nil
-		http.request = function(url, method, callback, headers, body)
-			for _, ev in ipairs(decode_json(body).events or {}) do
-				last = ev.event_name
-				seen[last] = (seen[last] or 0) + 1
+	-- It takes the rounds it needs, also where it could leave the rest to the disk.
+	for _, case in ipairs({ { answers = "at_once" }, { answers = "later" }, { answers = "later", disk = true } }) do
+		local function scene(saved_events)
+			local c, gp, internal = new_client("app_close_" .. case.answers .. (case.disk and "_disk" or ""),
+				{ spool_enabled = case.disk == true })
+			assert(c:session_start() and c:flush(10))
+			fill(c)
+			local p, p_err = gp:start_progression("level", "closing")
+			local t, t_err = c:start_tutorial("closing")
+			assert(p_err == "queue_full" and t_err == "queue_full")
+			for i = 1, 10 do
+				assert(gp:earn("res_" .. i, i, "exit"))
 			end
-			held[#held + 1] = callback
-			if answers == "at_once" then
-				callback(nil, nil, { status = 202, response = '{"accepted":1}' })
+			local saved_http, held = http.request, {}
+			local seen, last = {}, nil
+			http.request = function(url, method, callback, headers, body)
+				for _, ev in ipairs(decode_json(body).events or {}) do
+					last = ev.event_name
+					seen[last] = (seen[last] or 0) + 1
+				end
+				held[#held + 1] = callback
+				if case.answers == "at_once" then
+					callback(nil, nil, { status = 202, response = '{"accepted":1}' })
+				end
 			end
-		end
-		local closed, ok, err
-		assert(c:shutdown(5, function(done, code)
-			closed, ok, err = true, done, code
-		end))
-		assert((closed == true) == (answers == "at_once"), "a close waits for its answers")
-		local queued = #internal.queue.items
-		refuses("shutdown", p:finish("success"))
-		refuses("shutdown", t:step("one", 1))
-		refuses("shutdown", t:complete())
-		assert(not p:is_ended() and not t:is_ended() and #internal.queue.items == queued)
-		for _ = 1, 40 do
-			local answering = held
-			held = {}
-			for i = 1, answers == "later" and #answering or 0 do
-				answering[i](nil, nil, { status = 202, response = '{"accepted":1}' })
+			local closed, ok, err
+			assert(c:shutdown(5, function(done, code)
+				closed, ok, err = true, done, code
+			end))
+			assert((closed == true) == (case.answers == "at_once"), "a close waits for its answers")
+			local queued = #internal.queue.items
+			refuses("shutdown", p:finish("success"))
+			refuses("shutdown", t:step("one", 1))
+			refuses("shutdown", t:complete())
+			assert(not p:is_ended() and not t:is_ended() and #internal.queue.items == queued)
+			for round = 1, 40 do
+				local answering = held
+				held = {}
+				for i = 1, case.answers == "later" and #answering or 0 do
+					answering[i](nil, nil, { status = 202, response = '{"accepted":1}' })
+				end
+				c:update(0.1)
+				if case.disk and round == 1 then
+					local saved = saved_events()
+					assert(#saved == 2 and saved[1].event_name == "progression_start", "a round on its way is saved as well")
+				end
 			end
-			c:update(0.1)
+			http.request = saved_http
+			assert(closed and ok == true and err == nil, "close answered " .. tostring(ok) .. "/" .. tostring(err))
+			assert(seen.progression_start == 1 and seen.tutorial_start == 1 and seen.economy_tx == 10)
+			assert(seen["app.session_started"] == nil, "a close must not open sessions")
+			assert(seen["app.session_ended"] == 1 and last == "app.session_ended")
 		end
-		http.request = saved_http
-		assert(closed and ok == true and err == nil, "close answered " .. tostring(ok) .. "/" .. tostring(err))
-		assert(seen.progression_start == 1 and seen.tutorial_start == 1 and seen.economy_tx == 10)
-		assert(seen["app.session_started"] == nil, "a close must not open sessions")
-		assert(seen["app.session_ended"] == 1 and last == "app.session_ended")
+		if case.disk then
+			assert(#with_disk(scene) == 0, "nothing is left for the next launch")
+		else
+			scene()
+		end
 	end
 
-	-- A server has no session whose end would keep its close going.
-	do
-		local c, gp = new_client("app_close_of_a_server", { source = "backend" })
-		fill(c)
-		for i = 1, 5 do
-			local _, p_err = gp:start_progression("match", "match_" .. i)
-			assert(p_err == "queue_full")
-		end
-		requests = {}
-		assert(c:shutdown(5))
+	-- A server has no session whose end would keep its close going, with and without a network.
+	for _, network in ipairs({ true, false }) do
+		local sent = {}
+		local left = with_disk(function()
+			local c, gp = new_client("app_close_of_a_server_" .. tostring(network), { source = "backend", spool_enabled = true })
+			fill(c)
+			for i = 1, 5 do
+				local _, p_err = gp:start_progression("match", "match_" .. i)
+				assert(p_err == "queue_full")
+			end
+			requests = {}
+			local saved_http = http.request
+			if not network then
+				http.request = function() end
+			end
+			assert(c:shutdown(5))
+			socket.now = socket.now + 6
+			c:update(0.1)
+			http.request = saved_http
+			sent = drain_requests()
+		end)
 		local starts = 0
-		for _, ev in ipairs(drain_requests()) do
+		for _, ev in ipairs(network and sent or left) do
 			starts = starts + (ev.event_name == "progression_start" and 1 or 0)
 		end
-		assert(starts == 5, "a close sends every start that waited, got " .. starts)
+		assert(starts == 5, "a close keeps every start that waited, got " .. starts)
 	end
 
 	-- A close sends in as many rounds as its deadline allows, and not one round longer.
@@ -1372,51 +1434,32 @@ do
 	end
 
 	-- Past its deadline a close sends nothing more, but the durable spool takes every
-	-- accepted sum for the next launch, however many rounds that needs.
+	-- accepted sum for the next launch, however many rounds that needs, and the end last.
 	do
-		local files = {}
-		local function copy(value)
-			if type(value) ~= "table" then
-				return value
-			end
-			local out = {}
-			for k, v in pairs(value) do
-				out[k] = copy(v)
-			end
-			return out
-		end
-		sys.get_save_file = function(app, name)
-			return app .. "/" .. name
-		end
-		sys.save = function(path, record)
-			files[path] = copy(record)
-			return true
-		end
-		sys.load = function(path)
-			return copy(files[path]) or {}
-		end
-		local c, gp = new_client("app_close_without_network", { buffer_size = 4, spool_enabled = true })
-		local saved_http = http.request
-		http.request = function() end
-		fill(c)
-		for i = 1, 30 do
-			assert(gp:earn("res_" .. i, i, "exit"))
-		end
 		local closed, ok, err
-		assert(c:shutdown(5, function(done, code)
-			closed, ok, err = true, done, code
-		end))
-		socket.now = socket.now + 6
-		c:update(0.1)
-		http.request = saved_http
-		sys.get_save_file, sys.save, sys.load = nil, nil, nil
-		local kept = 0
-		for _, record in pairs(files) do
-			for _, ev in ipairs(type(record.events) == "table" and record.events or {}) do
-				kept = kept + (ev.event_name == "economy_tx" and 1 or 0)
+		local left = with_disk(function()
+			local c, gp = new_client("app_close_without_network", { buffer_size = 4, spool_enabled = true })
+			assert(c:session_start() and c:flush(10))
+			fill(c)
+			for i = 1, 30 do
+				assert(gp:earn("res_" .. i, i, "exit"))
 			end
+			local saved_http = http.request
+			http.request = function() end
+			assert(c:shutdown(5, function(done, code)
+				closed, ok, err = true, done, code
+			end))
+			socket.now = socket.now + 6
+			c:update(0.1)
+			http.request = saved_http
+		end)
+		local kept = {}
+		for _, ev in ipairs(left) do
+			kept[ev.event_name] = (kept[ev.event_name] or 0) + 1
 		end
-		assert(kept == 30, "kept " .. kept .. " of 30 accepted sums")
+		assert(kept.economy_tx == 30, "kept " .. tostring(kept.economy_tx) .. " of 30 accepted sums")
+		assert(kept["app.session_started"] == nil and kept["app.session_ended"] == 1
+			and left[#left].event_name == "app.session_ended")
 		assert(closed and ok == false and err == "pending", "close answered " .. tostring(ok) .. "/" .. tostring(err))
 	end
 end
