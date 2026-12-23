@@ -89,6 +89,9 @@ end
 -- keep_saved: the client stops, and what it saved waits for the next launch.
 function M.revoke(client, keep_saved)
 	if not client.non_objection_admission then return end
+	if not keep_saved then
+		lifecycle.clear_resources(client)
+	end
 	client.non_objection_admission = nil
 	if client.consent_state ~= "granted" then client:discard_non_objection_events(keep_saved) end
 end

@@ -503,6 +503,153 @@ do
 	assert(#shut_events == 1 and shut_events[1].props.amount == 25 and shut_events[1].props.count == 2 and shut_events[1].props.balance_after == 32)
 end
 
+-- 2b. Regression tests: denied_forced_minor, reopen after denial/shutdown, omitted typed-key spoofing,
+--     non-objection admission basis preservation, and client GC reclamation.
+do
+	-- (a) denied_forced_minor treated as consent_denied everywhere; never leaks late tutorial_start
+	socket.now = 12000
+	local c_minor = make_client({ app_key = "app_forced_minor" }, false)
+	assert(c_minor:set_consent("denied_forced_minor"))
+	local gp_minor = gameplay.new(c_minor)
+
+	local t_minor, tm_err = c_minor:start_tutorial("minor_tut")
+	assert(t_minor ~= nil and tm_err == "consent_denied", "expected consent_denied for start_tutorial under denied_forced_minor, got " .. tostring(tm_err))
+	local r_minor, rm_err = gp_minor:restore_progression("0195c000-0000-7000-8000-000000000501", "quest", "minor_q")
+	assert(r_minor ~= nil and rm_err == "consent_denied", "expected consent_denied for restore_progression under denied_forced_minor, got " .. tostring(rm_err))
+	assert(gp_minor:current_progression("quest") == nil, "restored progression under denied_forced_minor must not be open")
+	local e_ok, e_err = gp_minor:earn("coins", 10, "bonus")
+	assert(e_ok == false and e_err == "consent_denied", "expected consent_denied for earn under denied_forced_minor, got " .. tostring(e_err))
+	assert(c_minor:set_anonymous_id("rotated-adult-actor"))
+	assert(c_minor:set_consent(true))
+	assert(#flush_events(c_minor) == 0, "denied_forced_minor tutorial must never emit late start after actor rotation + grant")
+	c_minor:shutdown()
+
+	-- (b) reopen refused on already-finished handle after denial (even after re-grant) and after shutdown
+	socket.now = 13000
+	local c_reopen = make_client({ app_key = "app_reopen_guards" }, true)
+	local gp_reopen = gameplay.new(c_reopen)
+	local p_pre = assert(gp_reopen:start_progression("level", "pre_deny"))
+	assert(p_pre:finish("failure"))
+	assert(c_reopen:set_consent(false))
+	local ro_ok, ro_err = p_pre:reopen()
+	assert(ro_ok == false and ro_err == "consent_denied", "reopen during denial must refuse with consent_denied, got " .. tostring(ro_err))
+	assert(c_reopen:set_consent(true))
+	local ro2_ok, ro2_err = p_pre:reopen()
+	assert(ro2_ok == false and ro2_err == "consent_denied", "reopen on pre-denial handle after re-grant must refuse with consent_denied, got " .. tostring(ro2_err))
+	assert(gp_reopen:current_progression("level") == nil)
+
+	local p_shut = assert(gp_reopen:start_progression("level", "pre_shut"))
+	assert(p_shut:finish("failure"))
+	c_reopen:shutdown()
+	local rs_ok, rs_err = p_shut:reopen()
+	assert(rs_ok == false and rs_err == "shutdown", "reopen after shutdown must refuse with shutdown, got " .. tostring(rs_err))
+
+	-- (c) custom props cannot spoof omitted typed keys (count, match_id, continues, late, step_id)
+	socket.now = 14000
+	local c_spoof = make_client({ app_key = "app_spoof_guard" }, true)
+	local gp_spoof = gameplay.new(c_spoof)
+	local p_sp = assert(gp_spoof:start_progression("level", "clean_lvl", { props = { late = true, extra = 1 } }))
+	assert(p_sp:finish("success", { props = { continues = 7, done = true } }))
+	assert(gp_spoof:spend("coins", 5, "buy", { props = { count = 99, tag = "x" } }))
+	local t_sp = assert(c_spoof:start_tutorial("clean_tut", { props = { late = true, a = 1 } }))
+	assert(t_sp:step("s1", 1))
+	assert(t_sp:complete({ step_id = "spoof_step", b = 2 }))
+	local sp_evs = flush_events(c_spoof)
+	assert(#sp_evs == 6, "expected 6 events, got " .. #sp_evs)
+	assert(sp_evs[1].event_name == "progression_start" and sp_evs[1].props.late == nil and sp_evs[1].props.extra == 1)
+	assert(sp_evs[2].event_name == "progression_end" and sp_evs[2].props.continues == nil and sp_evs[2].props.done == true)
+	assert(sp_evs[3].event_name == "economy_tx" and sp_evs[3].props.count == nil and sp_evs[3].props.tag == "x")
+	assert(sp_evs[4].event_name == "tutorial_start" and sp_evs[4].props.late == nil and sp_evs[4].props.a == 1)
+	assert(sp_evs[6].event_name == "tutorial_complete" and sp_evs[6].props.step_id == nil and sp_evs[6].props.b == 2)
+	c_spoof:shutdown()
+
+	local srv_sp = make_client({ app_key = "app_spoof_server", source = "backend" }, true)
+	local srv_sp_gp = gameplay.new(srv_sp)
+	local sm = assert(srv_sp_gp:start_progression("match", "m1", { uuid = "8c1f6b1e-0a7e-4d53-9d0e-3b1f2a6c7d88" }))
+	assert(srv_sp_gp:earn("gems", 5, "daily_bonus", { progression = sm, props = { count = 99, match_id = "spoof_m" } }))
+	local srv_evs = flush_events(srv_sp)
+	assert(#srv_evs == 2 and srv_evs[2].event_name == "economy_tx" and srv_evs[2].schema_version == 2)
+	assert(srv_evs[2].props.count == nil, "server economy_tx v2 must strip spoofed count")
+	assert(srv_evs[2].props.match_id == nil, "server economy_tx v2 non-match reason must strip spoofed match_id")
+	srv_sp:shutdown()
+
+	-- (d) buffered resource calls under non-objection preserve their admission basis across later grant or revocation
+	socket.now = 15000
+	local gfile = assert(io.open("test/golden/advisory-non-objection.publishable.v1.json", "rb"))
+	local gbundle = decode_json(gfile:read("*a"))
+	gfile:close()
+	local greq = decode_json(gbundle.golden.request)
+	local no_rec = {}
+	for _, k in ipairs({ "advisory", "age_evidence_class", "attestation", "notice_version", "notice_locale", "policy_version" }) do
+		no_rec[k] = greq[k]
+	end
+	local saved_http = http.request
+	local held_cbs = {}
+	http.request = function(url, method, callback, headers, body, options)
+		held_cbs[#held_cbs + 1] = { url = url, body = body, cb = callback }
+	end
+	local c_no = make_client({
+		app_key = "app_non_obj_res",
+		flush_interval_seconds = 9999,
+	}, false)
+	local gp_no = gameplay.new(c_no)
+	local no_ok, no_err = c_no:record_non_objection(no_rec, function() end)
+	assert(no_ok, "record_non_objection failed: " .. tostring(no_err))
+	assert(gp_no:earn("coins", 40, "level_drop", { balance_after = 40 }))
+	-- Grant consent while the non-objection receipt is still unacknowledged: the buffered earn must flush
+	-- BEFORE consent flips to granted so it stays marked under non_objection rather than joining granted events.
+	local internal_client = require("shardpilot.internal.lifecycle").resolve(c_no)
+	local analytics_retry = require("shardpilot.analytics_retry")
+	assert(c_no:set_consent(true))
+	local found_marked = false
+	for _, item in ipairs(internal_client.queue.items) do
+		if item.event_name == "economy_tx" and item.props and item.props.amount == 40 then
+			assert(analytics_retry.mark(item) ~= nil, "pre-grant non-objection resource bucket must keep its non-objection admission mark")
+			found_marked = true
+		end
+	end
+	assert(found_marked, "pre-grant non-objection resource bucket must flush under its non-objection admission before grant")
+	http.request = saved_http
+	c_no:shutdown()
+
+	-- Revocation of non-objection drops buffered resource buckets so a later grant never emits them
+	socket.now = 16000
+	local c_no2 = make_client({
+		app_key = "app_non_obj_revoke",
+		flush_interval_seconds = 9999,
+	}, false)
+	local gp_no2 = gameplay.new(c_no2)
+	local held2 = {}
+	http.request = function(url, method, callback, headers, body, options)
+		held2[#held2 + 1] = callback
+	end
+	assert(c_no2:record_non_objection(no_rec, function() end))
+	assert(gp_no2:earn("coins", 99, "revoked_drop"))
+	-- Server refuses declaration with 403 -> revokes admission and drops buffered bucket
+	assert(#held2 >= 1)
+	held2[1](nil, nil, { status = 403, response = '{"error":{"code":"forbidden"}}' })
+	http.request = saved_http
+	assert(c_no2:set_consent(true))
+	socket.now = 16070
+	c_no2:update(0)
+	local rev_evs = flush_events(c_no2)
+	assert(#rev_evs == 0, "revoked non-objection resource bucket must be dropped, got " .. #rev_evs)
+	c_no2:shutdown()
+
+	-- (e) Dropping an un-shutdown client after gameplay calls allows GC reclamation (no Lua 5.1 weak-key cycle)
+	socket.now = 17000
+	do
+		local temp = make_client({ app_key = "app_gc_reclaim" }, true)
+		local temp_gp = gameplay.new(temp)
+		assert(temp_gp:start_progression("level", "gc_lvl"))
+		assert(temp_gp:earn("coins", 10, "gc_earn"))
+	end
+	collectgarbage("collect")
+	collectgarbage("collect")
+	local reclaimed = make_client({ app_key = "app_gc_reclaim" }, true)
+	reclaimed:shutdown()
+end
+
 -- 3. Canonical conformance runner against verbatim conformance/gameplay-v1.json
 do
 	local file = assert(io.open("conformance/gameplay-v1.json", "r"), "missing conformance/gameplay-v1.json")

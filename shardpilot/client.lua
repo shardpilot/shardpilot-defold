@@ -2971,6 +2971,11 @@ function Client:set_consent(decision, notice)
 		self.delivery_epoch = self.delivery_epoch + 1
 	end
 	purchase.invalidate(self)
+	if granted and self.consent_state ~= "granted" and non_objection_recording.admitted(self) then
+		-- Flush pending resource buckets accepted under non-objection BEFORE
+		-- flipping to granted so they retain their non-objection admission mark.
+		lifecycle.flush_resources(self)
+	end
 	self.consent_state = next_state
 	if state_changed and self.experiments then
 		-- Every consent TRANSITION opens a new consent epoch: responses

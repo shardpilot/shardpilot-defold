@@ -151,6 +151,32 @@ function M.before_shutdown(client, now_ms)
 	end
 end
 
+function M.flush_resources(client)
+	local ordered = ordered_observers(client)
+	if not ordered then
+		return
+	end
+	for i = 1, #ordered do
+		local observer = ordered[i].observer
+		if observer.on_flush_resources then
+			observer:on_flush_resources()
+		end
+	end
+end
+
+function M.clear_resources(client)
+	local ordered = ordered_observers(client)
+	if not ordered then
+		return
+	end
+	for i = 1, #ordered do
+		local observer = ordered[i].observer
+		if observer.on_clear_resources then
+			observer:on_clear_resources()
+		end
+	end
+end
+
 function M.source(client)
 	if client and client.config and client.config.source then
 		return client.config.source
@@ -163,6 +189,26 @@ function M.is_admitted(client)
 		return false
 	end
 	return client:analytics_admitted() == true
+end
+
+function M.is_denied(client)
+	if not client then
+		return false
+	end
+	return client.consent_state == "denied" or client.consent_state == "denied_forced_minor"
+end
+
+function M.admission_mark(client)
+	if not client then
+		return nil
+	end
+	if client.consent_state == "granted" then
+		return "granted"
+	end
+	if client.non_objection_admission and client.non_objection_admission.mark then
+		return "no:" .. client.non_objection_admission.mark
+	end
+	return nil
 end
 
 return M

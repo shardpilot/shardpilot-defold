@@ -292,6 +292,8 @@ local function settle_tutorial(self, event_name, include_last_step, props, optio
 	out.duration_ms = duration_ms
 	if include_last_step then
 		out.step_id = self._last_step_id
+	else
+		out.step_id = nil
 	end
 
 	self._pending_late_start = false
@@ -372,9 +374,9 @@ function M.start(client, tutorial_id, options)
 
 	local now_ms = clock.unix_ms()
 	if not lifecycle.is_admitted(client) then
-		local consent_err = client.consent_state == "denied" and "consent_denied" or "consent_pending"
+		local is_denied = lifecycle.is_denied(client)
+		local consent_err = is_denied and "consent_denied" or "consent_pending"
 		client:_record_refusal(consent_err)
-		local is_denied = (consent_err == "consent_denied")
 		local obj = setmetatable({
 			id = clean_id,
 			_client = client,
@@ -418,6 +420,7 @@ function M.start(client, tutorial_id, options)
 	end
 
 	out.tutorial_id = clean_id
+	out.late = nil
 	local ok, err = client:track("tutorial_start", out)
 	if ok then
 		return obj, nil

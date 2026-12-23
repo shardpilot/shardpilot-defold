@@ -214,8 +214,8 @@ local function record_client_refusal(client, code)
 	return false, code
 end
 
--- Per-client gameplay state (owned by the SDK client lifecycle, not by a scene).
-local state_by_client = setmetatable({}, { __mode = "k" })
+-- Per-client gameplay state (stored directly on the client so Lua 5.1 weak-key
+-- tables never retain unreachable clients through value->key reference cycles).
 local next_start_seq = 0
 
 local ClientState = {}
@@ -225,16 +225,17 @@ local function get_state(client)
 	if not client then
 		return nil
 	end
-	local state = state_by_client[client]
+	local state = client._gameplay_state
 	if not state then
 		state = setmetatable({
 			client = client,
+			denial_epoch = 0,
 			open_list = {},
 			open_by_id = {},
 			buckets = {},
 			bucket_order = {},
 		}, ClientState)
-		state_by_client[client] = state
+		client._gameplay_state = state
 		lifecycle.observe(client, state)
 	end
 	return state
@@ -259,6 +260,9 @@ function ClientState:unregister_open(prog)
 end
 
 function ClientState:emit_bucket(bucket)
+	if bucket.admission_mark ~= nil and lifecycle.admission_mark(self.client) ~= bucket.admission_mark then
+		return false, "consent_changed"
+	end
 	local out = {
 		direction = bucket.direction,
 		currency_type = bucket.currency_type,
@@ -391,6 +395,7 @@ function ClientState:on_admitted()
 end
 
 function ClientState:on_denied()
+	self.denial_epoch = self.denial_epoch + 1
 	self:clear_buckets()
 	local list = self.open_list
 	for i = #list, 1, -1 do
@@ -401,6 +406,14 @@ function ClientState:on_denied()
 		self.open_by_id[prog.id] = nil
 		list[i] = nil
 	end
+end
+
+function ClientState:on_flush_resources()
+	self:flush_all_buckets()
+end
+
+function ClientState:on_clear_resources()
+	self:clear_buckets()
 end
 
 function ClientState:on_tick(now_ms)
@@ -513,13 +526,17 @@ function Progression:reopen()
 	if self._refused then
 		return false, self._refusal_reason
 	end
-	if self._denied then
-		return false, "consent_denied"
+	local client = self._client
+	if not client or not client.initialized or client.closing then
+		return record_client_refusal(client, "shutdown")
+	end
+	if self._denied or (self._state and self._state.denial_epoch ~= self._denial_epoch) or lifecycle.is_denied(client) then
+		self._denied = true
+		return record_client_refusal(client, "consent_denied")
 	end
 	if not self._ended then
-		return record_client_refusal(self._client, "not_ended")
+		return record_client_refusal(client, "not_ended")
 	end
-	local client = self._client
 	local prev_ms = self._final_duration_ms or 0
 	self._continues = (self._continues or 0) + 1
 	self._ended = false
@@ -594,9 +611,7 @@ function Progression:finish(result, options)
 	out.duration_ms = duration_ms
 	out.score = score
 	out.reason = clean_reason
-	if self._continues > 0 then
-		out.continues = self._continues
-	end
+	out.continues = self._continues > 0 and self._continues or nil
 
 	self._pending_late_start = false
 	self._ended = true
@@ -731,6 +746,7 @@ local function build_progression(bound_target, kind, name, options, restored, pr
 		parent_id = parent_id,
 		_client = client,
 		_state = state,
+		_denial_epoch = state.denial_epoch,
 		_start_seq = start_seq,
 		_timer = new_timer(client, now_ms, initial_elapsed_ms),
 		_start_props = start_props,
@@ -745,7 +761,7 @@ local function build_progression(bound_target, kind, name, options, restored, pr
 		_final_duration_ms = nil,
 	}, Progression)
 
-	if client.consent_state == "denied" then
+	if lifecycle.is_denied(client) then
 		record_client_refusal(client, "consent_denied")
 		obj._denied = true
 		obj._ended = true
@@ -769,6 +785,7 @@ local function build_progression(bound_target, kind, name, options, restored, pr
 	out.attempt = obj.attempt
 	out.mode = obj.mode
 	out.parent_id = obj.parent_id
+	out.late = nil
 
 	local version = progression_schema_version(client)
 	local ok, err = track_event(client, "progression_start", out, version)
@@ -802,7 +819,7 @@ local function current_progression_impl(bound_target, kind, name)
 			return nil
 		end
 	end
-	local state = state_by_client[client]
+	local state = client._gameplay_state
 	if not state then
 		return nil
 	end
@@ -893,12 +910,14 @@ local function track_resource(bound_target, direction, resource, amount, reason,
 	-- Server clients emit economy_tx v2 directly.
 	if version == 3 and not has_own_props then
 		if not lifecycle.is_admitted(client) then
-			local consent_err = client.consent_state == "denied" and "consent_denied" or "consent_pending"
+			local consent_err = lifecycle.is_denied(client) and "consent_denied" or "consent_pending"
 			return record_client_refusal(client, consent_err)
 		end
 		local state = get_state(client)
 		local now_ms = clock.unix_ms()
-		local key = direction
+		local admission_mark = lifecycle.admission_mark(client)
+		local key = (admission_mark or "")
+			.. "\0" .. direction
 			.. "\0" .. clean_resource
 			.. "\0" .. clean_reason
 			.. "\0" .. (item_type or "")
@@ -923,6 +942,7 @@ local function track_resource(bound_target, direction, resource, amount, reason,
 			end
 		end
 		state.buckets[key] = {
+			admission_mark = admission_mark,
 			direction = direction,
 			currency_type = clean_resource,
 			amount = amount,
@@ -941,6 +961,7 @@ local function track_resource(bound_target, direction, resource, amount, reason,
 	out.direction = direction
 	out.currency_type = clean_resource
 	out.amount = amount
+	out.count = nil
 	out.reason = clean_reason
 	out.balance_after = balance_after
 	out.item_type = item_type
@@ -949,7 +970,7 @@ local function track_resource(bound_target, direction, resource, amount, reason,
 	if version == 2 then
 		if clean_reason == "match_reward" or clean_reason == "tower_upgrade" then
 			out.match_id = prog_id
-		elseif clean_reason == "shop_purchase" then
+		else
 			out.match_id = nil
 		end
 	end
