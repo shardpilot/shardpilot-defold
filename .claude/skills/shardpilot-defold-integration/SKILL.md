@@ -54,7 +54,7 @@ the deeper reference.
 
 ## Install
 
-Version pin (CI-checked): this skill matches shardpilot-defold `v0.28.0`.
+Version pin (CI-checked): this skill matches shardpilot-defold `v0.29.0`.
 
 This version includes request compression, a 15-second flush default, independent retry pacing, typed progression/ad verbs, and terminal rejection history; these were absent from `v0.10.1`.
 
@@ -69,10 +69,10 @@ Two supported paths:
 
 ```ini
 [project]
-dependencies#0 = https://github.com/shardpilot/shardpilot-defold/archive/refs/tags/v0.28.0.zip
+dependencies#0 = https://github.com/shardpilot/shardpilot-defold/archive/refs/tags/v0.29.0.zip
 ```
 
-`v0.28.0` is the version this skill matches, and it is the same pin the
+`v0.29.0` is the version this skill matches, and it is the same pin the
 README's Installation section carries.
 
 The earlier off-main `v0.10.1` tag still declares `0.10.0`; see the [changelog](../../../CHANGELOG.md).
@@ -926,13 +926,25 @@ bugs.
   band-forced denial from a chosen one. In a forced-minor session the **only**
   analytics-plane wire request is that denial receipt. Check the SDK
   version and its advertised capabilities before relying on this behaviour.
+- **Start without the age question** *(new in `v0.29.0`)*. Only a game for a general
+  audience of 13 and older, and only where the service allows it now. Ask at every
+  launch with `age_ads_rules = 3` and `advisory = true`. Leave the question out only
+  when `age_ads_rules.start_without_age_question` is `true` and `advisory.estimate` is
+  `SOFT_OPT_OUT`; otherwise, also without an answer, ask the age first. Then show the
+  line and the switch and declare `age_evidence_class = "not_asked"` without
+  `eligible`. `age_question_required` means: ask the age now. An adult age told later
+  is the same declaration as `"eligible_adult"`; what was taken before goes on. A lower
+  age is `set_consent("denied_forced_minor")`. Copy the code of the chapter "Start
+  without the age question" in `docs/sdk-reference.md`; never write the player's
+  answer yourself.
 - **Feature detection.** `shardpilot.supports(capability)` works before
   `init()` and returns `false` for unknown names on older and newer SDKs
   alike. Keys today: `"consent_receipt_outbox"`,
   `"consent_state_denied_forced_minor"`,
   `"experiments_assignment"`, `"experiments_age_band"`, `"event_schema_version"`
   (`track(name, props, context, { schema_version = n })`, n an integer
-  1..65535; anything else answers `schema_version_invalid`).
+  1..65535; anything else answers `schema_version_invalid`),
+  `"start_without_age_question"`.
   `"schema_revision_declaration"` returns `false`. Gate new call shapes on it — including the
   experiment surface, whose config field an older SDK would silently ignore:
 

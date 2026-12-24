@@ -33,10 +33,14 @@ local function eligible(client, operation, draining)
 end
 
 -- The first half of a mark names the player in this environment, the second the
--- declaration.
+-- declaration. A "~" stands between them when nobody had asked the player's age.
 local function player(client)
 	local who, kind = actor(client)
 	return sha256(table.concat({ client.config.environment_id, kind, who, client.anonymous_id, client.user_id or "" }, "\n")):sub(1, 16)
+end
+
+local function mark_of(client, declared)
+	return player(client) .. (snapshot.age_not_asked(declared) and "~" or "") .. sha256(snapshot.key(declared)):sub(1, 16)
 end
 
 function M.mark(client)
@@ -44,10 +48,13 @@ function M.mark(client)
 end
 
 -- Whether this launch may send an event an earlier one saved under `mark`: with
--- the same declaration of the same player, or with that player's grant.
+-- the same declaration of the same player, with that player's grant, or with that
+-- player's declaration as an adult when nobody had asked the age before.
 function M.releases(client, mark)
 	if client.consent_state == "granted" then return mark:sub(1, 16) == player(client) end
-	return mark == M.mark(client)
+	local admission = client.non_objection_admission
+	return mark == M.mark(client) or (admission ~= nil and not snapshot.age_not_asked(admission.snapshot)
+		and mark:sub(1, 17) == admission.mark:sub(1, 16) .. "~")
 end
 
 -- When an event of this player happened, as the service is told. It takes an
@@ -107,6 +114,13 @@ function M.admitted(client)
 	return admission ~= nil and eligible(client, admission, true)
 end
 
+local function retained(client, idempotency_key)
+	for _, receipt in ipairs(client.consent_outbox) do
+		if receipt.idempotency_key == idempotency_key then return true end
+	end
+	return false
+end
+
 function M.poll(client, reason, teardown)
 	if client.non_objection_admission and (teardown or not M.admitted(client)) then M.revoke(client, teardown) end
 	local operation = client.non_objection
@@ -123,11 +137,7 @@ function M.poll(client, reason, teardown)
 		answer(operation, false, "non_objection_timeout")
 		if client.non_objection ~= operation then return end
 	end
-	local retained = false
-	for _, receipt in ipairs(client.consent_outbox) do
-		if receipt.idempotency_key == operation.idempotency_key then retained = true; break end
-	end
-	if not retained and not operation.preparing then reason = reason or "non_objection_superseded" end
+	if not retained(client, operation.idempotency_key) and not operation.preparing then reason = reason or "non_objection_superseded" end
 	if reason then finish(client, operation, false, reason) end
 end
 
@@ -149,6 +159,35 @@ function M.discard_undurable(client)
 	client:diagnose({ scope = "non_objection", status = "dropped", code = "shutdown_undurable", count = #keys })
 end
 
+-- Takes up the next receipt of a call.
+local function next_receipt(operation)
+	local receipt = table.remove(operation.receipts, 1)
+	if receipt then
+		operation.idempotency_key, operation.decided_at = receipt.idempotency_key, receipt.decided_at
+	end
+	return receipt ~= nil
+end
+
+-- The admission of a call begins with its first receipt, or anew when the
+-- service refused the receipt before.
+local function admit(client, operation)
+	if not client.non_objection_admission then
+		local admission = {}
+		for _, key in ipairs({ "actor_identifier", "kind", "anonymous_id", "user_id", "workspace_id", "app_id", "environment_id", "snapshot", "generation" }) do
+			admission[key] = operation[key]
+		end
+		admission.mark = mark_of(client, operation.snapshot)
+		-- The service keeps a recorded declaration, so an earlier launch's answer counts. This launch's receipt still goes out.
+		admission.acknowledged = storage.load_non_objection(client.config) == admission.mark
+		admission.from_ms = (clock.from_iso(operation.decided_at) or 0) + 1000
+		client.non_objection_admission = admission
+	end
+	client:release_saved_events()
+	if client:analytics_admitted() then
+		lifecycle.admitted(client)
+	end
+end
+
 function M.record(client, record, callback)
 	local function refuse(code)
 		if type(callback) == "function" then pcall(callback, false, code) end
@@ -163,11 +202,14 @@ function M.record(client, record, callback)
 		return refuse("non_objection_pending")
 	end
 	local captured, err = snapshot.snapshot(record)
-	-- The same declaration made again goes on with the same events; any other ends them.
+	-- The same declaration made again goes on with the same events. So does that of
+	-- an adult whom nobody had asked before: the service keeps both records. Any
+	-- other ends them.
 	local admission = client.non_objection_admission
 	if captured and admission and generation == client.non_objection_generation
-		and snapshot.equal(admission.snapshot, captured) then
-		admission.generation = generation
+		and (snapshot.equal(admission.snapshot, captured)
+			or (snapshot.age_not_asked(admission.snapshot) and not snapshot.age_not_asked(captured))) then
+		admission.generation, admission.snapshot = generation, captured
 	else
 		M.revoke(client)
 	end
@@ -184,7 +226,9 @@ function M.record(client, record, callback)
 		environment_id = client.config.environment_id, callback = callback, snapshot = captured, preparing = true,
 		generation = generation,
 		deadline_ms = clock.unix_ms() + client.config.http_timeout_seconds * 1000 }
-	if not eligible(client, operation) then
+	-- A declaration without the age is one of an installation, and a signed-in
+	-- player is always asked.
+	if not eligible(client, operation) or (kind ~= "anon" and snapshot.age_not_asked(captured)) then
 		refused(client)
 		return refuse("non_objection_ineligible")
 	end
@@ -192,16 +236,18 @@ function M.record(client, record, callback)
 	-- Recovery never reopens eligibility: only this fresh matching host call
 	-- reattaches a retained record, preserving its decision time and retry key.
 	client:retry_consent_outbox_persist()
+	local own, earlier
 	for _, receipt in ipairs(client.consent_outbox) do
 		if receipt.actor_identifier == who and receipt.kind == kind
 			and receipt.anonymous_id == client.anonymous_id
 			and receipt.workspace_id == operation.workspace_id and receipt.app_id == operation.app_id
-			and receipt.environment_id == operation.environment_id
-			and snapshot.equal(snapshot.from_receipt(receipt), captured) then
-			operation.idempotency_key, operation.decided_at = receipt.idempotency_key, receipt.decided_at; break
+			and receipt.environment_id == operation.environment_id then
+			local declared = snapshot.from_receipt(receipt)
+			if snapshot.equal(declared, captured) then own = own or receipt
+			elseif snapshot.age_not_asked(declared) and not snapshot.age_not_asked(captured) then earlier = receipt end
 		end
 	end
-	if not operation.idempotency_key then
+	if not own then
 		local receipt = assert(snapshot.snapshot(captured))
 		for _, key in ipairs({ "actor_identifier", "kind", "anonymous_id", "workspace_id", "app_id", "environment_id" }) do
 			receipt[key] = operation[key]
@@ -212,29 +258,26 @@ function M.record(client, record, callback)
 		if not client:record_outbox_op(ok, reason, evicted) then
 			finish(client, operation, false, reason); return false, reason
 		end
-		operation.idempotency_key, operation.decided_at = receipt.idempotency_key, receipt.decided_at
+		own = receipt
 	end
 	if client.consent_outbox_dirty then
 		finish(client, operation, false, "consent_outbox_write_failed"); return false, "consent_outbox_write_failed"
 	end
+	-- The service counts an event on a declaration that was made before it. So what
+	-- was taken before the age was known needs the record that nobody had asked it,
+	-- and that one goes first if it still waits. When a full outbox has given it up,
+	-- only the same record of an earlier launch covers that; else it ends here.
+	operation.receipts = { own }
+	if earlier and retained(client, earlier.idempotency_key) then
+		table.insert(operation.receipts, 1, earlier)
+	elseif earlier and storage.load_non_objection(client.config) ~= mark_of(client, snapshot.from_receipt(earlier)) then
+		refused(client)
+	end
+	next_receipt(operation)
 	operation.preparing = nil
 	M.poll(client)
 	if client.non_objection ~= operation then return false, operation.code or "non_objection_superseded" end
-	if not client.non_objection_admission then
-		admission = {}
-		for _, key in ipairs({ "actor_identifier", "kind", "anonymous_id", "user_id", "workspace_id", "app_id", "environment_id", "snapshot", "generation" }) do
-			admission[key] = operation[key]
-		end
-		admission.mark = player(client) .. sha256(snapshot.key(captured)):sub(1, 16)
-		-- The service keeps a recorded declaration, so an earlier launch's answer counts. This launch's receipt still goes out.
-		admission.acknowledged = storage.load_non_objection(client.config) == admission.mark
-		admission.from_ms = (clock.from_iso(operation.decided_at) or 0) + 1000
-		client.non_objection_admission = admission
-	end
-	client:release_saved_events()
-	if client:analytics_admitted() then
-		lifecycle.admitted(client)
-	end
+	admit(client, operation)
 	client:try_send_consent_outbox()
 	return true
 end
@@ -269,6 +312,10 @@ function M.send(client, receipt)
 		M.poll(client)
 		if client.non_objection ~= operation then return end
 		if unauthorized and not client.config.token_provider then retryable = false end
+		-- The service sees the player in another place now, or cannot tell the place.
+		if err == "http_403" and transport.is_forbidden_for(response.response, "age_evidence_class", "age_question_required") then
+			err = "age_question_required"
+		end
 		if ok or not retryable then
 			local admission = client.non_objection_admission
 			if ok and admission then
@@ -276,12 +323,16 @@ function M.send(client, receipt)
 					admission.acknowledged = true
 					client:wake_pending_publish_work()
 				end
-				storage.save_non_objection(client.config, admission.mark)
+				storage.save_non_objection(client.config, mark_of(client, wire))
 			elseif not ok then
 				refused(client)
 			end
+			-- The call is about its last receipt. When the service refused the one before
+			-- it, the events of the adult begin anew.
+			local more = next_receipt(operation)
 			client:remove_consent_receipt(receipt.idempotency_key)
-			finish(client, operation, ok, err, acknowledgement)
+			if not more then finish(client, operation, ok, err, acknowledgement)
+			elseif not ok then admit(client, operation) end
 			if not ok then client:diagnose({ scope = "non_objection", status = "dropped", code = err }) end
 			client:try_send_consent_outbox()
 			return

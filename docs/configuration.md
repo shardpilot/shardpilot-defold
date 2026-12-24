@@ -1149,13 +1149,18 @@ this record. `get_consent_state()` stays unknown.
 Ordinary events are taken from the call on. They wait, and nothing is sent, until
 the service has recorded the declaration; then they leave in order with their own
 times. A terminal refusal, a denial, another identity or a different declaration
-deletes them. Calling again with the same declaration keeps them.
+deletes them. Calling again with the same declaration keeps them, and so does
+`"eligible_adult"` after `"not_asked"`, when the player tells the age later. The error
+`age_question_required` means: ask the age now. See
+[Start without the age question](sdk-reference.md#start-without-the-age-question);
+`supports("start_without_age_question")` detects it.
 
 With `spool_enabled` the waiting events survive the end of the game, within the
 same limits as other offline events. The next launch keeps them until the host
-makes the same declaration for the same player, or that player grants consent;
-anything else deletes them. Where the service recorded the same declaration in an
-earlier launch, events leave at once while the new receipt is on its way. Receipt
+makes the same declaration for the same player, declares that player an adult
+after nobody had asked the age, or that player grants consent; anything else
+deletes them. Where the service recorded the same declaration in an earlier
+launch, events leave at once while the new receipt is on its way. Receipt
 durability remains independent of the event spool; restored records park until a
 fresh matching host call. Bounded shutdown does not wait for a receipt that cannot
 come any more: the events are saved and it reports `pending`. Use

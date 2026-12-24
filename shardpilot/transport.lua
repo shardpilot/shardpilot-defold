@@ -20,6 +20,28 @@ local function has_ingest_error(body)
 	return envelope and envelope.fields and type(err) == "table" and type(err.code) == "string" and err.code ~= ""
 end
 
+-- Whether a refusal names this one reason and no other.
+function M.is_forbidden_for(body, field, code)
+	local decoded, fields = experiment_facts.object(body)
+	local err_node = fields and fields.error
+	local err = decoded and decoded.error
+	if not (err_node and err_node.fields and type(err) == "table" and err.code == "forbidden") then
+		return false
+	end
+	local details_node = err_node.fields.details
+	if type(details_node) ~= "table" or details_node.fields ~= nil
+		or details_node.count ~= 1
+		or type(details_node.raw) ~= "string" or details_node.raw:sub(1, 1) ~= "[" then
+		return false
+	end
+	local details = err.details
+	if type(details) ~= "table" or #details ~= 1 or next(details, 1) ~= nil then
+		return false
+	end
+	local item = details[1]
+	return type(item) == "table" and item.field == field and item.code == code
+end
+
 local function dispatch(config, token, route, payload, callback, compress, before_send, retire_connection)
 	if not http or not http.request then
 		callback(false, "http_unavailable", false, true, nil, nil, false, "unsent")

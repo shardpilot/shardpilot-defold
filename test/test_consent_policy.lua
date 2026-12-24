@@ -3020,27 +3020,38 @@ local AGE_ADS_RULES = {
 }
 local AGE_ADS_REQUEST = '{"age_ads_rules_schema":1,"app_key":"app_1","app_version":"1.2.3","environment_key":"env_1","locale":"en-GB","platform":"android","workspace_key":"ws_1"}'
 
+-- Version 3, as the service answers it: the request, and the rules of five places.
+local AGE_ADS_V3
+do
+	local file = assert(io.open("test/golden/age-ads-rules-v3.json", "rb"))
+	AGE_ADS_V3 = json.decode(file:read("*a"))
+	file:close()
+end
+
 local function age_ads_decision(rules, ask)
 	reset()
 	next_response_body = rules and raw_field('"age_ads_rules"', rules) or plan()
-	return prepare(context({ age_ads_rules = ask ~= false }))
+	return prepare(context({ age_ads_rules = ask == nil or ask }))
 end
 
 -- OFF BY DEFAULT, AND THEN THE REQUEST IS TODAY'S, BYTE FOR BYTE. Asked for,
 -- it is the contract's own request; it never travels with an age.
 local function test_the_age_ads_rules_are_asked_for_only_when_requested()
-	for _, ask in ipairs({ "__nil__", false, true }) do
+	for _, ask in ipairs({ "__nil__", false, true, 3 }) do
 		reset()
 		local ctx = context({ workspace_key = "ws_1", app_key = "app_1", environment_key = "env_1",
 			locale = "en-GB", platform = "android", age_ads_rules = ask })
 		prepare(ctx)
 		prepare(ctx)
-		local expected = ask == true and AGE_ADS_REQUEST or (AGE_ADS_REQUEST:gsub('"age_ads_rules_schema":1,', "", 1))
+		local expected = ask == true and AGE_ADS_REQUEST or ask == 3 and AGE_ADS_V3.request_body
+			or (AGE_ADS_REQUEST:gsub('"age_ads_rules_schema":1,', "", 1))
 		local marked = expected:gsub('"locale":', '"launch":"first","locale":', 1)
 		assert_equal(requests[1] and requests[1].body, marked, "the first request bytes, asked " .. tostring(ask))
 		assert_equal(requests[2] and requests[2].body, expected, "the unmarked request bytes, asked " .. tostring(ask))
 	end
-	for _, extra in ipairs({ { age_band = { vocabulary = "coarse", band = "adult" } }, { age_ads_rules = "true" }, { age_ads_rules = 1 } }) do
+	local band = { vocabulary = "coarse", band = "adult" }
+	for _, extra in ipairs({ { age_band = band }, { age_ads_rules = 3, age_band = band }, { age_ads_rules = "true" }, { age_ads_rules = "3" },
+		{ age_ads_rules = 1 }, { age_ads_rules = 2 }, { age_ads_rules = 4 }, { age_ads_rules = 3.5 }, { age_ads_rules = 0 } }) do
 		reset()
 		local ctx = context({ age_ads_rules = true })
 		for key, value in pairs(extra) do ctx[key] = value end
@@ -3144,6 +3155,107 @@ local function test_malformed_or_unknown_age_ads_rules_yield_none()
 	-- The control: the same null, spaced, is still the teen rule's own.
 	local spaced = uk:gsub('"teen_ads":null', '"teen_ads" : null', 1)
 	assert_unsigned(age_ads_decision(spaced), "a spaced null teen rule")
+end
+
+-- VERSION 3 SAYS WHERE A GAME MAY START WITHOUT THE AGE QUESTION, and from which age it may
+-- measure its own advertising. Each request gets the version that it asked for.
+local age_ads_version_3 = {}
+
+age_ads_version_3[1] = function()
+	local starts, places = {}, 0
+	for place, scene in pairs(AGE_ADS_V3.scenes) do
+		local decision = age_ads_decision(scene.rules_body, 3)
+		assert_unsigned(decision, place .. ": " .. tostring(decision.detail))
+		local rules = decision.age_ads_rules
+		if not scene.rules_body then
+			assert_true(rules == nil, place .. " has no rules")
+		else
+			places = places + 1
+			local wire = json.decode(scene.rules_body)
+			assert_equal(rules.start_without_age_question, wire.start_without_age_question, place)
+			assert_equal(rules.minimum_ad_measurement_age, wire.minimum_ad_measurement_age, place)
+			assert_equal(rules.rules_version, wire.rules_version, place)
+			assert_equal(rules.personalised_ads_mode, wire.personalised_ads_mode, place)
+			assert_equal(#rules.ad_sdk_separate_consent_age_ranges, #wire.ad_sdk_separate_consent_age_ranges, place)
+			assert_equal(rules.teen_ads and rules.teen_ads.digital_consent_age, wire.teen_ads and wire.teen_ads.digital_consent_age, place)
+			assert_true(rules.schema_version == nil, "only the rules")
+			if rules.start_without_age_question then starts[#starts + 1] = place end
+		end
+	end
+	assert_equal(places, 5)
+	assert_equal(table.concat(starts, ","), "philippines", "where a game may start at once")
+end
+
+-- The version is that of the request, also with two requests on their way.
+age_ads_version_3[2] = function()
+	local three, one = AGE_ADS_V3.scenes.philippines.rules_body, AGE_ADS_RULES[7]
+	assert_equal(age_ads_decision(one, 3).reason, "invalid_response", "version 1 for a request of version 3")
+	assert_equal(age_ads_decision(three, true).reason, "invalid_response", "version 3 for a request of version 1")
+	assert_equal(age_ads_decision(three, false).reason, "invalid_response", "version 3 that nobody asked for")
+	-- A member of version 3 is unknown in version 1, whatever version the answer names.
+	for _, member in ipairs({ '"minimum_ad_measurement_age":13,', '"start_without_age_question":false,' }) do
+		assert_equal(age_ads_decision("{" .. member .. one:sub(2), true).reason, "invalid_response", member)
+	end
+
+	reset()
+	local held, saved_request = {}, http.request
+	http.request = function(_, _, callback, _, body) held[#held + 1] = { callback = callback, body = body } end
+	local got = {}
+	consent_policy.prepare(context({ age_ads_rules = true }), function(decision) got.one = decision end)
+	consent_policy.prepare(context({ age_ads_rules = 3 }), function(decision) got.three = decision end)
+	http.request = saved_request
+	held[2].callback(nil, nil, { status = 200, response = raw_field('"age_ads_rules"', three) })
+	held[1].callback(nil, nil, { status = 200, response = raw_field('"age_ads_rules"', one) })
+	assert_equal(got.three.age_ads_rules.start_without_age_question, true)
+	assert_true(got.one.age_ads_rules ~= nil and got.one.age_ads_rules.start_without_age_question == nil, "each its own answer")
+end
+
+age_ads_version_3[3] = function()
+	local eea, ph = AGE_ADS_V3.scenes.eea.rules_body, AGE_ADS_V3.scenes.philippines.rules_body
+	local function edited(body, from, to)
+		local at = body:find(from, 1, true)
+		assert_true(at ~= nil, "the edit applies: " .. from)
+		return age_ads_decision(body:sub(1, at - 1) .. to .. body:sub(at + #from), 3)
+	end
+	for _, edit in ipairs({
+		{ '"schema_version":3', '"schema_version":1' }, { '"schema_version":3', '"schema_version":2' }, { '"schema_version":3', '"schema_version":4' },
+		{ '"schema_version":3,', "" }, { '"schema_version":3', '"schema_version":3,"extra":1' },
+		{ '"minimum_ad_measurement_age":16,', "" }, { '"minimum_ad_measurement_age":16', '"minimum_ad_measurement_age":12' },
+		{ '"minimum_ad_measurement_age":16', '"minimum_ad_measurement_age":151' }, { '"minimum_ad_measurement_age":16', '"minimum_ad_measurement_age":"16"' },
+		{ '"minimum_ad_measurement_age":16', '"minimum_ad_measurement_age":null' },
+		{ '"start_without_age_question":false,', "" }, { '"start_without_age_question":false', '"start_without_age_question":null' },
+		{ '"start_without_age_question":false', '"start_without_age_question":"true"' }, { '"start_without_age_question":false', '"start_without_age_question":1' },
+	}) do
+		local decision = edited(eea, edit[1], edit[2])
+		assert_equal(decision.reason, "invalid_response", "refused: " .. edit[2])
+		assert_true(decision.age_ads_rules == nil, "no rules: " .. edit[2])
+	end
+	-- A place whose own rules need the age cannot let the game start without it.
+	assert_equal(edited(ph, "{", "{").age_ads_rules.start_without_age_question, true, "the control")
+	for _, edit in ipairs({
+		{ '"minimum_admission_age":13', '"minimum_admission_age":14' },
+		{ '"ad_sdk_consent_window_required":false', '"ad_sdk_consent_window_required":true' },
+		{ '"ad_sdk_separate_consent_age_ranges":[]', '"ad_sdk_separate_consent_age_ranges":[{"max_age_exclusive":18,"min_age":13}]' },
+	}) do
+		assert_equal(edited(ph, edit[1], edit[2]).reason, "invalid_response", edit[2])
+		local asks = ph:gsub('"start_without_age_question":true', '"start_without_age_question":false')
+		assert_unsigned(edited(asks, edit[1], edit[2]), "without the start it is an ordinary place: " .. edit[2])
+	end
+end
+
+-- Asked once, the answer has both: the rules, and the reference that a declaration names.
+age_ads_version_3[4] = function()
+	reset()
+	next_response_body = golden("resolved-advisory"):gsub("^{", '{"age_ads_rules":' .. AGE_ADS_V3.scenes.philippines.rules_body .. ",", 1)
+	local both = golden_advisory_context()
+	both.age_ads_rules = 3
+	local decision = prepare(both)
+	assert_unsigned(decision, tostring(decision.detail))
+	assert_equal(decision.age_ads_rules.start_without_age_question, true)
+	assert_equal(decision.advisory.estimate, "SOFT_OPT_OUT")
+	local sent = json.decode(requests[1].body)
+	assert_equal(sent.age_ads_rules_schema, 3)
+	assert_equal(sent.advisory, true)
 end
 
 
@@ -3562,6 +3674,7 @@ local tests = {
 	test_the_age_ads_rules_are_asked_for_only_when_requested,
 	test_each_age_ads_fixture_parses_into_the_rules,
 	test_malformed_or_unknown_age_ads_rules_yield_none,
+	age_ads_version_3[1], age_ads_version_3[2], age_ads_version_3[3], age_ads_version_3[4],
 	test_launch_mark_marks_only_first_answered_request,
 	test_launch_mark_side_by_side_requests_mark_only_the_first,
 	test_launch_mark_returns_when_no_status_before_deadline,

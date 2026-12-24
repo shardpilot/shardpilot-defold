@@ -47,22 +47,33 @@ local function object(shape)
 	end
 end
 
-local capture = object({
-	advisory = object({
-		matrix = object({ docs_commit = hex(40), file_sha256 = hex(64), date = date }),
-		row_id = text(1, 64),
-		jurisdiction = function(value)
-			if type(value) == "string" and value:match("^[A-Z][A-Z]$") then return value end
-		end,
-	}),
-	age_evidence_class = literal("eligible_adult"),
-	attestation = object({ notice_provided = literal(true), free_simple_objection_provided = literal(true),
-		did_not_object = literal(true), eligible = literal(true) }),
-	notice_version = text(1, 64), notice_locale = text(2, 35), policy_version = text(1, 64),
-})
+local function declaration(age_evidence, attestation)
+	return object({
+		advisory = object({
+			matrix = object({ docs_commit = hex(40), file_sha256 = hex(64), date = date }),
+			row_id = text(1, 64),
+			jurisdiction = function(value)
+				if type(value) == "string" and value:match("^[A-Z][A-Z]$") then return value end
+			end,
+		}),
+		age_evidence_class = literal(age_evidence),
+		attestation = object(attestation),
+		notice_version = text(1, 64), notice_locale = text(2, 35), policy_version = text(1, 64),
+	})
+end
+
+-- Two closed forms. The second one claims no eligibility, because nobody asked the player's age.
+local of_an_adult = declaration("eligible_adult", { notice_provided = literal(true),
+	free_simple_objection_provided = literal(true), did_not_object = literal(true), eligible = literal(true) })
+local without_the_age = declaration("not_asked", { notice_provided = literal(true),
+	free_simple_objection_provided = literal(true), did_not_object = literal(true) })
+
+function M.age_not_asked(value)
+	return value ~= nil and value.age_evidence_class == "not_asked"
+end
 
 function M.snapshot(value)
-	local copy = capture(value)
+	local copy = of_an_adult(value) or without_the_age(value)
 	if not copy or not notice.snapshot({ notice_version = copy.notice_version,
 		notice_locale = copy.notice_locale, policy_version = copy.policy_version }) then
 		return nil, "non_objection_invalid"
@@ -86,7 +97,7 @@ function M.equal(left, right)
 	return true
 end
 
--- One line for one snapshot. The other fields of its closed shape are constants.
+-- One line for one snapshot of its form. The other fields of the closed shape are constants.
 function M.key(value)
 	local advisory = value.advisory
 	return table.concat({ advisory.matrix.docs_commit, advisory.matrix.file_sha256, advisory.matrix.date, advisory.row_id,

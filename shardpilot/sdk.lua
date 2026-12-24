@@ -48,6 +48,10 @@ local capabilities = {
 	-- consent_policy.prepare takes `age_ads_rules = true` and returns the
 	-- version 1 age and ads rules as decision.age_ads_rules.
 	consent_policy_age_ads_rules = true,
+	-- `age_ads_rules = 3` returns the version 3 rules, which say where a game may
+	-- start without asking the player's age, and record_non_objection takes the
+	-- declaration that nobody asked it.
+	start_without_age_question = true,
 	promotions_shelf = true,
 	purchase_reference = true,
 	feedback = true,

@@ -1,0 +1,64 @@
+{
+  "profile": "advisory_non_objection_not_asked",
+  "version": 1,
+  "status": "contract_only",
+  "base_contract": {
+    "artifact": "advisory-non-objection.v1.json",
+    "sha256": "9463140ce26330158cee663fe2a11ffe1b601b88001c3562802af6c29cdaabe6"
+  },
+  "method": "POST",
+  "path": "/v1/consent",
+  "meaning": "nobody asked the player's age; the record claims nothing about it",
+  "replaced_request_properties": {
+    "kind": {
+      "const": "anon"
+    },
+    "age_evidence_class": {
+      "const": "not_asked"
+    },
+    "attestation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "notice_provided",
+        "free_simple_objection_provided",
+        "did_not_object"
+      ],
+      "properties": {
+        "notice_provided": {
+          "const": true
+        },
+        "free_simple_objection_provided": {
+          "const": true
+        },
+        "did_not_object": {
+          "const": true
+        }
+      }
+    }
+  },
+  "region": {
+    "authority": "server connection country from a fresh local country database, for every credential",
+    "places": "the places where the age and ads rules of this app carry start_without_age_question true, asked live at every record and every event",
+    "request_reference": "must name the place that the server sees"
+  },
+  "refusals": [
+    {
+      "condition": "the app does not start without the age question in the place where the server sees the connection, or the reference names another place",
+      "status": 403,
+      "code": "forbidden",
+      "detail_field": "age_evidence_class",
+      "detail_code": "age_question_required"
+    },
+    {
+      "condition": "an eligibility claim, a verified actor or any other member",
+      "status": 400,
+      "code": "validation_error"
+    }
+  ],
+  "golden": {
+    "request": "{\"workspace_key\":\"example-workspace\",\"app_key\":\"example-app\",\"environment_key\":\"production\",\"actor_identifier\":\"synthetic-player-001\",\"kind\":\"anon\",\"decided_at\":\"2026-12-23T12:00:00Z\",\"idempotency_key\":\"019a0d25-3600-7000-8000-000000000002\",\"admission_basis\":\"advisory_non_objection\",\"purpose\":\"analytics\",\"advisory\":{\"matrix\":{\"docs_commit\":\"f6b6f0f617d4e15442608fc77be8a5bb40f40e26\",\"file_sha256\":\"370b04f374d0c506b92a003d4c801f450d5e5c45aed369f14a1c9382e3d592cc\",\"date\":\"2026-10-07\"},\"row_id\":\"PH\",\"jurisdiction\":\"PH\"},\"age_evidence_class\":\"not_asked\",\"attestation\":{\"notice_provided\":true,\"free_simple_objection_provided\":true,\"did_not_object\":true},\"notice_version\":\"notice-1\",\"notice_locale\":\"en\",\"policy_version\":\"policy-1\"}",
+    "response": "{\"recorded\":true,\"replayed\":false,\"admission_basis\":\"advisory_non_objection\"}\n"
+  },
+  "golden_scope": "synthetic scope, actor, notice and decision time; retained matrix reference; contract vector, not a runtime capture"
+}

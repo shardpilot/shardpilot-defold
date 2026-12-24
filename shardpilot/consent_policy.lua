@@ -1048,6 +1048,12 @@ local CONTEXT_KEYS = {
 	deadline_seconds = true,
 }
 
+-- The version of the age and ads rules that a context asks for: true is version 1, as
+-- in every release before, and 3 also says where a game may start without the age question.
+local function rules_schema(context)
+	return context.age_ads_rules == true and 1 or context.age_ads_rules == 3 and 3 or nil
+end
+
 function M.validate_context(context)
 	if type(context) ~= "table" then
 		return false, "the context must be a table"
@@ -1109,10 +1115,10 @@ function M.validate_context(context)
 	end
 	-- The age and ads rules are asked for the same way, and the request that
 	-- asks for them carries no age: the resolver refuses one that does.
-	if context.age_ads_rules ~= nil and type(context.age_ads_rules) ~= "boolean" then
-		return false, "age_ads_rules must be true or false"
+	if context.age_ads_rules and not rules_schema(context) then
+		return false, "age_ads_rules must be true, false or 3"
 	end
-	if context.age_ads_rules == true and context.age_band ~= nil then
+	if context.age_ads_rules and context.age_band ~= nil then
 		return false, "a request for the age and ads rules carries no age_band"
 	end
 	-- A host whose screen cannot wait sets less than the default.
@@ -1162,9 +1168,7 @@ local function request_body(context)
 	if context.advisory == true then
 		body.advisory = true
 	end
-	if context.age_ads_rules == true then
-		body.age_ads_rules_schema = 1
-	end
+	body.age_ads_rules_schema = rules_schema(context)
 	return body
 end
 
@@ -1276,6 +1280,8 @@ local RULES_KEYS = {
 	minimum_personalised_ads_age = true, ad_sdk_consent_window_required = true,
 	ad_sdk_separate_consent_age_ranges = true, personalised_ads_mode = true, teen_ads = true, text_ids = true,
 }
+-- What version 3 says besides. An answer in version 1 never carries it.
+local RULES_KEYS_OF_3 = { minimum_ad_measurement_age = true, start_without_age_question = true }
 local RULES_MODES = { consent_window = true, opt_out = true, opt_in = true }
 local RULES_TEXT_SLOTS = { admission = true, consent_window = true, separate_ads_consent = true }
 
@@ -1283,15 +1289,16 @@ local function whole(value, low, high)
 	return type(value) == "number" and value % 1 == 0 and value >= low and value <= high
 end
 
-local function rules_refusal(rules)
+-- The service answers with the version that was asked for, or without rules.
+local function rules_refusal(rules, schema)
 	for key in pairs(rules) do
-		if not RULES_KEYS[key] then
+		if not RULES_KEYS[key] and not (schema == 3 and RULES_KEYS_OF_3[key]) then
 			return "age_ads_rules carries an unknown key"
 		end
 	end
 	local version, ranges, texts = rules.rules_version, rules.ad_sdk_separate_consent_age_ranges, rules.text_ids
-	if rules.schema_version ~= 1 then
-		return "age_ads_rules is not schema version 1"
+	if rules.schema_version ~= schema then
+		return "age_ads_rules is not schema version " .. schema
 	end
 	if type(version) ~= "string" or version:sub(1, 7) ~= "sha256:" or not lower_hex(version:sub(8), 64) then
 		return "age_ads_rules.rules_version is not a sha256 digest"
@@ -1315,6 +1322,16 @@ local function rules_refusal(rules)
 			if key ~= "min_age" and key ~= "max_age_exclusive" then
 				return "an age_ads_rules range carries an unknown key"
 			end
+		end
+	end
+	if schema == 3 then
+		local start = rules.start_without_age_question
+		if not whole(rules.minimum_ad_measurement_age, 13, 150) or type(start) ~= "boolean" then
+			return "the measurement age or the start without the age question in age_ads_rules is out of shape"
+		end
+		-- A place whose own rules need the age cannot let the game start without it.
+		if start and (rules.minimum_admission_age > 13 or rules.ad_sdk_consent_window_required or #ranges > 0) then
+			return "age_ads_rules allows a start without the age question that its other rules need"
 		end
 	end
 	-- teen_ads arrives here as nil (its null; the raw walk proved it present)
@@ -1497,10 +1514,11 @@ local function parse_plan(plan, context, now)
 		end
 	end
 	if plan.age_ads_rules ~= nil then
-		if context.age_ads_rules ~= true then
+		local schema = rules_schema(context)
+		if not schema then
 			return nil, "the plan carries age and ads rules this request did not ask for"
 		end
-		local refusal = rules_refusal(plan.age_ads_rules)
+		local refusal = rules_refusal(plan.age_ads_rules, schema)
 		if refusal then
 			return nil, refusal
 		end
