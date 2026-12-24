@@ -292,13 +292,13 @@ assert(sdk.earn == nil and sdk.spend == nil and sdk.screen == nil and sdk.featur
 assert(type(sdk.screen_view) == "function" and type(sdk.feature_used) == "function" and type(sdk.start_tutorial) == "function")
 assert(type(sdk.track_level_start) == "function" and type(sdk.track_ad_impression_revenue) == "function")
 
--- 1. Part C rulings: 3-state consent, newest-by-start-time after reopen, server v2 rules, resumed tutorial duration omission
+-- 1. Three-state consent, newest-by-start-time after reopen, server v2 rules, resumed tutorial duration omission
 do
 	-- 1a. Consent pending vs denied: pre-consent tutorial & resources refused with consent_pending and NOT kept;
 	--     pre-consent progression finished before answer emits 0 events on grant; held progression across denial
 	--     answers consent_denied for good even after later grant.
 	socket.now = 2000
-	local client = make_client({ app_key = "app_part_c_consent" }, false)
+	local client = make_client({ app_key = "app_three_state_consent" }, false)
 	local gp = gameplay.new(client)
 
 	local s_ok, s_err = client:screen_view("splash")
@@ -308,7 +308,7 @@ do
 	local e_ok, e_err = gp:earn("coins", 10, "bonus")
 	assert(e_ok == false and e_err == "consent_pending")
 
-	-- Point 9: tutorial begun before answer works locally; if still open on grant -> late tutorial_start;
+	-- A tutorial begun before the answer works locally; if still open on grant -> late tutorial_start;
 	-- pre-consent step/end never sent, but step timer and start timer carry across consent!
 	local tut_pending, terr = client:start_tutorial("onboard_pending", { props = { lane = "a" } })
 	assert(tut_pending ~= nil and not tut_pending:is_refused() and terr == "consent_pending")
@@ -831,7 +831,7 @@ do
 	assert(delivered["res_1"] and delivered["res_1"].amount == 11 and delivered["res_1"].count == 2)
 	c_cap:shutdown()
 
-	-- (h) Point 10 full-queue semantics:
+	-- (h) A full queue:
 	--     1. finish() on full queue returns queue_full and leaves progression OPEN with clock running; retry succeeds.
 	--     2. tutorial step(), complete(), skip() on full queue return queue_full and leave tutorial unchanged; retry succeeds.
 	--     3. start_progression() and start_tutorial() on full queue return working objects whose start emits once room frees (without late).
@@ -839,7 +839,7 @@ do
 	--     5. shutdown() drains all accepted buckets across as many passes as needed (buffer_size=2, 10 buckets -> all 10 sent).
 	socket.now = 20000
 	local c_p10 = make_client({
-		app_key = "app_point_10_full_queue",
+		app_key = "app_full_queue",
 		buffer_size = 2,
 		batch_size = 2,
 		flush_interval_seconds = 9999,
@@ -1164,7 +1164,7 @@ do
 	end
 
 	-- A start that waited goes out as it was called, with those props and that time. A late
-	-- one has the props of its call and the time of the answer.
+	-- one has the props of its call and the time of the session that it starts in.
 	for _, answered in ipairs({ true, false }) do
 		local c, gp = new_client("app_as_it_was_called_" .. tostring(answered), nil, answered)
 		if answered then
@@ -1176,7 +1176,8 @@ do
 		team.name = "blue"
 		socket.now = socket.now + 30
 		if not answered then
-			assert(c:set_consent(true))
+			assert(c:set_consent(true) and c:session_start())
+			c:update(0)
 			called = socket.now
 		end
 		socket.now = socket.now + 30
@@ -1442,14 +1443,29 @@ do
 
 	-- With a full queue neither that end nor the next start finds a place. What is called
 	-- then belongs to the next session, although the old one is still open.
-	do
-		local c, gp = new_client("app_called_after_an_expired_session", { foreground_idle_timeout_seconds = 30 })
+	for _, paused in ipairs({ false, true }) do
+		local c, gp = new_client("app_called_after_an_expired_session_" .. tostring(paused), { foreground_idle_timeout_seconds = 30 })
 		assert(c:session_start() and c:flush(10))
 		local old = sent_events()[1].session_id
+		local saved_http, held = http.request, {}
+		if paused then
+			http.request = function(url, method, callback)
+				held[#held + 1] = callback
+			end
+			fill(c)
+			c:flush(10) -- on its way, so the pause cannot make room
+		end
 		fill(c)
 		socket.now = socket.now + 40
+		if paused then
+			c:on_window_event(window.WINDOW_EVENT_FOCUS_LOST) -- this pause did not find it open
+		end
 		local dropped = c:snapshot().dropped
 		assert(gp:earn("coins", 7, "loot") and select(2, gp:start_progression("level", "next")) == "queue_full")
+		http.request = saved_http
+		for n = 1, #held do
+			held[n](nil, nil, { status = 202, response = '{"accepted":1}' })
+		end
 		assert(c:snapshot().dropped == dropped, "an accepted call and a start that waits are no drops")
 		for _ = 1, 8 do
 			socket.now = socket.now + 10
@@ -1815,9 +1831,16 @@ do
 				end
 			end
 			local closed, ok, err
+			local saved_write = sys.save
+			if case.disk then
+				sys.save = function() -- not when the close begins
+					return false
+				end
+			end
 			assert(c:shutdown(5, function(done, code)
 				closed, ok, err = true, done, code
 			end))
+			sys.save = saved_write
 			assert((closed == true) == (case.answers == "at_once"), "a close waits for its answers")
 			local queued = #internal.queue.items
 			refuses("shutdown", p:finish("success"))
@@ -1833,7 +1856,7 @@ do
 				c:update(0.1)
 				if case.disk and round == 1 then
 					local saved = saved_events()
-					assert(#saved == 2 and saved[1].event_name == "progression_start", "a round on its way is saved as well")
+					assert(#saved == 12 and saved[1].event_name == "progression_start", "the round on its way is on the disk, and so is all that waits")
 				end
 			end
 			http.request = saved_http
@@ -1959,11 +1982,15 @@ do
 			for i = 1, 30 do
 				assert(gp:earn("res_" .. i, i, "exit"))
 			end
-			local saved_http = http.request
+			local saved_http, saved_write = http.request, sys.save
 			http.request = function() end
+			sys.save = function() -- not when the close begins
+				return false
+			end
 			assert(c:shutdown(5, function(done, code)
 				closed, ok, err = true, done, code
 			end))
+			sys.save = saved_write
 			socket.now = socket.now + 6
 			c:update(0.1)
 			http.request = saved_http
@@ -1977,6 +2004,524 @@ do
 			and left[#left].event_name == "app.session_ended")
 		assert(closed and ok == false and err == "pending", "close answered " .. tostring(ok) .. "/" .. tostring(err))
 	end
+
+	-- THE PROCESS ENDS without another call of the SDK. Returns what the next launch sends,
+	-- by its ID, and in its order.
+	local function next_launch(c, app_key)
+		local storage = require("shardpilot.storage")
+		storage.release_scope(lifecycle.resolve(c).storage_claim)
+		storage.reset()
+		requests = {}
+		local again = new_client(app_key, { buffer_size = 100, batch_size = 100, spool_enabled = true }, false)
+		assert(again:get_consent_state() == "granted" and again:flush(10))
+		local evs = sent_events()
+		again:shutdown()
+		return evs
+	end
+
+	local function find(events, name, field, value)
+		local found, count = nil, 0
+		for _, ev in ipairs(events) do
+			if ev.event_name == name and (field == nil or ev.props and ev.props[field] == value) then
+				found, count = found or ev, count + 1
+			end
+		end
+		return found, count
+	end
+
+	-- In the background the phone may end the game at any moment, so a call leaves and is saved
+	-- at once. It belongs to the paused session, and its time is never after the end of that.
+	for last, case in ipairs({ { pause = 0 }, { pause = 20 }, { pause = 600, frames = true } }) do
+		local app = "app_killed_in_the_background_after_" .. case.pause
+		with_disk(function()
+			local c, gp = new_client(app, { buffer_size = 50, batch_size = 50, spool_enabled = true, session_timeout_seconds = 30 })
+			assert(c:session_start() and gp:earn("coins", 1, "loot"))
+			local round, t = assert(gp:start_progression("round", "one")), assert(c:start_tutorial("one"))
+			local session, paused = c:get_session_id(), socket.now
+			assert(c:on_window_event(window.WINDOW_EVENT_FOCUS_LOST))
+			for _ = 1, case.frames and 20 or 1 do
+				socket.now = socket.now + case.pause / (case.frames and 20 or 1)
+				if case.frames then
+					c:update(0)
+				end
+			end
+			requests = {}
+			local called = math.min(socket.now, paused + 30)
+			-- each kind of call is the last one once: it saves itself
+			local kinds = {
+				function() return gp:earn("coins", 7, "rewarded_ad", { props = { slot = 2 } }) and t:step("one", 1) and t:complete() and round:finish("success") end,
+				function() return c:start_tutorial("two") and gp:start_progression("round", "two") end,
+				function() return gp:earn("coins", 100, "rewarded_ad") and gp:earn("coins", 50, "rewarded_ad") end,
+			}
+			for i = last + 1, last + 3 do
+				assert(kinds[(i - 1) % 3 + 1]())
+			end
+			assert(#requests == 0 and c:get_session_id() == session)
+			local evs = next_launch(c, app)
+			assert(#evs == 8, app .. ": " .. names(evs))
+			assert(find(evs, "economy_tx", "amount", 100) and find(evs, "economy_tx", "amount", 50) and find(evs, "economy_tx", "slot", 2))
+			assert(find(evs, "tutorial_step_complete") and find(evs, "tutorial_complete") and find(evs, "tutorial_start", "tutorial_id", "two"))
+			assert(find(evs, "progression_end", "name", "one") and find(evs, "progression_start", "name", "two"))
+			for _, ev in ipairs(evs) do
+				assert(ev.session_id == session and ev.event_ts == iso(called * 1000),
+					app .. ": " .. ev.event_name .. " at " .. ev.event_ts .. ", not at " .. iso(called * 1000))
+			end
+		end)
+	end
+
+	-- A game that runs on without the focus stays in that one session. It ends at the deadline
+	-- of the pause, not before what came in, and the next call opens a new one. Without a disk
+	-- the end may find a place first.
+	for _, room in ipairs({ 50, 1 }) do
+		local c, gp = new_client("app_runs_on_without_the_focus_" .. room, { buffer_size = room, batch_size = room, session_timeout_seconds = 30 })
+		assert(c:session_start() and c:flush(10))
+		local paused = socket.now
+		c:on_window_event(window.WINDOW_EVENT_FOCUS_LOST)
+		fill(c)
+		for _ = 1, 3 do
+			assert(room == 1 or c:flush(10))
+			socket.now = socket.now + 40
+			assert(gp:earn("coins", 1, "idle"))
+			local items = lifecycle.resolve(c).queue.items
+			assert(room == 1 or items[#items].event_name == "economy_tx", "a call in the background leaves at once")
+			c:update(0)
+		end
+		c:on_window_event(window.WINDOW_EVENT_FOCUS_GAINED)
+		for _ = 1, 4 do
+			assert(c:flush(10))
+			c:update(0)
+		end
+		assert(gp:earn("coins", 5, "idle"))
+		for _ = 1, 4 do
+			assert(c:flush(10))
+			socket.now = socket.now + 20
+			c:update(0)
+		end
+		assert(c:flush(10) and c:session_end() and c:flush(10))
+		local evs, amount, first = sent_events(), 0, nil
+		for _, ev in ipairs(evs) do
+			first = first or ev.session_id
+			if ev.event_name == "economy_tx" and ev.session_id == first then
+				amount = amount + ev.props.amount
+			end
+			if ev.session_id == first and (ev.event_name == "economy_tx" or ev.event_name == "app.session_ended") then
+				assert(ev.event_ts == iso((paused + 30) * 1000), ev.event_name .. " at " .. ev.event_ts .. ", not at " .. iso((paused + 30) * 1000))
+			end
+		end
+		assert(amount == 3 and select(2, find(evs, "app.session_started")) == 2 and select(2, find(evs, "app.session_ended")) == 2, names(evs))
+		c:shutdown()
+	end
+
+	-- A disk that fails refuses nothing there: the call waits in the queue and goes out if the
+	-- game lives on.
+	with_disk(function()
+		local c, gp = new_client("app_background_with_a_failing_disk", { buffer_size = 50, batch_size = 50, spool_enabled = true })
+		assert(c:session_start() and c:on_window_event(window.WINDOW_EVENT_FOCUS_LOST))
+		requests = {}
+		sys.save = function()
+			return false
+		end
+		assert(gp:earn("coins", 100, "rewarded_ad") and gp:start_progression("round", "one"):finish("success") and c:flush(10))
+		assert(names(sent_events()) == "economy_tx progression_start progression_end")
+	end)
+
+	-- persist() answers true for everything that was accepted, and it closes the sums.
+	with_disk(function(saved_events)
+		local app = "app_killed_after_persist"
+		local c, gp = new_client(app, { buffer_size = 50, batch_size = 50, spool_enabled = true })
+		assert(c:session_start() and c:flush(10))
+		assert(gp:earn("coins", 100, "loot") and gp:spend("gems", 3, "shop") and c:track("of_the_game"))
+		local saved_write = sys.save
+		sys.save = function()
+			return false
+		end
+		refuses("spool_persist_failed", c:persist())
+		sys.save = saved_write
+		assert(c:persist())
+		assert(gp:earn("coins", 1, "loot")) -- nobody has stored this one
+		local evs = next_launch(c, app)
+		assert(#evs == 3 and find(evs, "of_the_game"), names(evs))
+		assert(find(evs, "economy_tx", "amount", 100) and find(evs, "economy_tx", "amount", 3))
+
+		app = "app_late_start_killed_after_persist"
+		c, gp = new_client(app, { buffer_size = 50, batch_size = 50, spool_enabled = true }, false)
+		gp:start_progression("level", "late")
+		assert(c:set_consent(true) and c:persist())
+		assert(find(next_launch(c, app), "progression_start", "late", true))
+	end)
+
+	-- Without a network and with a full queue a pause, a persist() and a quit store the sums
+	-- and the starts that wait as well. Without the disk they say so.
+	for ending, call in pairs({
+		pause = function(c) return c:on_window_event(window.WINDOW_EVENT_FOCUS_LOST) end,
+		persist = function(c) return c:persist() end,
+		quit = function(c) return c:shutdown() end,
+	}) do
+		local app = "app_killed_with_a_full_queue_by_a_" .. ending
+		with_disk(function(saved_events)
+			local c, gp = new_client(app, { buffer_size = 20, batch_size = 20, spool_enabled = true })
+			assert(c:session_start())
+			local saved_http = http.request
+			http.request = function() end
+			fill(c)
+			for i = 1, 10 do
+				assert(gp:earn("res_" .. i, i, "loot"))
+			end
+			socket.now = socket.now + 3
+			for i = 1, 5 do
+				assert(select(2, gp:start_progression("level", "waits_" .. i)) == "queue_full")
+			end
+			assert(select(2, c:start_tutorial("waits")) == "queue_full")
+			if ending ~= "quit" then
+				local saved_write = sys.save
+				sys.save = function()
+					return false
+				end
+				refuses("spool_persist_failed", call(c))
+				sys.save = saved_write
+			end
+			assert(call(c))
+			local stored, numbers = saved_events(), {}
+			assert(#stored == 36, ending .. ": stored " .. #stored .. " of 36")
+			for _, ev in ipairs(stored) do
+				assert(not numbers[ev.session_sequence], ending .. ": two events with the number " .. ev.session_sequence)
+				numbers[ev.session_sequence] = ev.event_ts
+			end
+			for i = 2, #stored do
+				assert(numbers[i - 1] <= numbers[i], ending .. ": number " .. i .. " is earlier than the one before it")
+			end
+			http.request = saved_http
+			local evs = next_launch(c, app)
+			assert(select(2, find(evs, "economy_tx")) == 10 and select(2, find(evs, "progression_start")) == 5 and find(evs, "tutorial_start"),
+				ending .. ": " .. names(evs))
+			for _, ev in ipairs(evs) do
+				assert(ev.session_id == evs[1].session_id)
+			end
+		end)
+	end
+
+	-- What was stored goes out as it was stored: the service counts no event that reaches it
+	-- in two versions. That holds for the ID of a session that had not opened yet, too.
+	for _, found in ipairs({ "an_open_session", "an_expired_session", "an_ended_session" }) do
+		with_disk(function(saved_events)
+			local c, gp = new_client("app_stored_once_found_" .. found, { buffer_size = 4, batch_size = 1, spool_enabled = true, foreground_idle_timeout_seconds = 300 })
+			assert(c:session_start() and c:flush(10))
+			local old = sent_events()[1].session_id
+			local saved_http, held = http.request, {}
+			http.request = function(url, method, callback, headers, body)
+				held[#held + 1] = callback
+			end
+			if found == "an_ended_session" then
+				assert(c:track("last") and c:session_end())
+			end
+			fill(c)
+			if found == "an_expired_session" then
+				socket.now = socket.now + 400
+			end
+			assert(gp:earn("coins", 10, "loot") and gp:earn("gems", 1, "loot"))
+			assert(select(2, gp:start_progression("level", "waits")) == "queue_full")
+			assert(c:persist())
+			assert(gp:earn("coins", 5, "loot"))
+			socket.now = socket.now + 10
+			assert(c:persist())
+			local stored = {}
+			for _, ev in ipairs(saved_events()) do
+				stored[ev.event_id] = json.encode(ev)
+			end
+			http.request = saved_http
+			for i = 1, #held do
+				held[i](nil, nil, { status = 503, response = "" })
+			end
+			for _ = 1, 30 do
+				socket.now = socket.now + 5
+				c:update(5)
+			end
+			assert(c:flush(10))
+			local compared, sums, next_session = 0, 0, nil
+			for _, ev in ipairs(sent_events()) do
+				if stored[ev.event_id] then
+					assert(stored[ev.event_id] == json.encode(ev), found .. ": " .. ev.event_name .. " went out in another version\n"
+						.. stored[ev.event_id] .. "\n" .. json.encode(ev))
+					compared = compared + 1
+				end
+				if ev.event_name == "app.session_started" then
+					next_session = ev.session_id
+				elseif ev.event_name == "economy_tx" or ev.event_name == "progression_start" then
+					sums = sums + 1
+					assert((ev.session_id == old) == (found == "an_open_session"), found .. ": " .. ev.event_name)
+				end
+			end
+			assert(sums == 4 and compared >= 4, found .. ": " .. sums .. " sent, " .. compared .. " compared")
+			assert(next_session == nil or next_session ~= old)
+			assert(c:session_start() and c:get_session_id() ~= next_session and c:flush(10), "an ID opens one session")
+			assert(#saved_events() == 0, "a delivered event leaves the disk")
+			c:shutdown()
+		end)
+	end
+
+	-- A close sends what was stored for a session that had not opened yet, and opens it for that.
+	with_disk(function(saved_events)
+		local c, gp = new_client("app_closed_before_the_next_session", { spool_enabled = true, foreground_idle_timeout_seconds = 30 })
+		assert(c:session_start() and c:flush(10))
+		fill(c)
+		socket.now = socket.now + 60
+		assert(gp:earn("coins", 10, "loot") and select(2, gp:start_progression("level", "waits")) == "queue_full")
+		assert(c:persist())
+		requests = {}
+		local ok
+		assert(c:shutdown(5, function(done)
+			ok = done
+		end))
+		for _ = 1, 5 do
+			c:update(0)
+		end
+		local evs = sent_events()
+		assert(ok and names(evs) == "session_ended session_started progression_start economy_tx session_ended", tostring(ok) .. " " .. names(evs))
+		assert(evs[1].session_id ~= evs[2].session_id and evs[4].session_id == evs[2].session_id and #saved_events() == 0)
+	end)
+
+	-- A start that a sign-in drops leaves the disk as well. A sum stays, for its own player.
+	with_disk(function(saved_events)
+		local app = "app_stored_then_another_player"
+		local c, gp = new_client(app, { spool_enabled = true })
+		assert(c:identify("user-a") and c:session_start())
+		local saved_http = http.request
+		http.request = function() end
+		fill(c)
+		assert(gp:earn("coins", 10, "loot") and select(2, gp:start_progression("level", "waits")) == "queue_full")
+		assert(c:persist() and find(saved_events(), "progression_start"))
+		assert(c:identify("user-b"))
+		http.request = saved_http
+		assert(not find(saved_events(), "progression_start"), "a dropped start stays on the disk")
+		local sum = find(next_launch(c, app), "economy_tx")
+		assert(sum and sum.user_id == "user-a")
+	end)
+
+	-- ONE VISIT. What was begun before the answer starts in the session that the game opens
+	-- after it, with its session_start() or with its next event.
+	for _, answer in ipairs({ "grant", "declaration", "declaration_then_grant" }) do
+		for _, first in ipairs({ "session_start", "track", "earn" }) do
+			local c, gp = new_client("app_one_visit_" .. answer .. "_" .. first, { buffer_size = 50, batch_size = 50 }, false)
+			local saved_http = http.request
+			http.request = function(url, method, callback, headers, body)
+				local events = decode_json(body).events
+				requests[#requests + 1] = events and { url = url, body = body } or nil
+				callback(nil, nil, { status = events and 202 or 200, response = events and '{"accepted":1}'
+					or '{"recorded":true,"admission_basis":"advisory_non_objection","replayed":false}' })
+			end
+			local t, p = c:start_tutorial("intro"), gp:start_progression("level", "one")
+			socket.now = socket.now + 5
+			if answer ~= "grant" then
+				assert(c:record_non_objection(new_declaration(), function() end))
+				c:update(0)
+			end
+			if answer ~= "declaration" then
+				assert(c:set_consent(true))
+			end
+			c:update(0)
+			assert(c:get_session_id() == nil and #sent_events() == 0, "the answer opens no session")
+			assert(first == "session_start" and c:session_start() or first == "track" and c:track("menu") or first == "earn" and gp:earn("coins", 1, "gift"))
+			c:update(0)
+			socket.now = socket.now + 50
+			assert(t:complete() and p:finish("success") and c:session_end() and c:flush(10))
+			local evs = sent_events()
+			assert(#evs == 6 and select(2, find(evs, "tutorial_start", "late", true)) == 1 and select(2, find(evs, "progression_start", "late", true)) == 1,
+				answer .. ": " .. names(evs))
+			for _, ev in ipairs(evs) do
+				assert(ev.session_id == evs[1].session_id, answer .. ": one visit, not two")
+			end
+			http.request = saved_http
+			c:shutdown()
+		end
+	end
+
+	-- A declaration that the service refuses before a session has opened is no answer: the start
+	-- waits for the next one.
+	do
+		local c, gp = new_client("app_late_start_and_a_refused_declaration", { buffer_size = 50, batch_size = 50 }, false)
+		local saved_http = http.request
+		http.request = function(url, method, callback)
+			callback(nil, nil, { status = 400, response = "{}" })
+		end
+		gp:start_progression("level", "one")
+		c:record_non_objection(new_declaration(), function() end)
+		c:update(61)
+		http.request = saved_http
+		assert(c:set_consent(true) and c:session_start())
+		requests = {}
+		assert(c:flush(10) and names(sent_events()) == "session_started progression_start")
+		c:shutdown()
+	end
+
+	-- It waits a minute for that session, and not at all when the game goes to the background,
+	-- asks for a delivery, signs a player in or goes on with the object itself.
+	for reason, call in pairs({
+		minute = function(c) c:update(59) assert(c:get_session_id() == nil) c:update(2) assert(c:get_session_id() ~= nil) end,
+		pause = function(c) c:on_window_event(window.WINDOW_EVENT_FOCUS_LOST) end,
+		delivery = function(c) return c:flush(10) end,
+		sign_in = function(c) return c:identify("user-a") end,
+		own_end = function(_, p) return p:finish("success") end,
+		close = function(c) return c:shutdown() end,
+	}) do
+		local c, gp = new_client("app_late_start_and_the_" .. reason, { buffer_size = 50, batch_size = 1 }, false)
+		local p = gp:start_progression("level", "one")
+		assert(c:set_consent(true))
+		requests = {}
+		call(c, p)
+		c:update(0)
+		local start = find(sent_events(), "progression_start")
+		assert(start and start.props.late == true and start.user_id == nil, reason .. ": the late start did not go out")
+		c:shutdown()
+	end
+
+	-- A session that ends in the frame that opened it, or without any, holds it too. The end
+	-- finds its place, and there is one.
+	do
+		local c, gp = new_client("app_late_start_in_a_session_without_a_frame", { buffer_size = 50, batch_size = 50, foreground_idle_timeout_seconds = 30 }, false)
+		local p = gp:start_progression("level", "one")
+		assert(c:set_consent(true) and c:session_start() and gp:earn("coins", 1, "loot", { progression = p }))
+		socket.now = socket.now + 60
+		assert(p:finish("success") and c:session_end() and c:flush(10))
+		local evs = sent_events()
+		assert(names(evs) == "session_started progression_start economy_tx session_ended session_started progression_end session_ended", names(evs))
+		assert(evs[2].session_id == evs[1].session_id)
+		c:shutdown()
+	end
+	do
+		local c, gp = new_client("app_late_start_in_a_short_session", { buffer_size = 2, batch_size = 2 }, false)
+		gp:start_progression("level", "one")
+		assert(c:set_consent(true))
+		requests = {}
+		assert(c:session_start() and c:session_end())
+		for _ = 1, 3 do
+			assert(c:flush(10))
+			c:update(0)
+		end
+		local evs = sent_events()
+		assert(names(evs) == "session_started session_ended progression_start" and evs[3].session_id == evs[1].session_id, names(evs))
+		c:shutdown()
+	end
+
+	-- Nothing carries the second of the declaration itself, which the service refuses: not a
+	-- sum of that second, nor one that a grant overtakes on the way.
+	for _, case in ipairs({ "alone", "called_twice", "then_a_grant" }) do
+		local c, gp = new_client("app_earned_with_the_declaration_" .. case, nil, false)
+		local saved_http, sent = http.request, {}
+		http.request = function(url, method, callback, headers, body)
+			local events = decode_json(body).events
+			for _, ev in ipairs(events or {}) do
+				sent[#sent + 1] = ev
+			end
+			callback(nil, nil, { status = 200, response = events and '{"accepted":1}'
+				or '{"recorded":true,"admission_basis":"advisory_non_objection","replayed":false}' })
+		end
+		local declared = socket.now
+		assert(c:record_non_objection(new_declaration(), function() end))
+		if case == "then_a_grant" then
+			fill(c)
+		end
+		assert(gp:earn("coins", 50, "daily_login"))
+		if case == "called_twice" then
+			assert(gp:earn("coins", 50, "daily_login"))
+		end
+		if case == "then_a_grant" then
+			assert(c:set_consent(true) and c:flush(10) and c:persist() == false)
+			assert(c:session_end() and c:flush(10))
+		else
+			socket.now = socket.now + 61
+			c:update(0)
+			assert(c:flush(10))
+		end
+		http.request = saved_http
+		local sum = find(sent, "economy_tx")
+		assert(sum and sum.event_ts == iso((declared + 1) * 1000), case .. ": " .. tostring(sum and sum.event_ts) .. ", declared at " .. iso(declared * 1000))
+		c:shutdown()
+	end
+
+	-- An accepted sum fits into its event whatever it grows to: letters may take several bytes.
+	-- What could grow too large gets an event for each call, and what never fits is refused at
+	-- the call, before the answer about consent as well.
+	do
+		local c, gp = new_client("app_letters_of_three_bytes", { buffer_size = 50, batch_size = 50 })
+		assert(c:identify("user-a"))
+		local long = string.rep("\230\151\165", 120)
+		local never = string.rep("\240\159\152\128", 128)
+		refuses("event_too_large", gp:earn(never, 1, never, { item_type = never, item_id = never }))
+		assert(c:get_session_id() == nil, "a refused call opens no session")
+		local sums, events = 0, 0
+		for length = 1, 128 do
+			local item = { item_type = long, item_id = string.rep("\230\151\165", length) }
+			if gp:earn(long, 0.1, long, item) then
+				local calls = 1
+				item.balance_after = 1.2345678901234e-300
+				for _ = 1, 11 do
+					calls = calls + (gp:earn(long, 1.2345678901234e+300, long, item) and 1 or 0)
+				end
+				socket.now = socket.now + 61
+				local evs, counted = deliver(c), 0
+				for _, ev in ipairs(evs) do
+					counted = counted + (ev.props.count or 1)
+				end
+				assert(counted == calls, "accepted " .. calls .. " calls with " .. length .. " letters, sent " .. counted)
+				sums, events = sums + (#evs == 1 and 1 or 0), events + (#evs == 1 and 0 or 1)
+			end
+		end
+		assert(sums > 0 and events > 0, sums .. " sums, " .. events .. " with events of their own")
+		c:shutdown()
+
+		c, gp = new_client("app_too_large_before_the_answer", { buffer_size = 50, batch_size = 50 }, false)
+		local p, p_err = gp:start_progression("level", "one", { props = big })
+		local t, t_err = c:start_tutorial("one", { props = big })
+		assert(p_err == "event_too_large" and p:is_refused() and t_err == "event_too_large" and t:is_refused())
+		assert(c:set_consent(true) and #deliver(c) == 0)
+		c:shutdown()
+	end
+
+	-- A round that was finished before the answer and reopened is open again: its late start
+	-- goes ahead of its end.
+	for _, reopened in ipairs({ "before_the_answer", "after_the_answer" }) do
+		local c, gp = new_client("app_reopened_" .. reopened, { buffer_size = 50, batch_size = 50 }, false)
+		local p = gp:start_progression("level", "one")
+		refuses("consent_pending", p:finish("failure"))
+		if reopened == "before_the_answer" then
+			assert(p:reopen())
+		end
+		assert(c:set_consent(true))
+		assert(reopened == "before_the_answer" or #deliver(c) == 0, "ended before the answer: never sent")
+		if reopened == "after_the_answer" then
+			assert(p:reopen())
+		end
+		assert(p:finish("success"))
+		local evs = deliver(c)
+		assert(#evs == 2 and evs[1].event_name == "progression_start" and evs[2].event_name == "progression_end", reopened .. ": " .. names(evs))
+		assert(evs[1].props.late == true and evs[2].props.late == true and evs[2].props.continues == 1)
+		c:shutdown()
+	end
+
+	-- One sum that waits has a round of its own in a close, although the disk has it already.
+	with_disk(function(saved_events)
+		local c, gp = new_client("app_close_with_one_sum", { spool_enabled = true })
+		assert(c:session_start() and c:flush(10))
+		fill(c)
+		assert(gp:earn("coins", 10, "loot"))
+		local saved_http, held, closed = http.request, {}, nil
+		http.request = function(url, method, callback)
+			held[#held + 1] = callback
+		end
+		assert(c:shutdown(5, function(ok)
+			closed = ok
+		end))
+		for _ = 1, 10 do
+			local answering = held
+			held = {}
+			for i = 1, #answering do
+				answering[i](nil, nil, { status = 202, response = '{"accepted":1}' })
+			end
+			c:update(0.1)
+		end
+		http.request = saved_http
+		assert(closed == true and #saved_events() == 0, "a close with time left leaves nothing to the next launch")
+	end)
 end
 
 -- 3. Canonical conformance runner against verbatim conformance/gameplay-v1.json

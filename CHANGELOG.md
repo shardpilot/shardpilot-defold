@@ -13,6 +13,24 @@
   1000 of them, and go out with the props and the time of their call. What waits
   leaves a tenth of the queue to new calls. A refused `finish`, `step`, `complete`
   or `skip` leaves its object open and unchanged, whatever the reason.
+- An accepted gameplay call survives the end of the process. In the background it
+  leaves and is saved at once, in the paused session. A pause, `persist` and a quit
+  also save the sums that are open and the sums and starts that wait. What was saved
+  is sent as it was saved. Before, all of these were lost when the game was killed.
+- A tutorial or a progression that begins before the consent answer sends its start in
+  the session that the game opens next, or after a minute without one. Before, the
+  answer opened a session for it, and `session_start` ended that one after 0 seconds:
+  two visits for each new player.
+- An `earn` or `spend` in the second of a non-objection declaration has the second
+  after it, as every other event. The service refused it.
+- A sum that could outgrow the size of an event is not opened: each of its calls has an
+  event and an answer of its own. A start that can never be sent is refused at the call,
+  also before the consent answer.
+- A progression that was finished and reopened before the consent answer sends its
+  start when it is still open.
+- `screen_view` returns `consent_pending` before the consent answer, where it returned
+  `consent_unknown`. It refuses props whose keys begin with `sp_`, props that are not a
+  table, and a `backend` source.
 - A progression that a denial emptied is refused with `consent_denied` when an
   `earn`, a `spend` or a new progression names it, also after a later grant.
 - What waits belongs to the player and the consent answer it was taken under. On

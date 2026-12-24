@@ -129,7 +129,8 @@ session only. For periodic host telemetry, use the fourth argument of `track()`
 with `session_activity = false`. You can include `schema_version` in that same
 table. SDK sampling, summaries and delivery retries do not count as activity. An
 accepted `gameplay.earn()` or `gameplay.spend()` counts at its call; the later
-delivery of its sum does not.
+delivery of its sum does not. In the background it belongs to the paused session and
+opens no other.
 
 Canonical analytics scope configuration was introduced in `v0.13.0` and requires an
 ingest consumer that accepts it. Source releases are published after owner tagging. Its values

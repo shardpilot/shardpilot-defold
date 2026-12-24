@@ -995,7 +995,9 @@ end)
 ```
 
 `on_window_event` snapshots like `persist()` on a background signal and
-returns its result. It attempts to send the queue immediately, including
+returns its result. Both include the sums and starts of the optional
+[gameplay module](events.md#core-screen_view-feature_used-start_tutorial-and-optional-gameplay-layer-shardpilotgameplay)
+that wait. It attempts to send the queue immediately, including
 `app.backgrounded` with integer `props.active_seconds` for an admitted session.
 The SDK skips that event if the host already reported it. Network delivery
 remains best effort. See [pause delivery](configuration.md#pause-delivery).

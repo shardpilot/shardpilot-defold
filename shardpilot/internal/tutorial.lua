@@ -190,20 +190,22 @@ function Tutorial:on_shift_times(back_ms)
 	shift_timer(self._step_timer, back_ms)
 end
 
-function Tutorial:_send_start(late)
+function Tutorial:_start_event(late)
 	local out = copy_props(self._start_props)
 	out.tutorial_id = self.id
 	out.late = late
-	return lifecycle.send_start(self._client, self, "tutorial_start", out)
+	return "tutorial_start", out
 end
 
-function Tutorial:on_admitted()
+function Tutorial:_emit_late_start()
 	if not self._pending_late_start or self._ended then
 		return
 	end
 	self._pending_late_start = false
-	self:_send_start(true)
+	lifecycle.wait_for_room(self._client, self, self:_start_event(true))
 end
+
+Tutorial.on_admitted = Tutorial._emit_late_start
 
 function Tutorial:on_denied()
 	self._pending_late_start = false
@@ -252,7 +254,7 @@ function Tutorial:step(step_name, index, props, options)
 	out.step_order = index
 	out.duration_ms = duration_ms or read_timer_ms(self._step_timer, client, now_ms)
 
-	local ok, err = client:track("tutorial_step_complete", out)
+	local ok, err = lifecycle.track(client, "tutorial_step_complete", out)
 	if not ok and err ~= "consent_unknown" then
 		-- A refusal changes nothing: the step can be reported again.
 		return false, err
@@ -306,7 +308,7 @@ local function settle_tutorial(self, event_name, include_last_step, props, optio
 		out.step_id = nil
 	end
 
-	local ok, err = client:track(event_name, out)
+	local ok, err = lifecycle.track(client, event_name, out)
 	if not ok and err ~= "consent_unknown" then
 		-- A refusal changes nothing: the tutorial stays open.
 		return false, err
@@ -410,8 +412,14 @@ function M.start(client, tutorial_id, options)
 		client:_record_refusal("consent_denied")
 		return obj, "consent_denied"
 	end
+	local admitted = lifecycle.is_admitted(client)
+	local never = not admitted and not resumed and lifecycle.too_large(client, obj:_start_event(true))
+	if never then
+		client:_record_refusal(never)
+		return make_refused(never), never
+	end
 	lifecycle.observe(client, obj)
-	if not lifecycle.is_admitted(client) then
+	if not admitted then
 		client:_record_refusal("consent_pending")
 		obj._pending_late_start = not resumed
 		return obj, "consent_pending"
@@ -420,7 +428,7 @@ function M.start(client, tutorial_id, options)
 		return obj, nil
 	end
 
-	local ok, err = obj:_send_start()
+	local ok, err = lifecycle.send_start(client, obj, obj:_start_event())
 	if ok or obj._start_waits then
 		return obj, err
 	end

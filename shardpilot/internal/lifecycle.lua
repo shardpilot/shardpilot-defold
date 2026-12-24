@@ -7,11 +7,15 @@
 -- client: an abandoned one is collected together with them.
 
 local clock = require "shardpilot.clock"
+local envelope = require "shardpilot.envelope"
 
 local M = {}
 
 -- As many starts wait as the queue holds events, and at least this many.
 local MIN_WAITING_STARTS = 1000
+-- How long what was begun before the consent answer waits for a session after it.
+local LATE_START_WAIT_SECONDS = 60
+local LONGEST_ID = "00000000-0000-0000-0000-000000000000"
 
 local clients_by_facade = setmetatable({}, { __mode = "kv" })
 local default_client = nil
@@ -144,9 +148,30 @@ end
 -- only delays it, and it keeps the admission and the player of its own moment.
 local ONLY_DELAYED_BY = { queue_full = true }
 
+-- The session that a call belongs to, or nil when that is the next one. In the
+-- background it is the one that the pause found open, however long that lasts.
+function M.current_session(client)
+	local over = client:session_deadline()
+	if over and not (client.backgrounded and over > client._paused_ms) then
+		return nil
+	end
+	return client.session
+end
+
+-- When a call was made. A pause that lasts too long has ended its session at the
+-- deadline, so what still comes in for that session carries no later time.
+function M.call_time(client)
+	local now, over = clock.unix_ms(), client:session_deadline()
+	return over and M.current_session(client) and math.min(now, over) or now
+end
+
 -- Activity whose event goes out later opens or renews the session like an event.
 function M.open_session(client)
-	client:open_session_for_activity({ retryable = true, retained_errors = ONLY_DELAYED_BY })
+	if client.backgrounded and M.current_session(client) then
+		client:mark_activity()
+	else
+		client:open_session_for_activity({ retryable = true, retained_errors = ONLY_DELAYED_BY })
+	end
 end
 
 -- Gives a delayed event the time and the session of this moment. It goes out in
@@ -154,8 +179,8 @@ end
 -- over by then. An event that found none belongs to the next one that opens, and
 -- opens it itself if nothing else does.
 function M.pin(client, fact)
-	fact.taken_ms = clock.unix_ms()
-	M.belong_to(fact, not client:session_deadline(fact.taken_ms) and client.session or nil)
+	fact.taken_ms = M.call_time(client)
+	M.belong_to(fact, M.current_session(client))
 	return fact
 end
 
@@ -172,11 +197,51 @@ function M.delayed_fact(client)
 		retained_errors = ONLY_DELAYED_BY,
 		origin = {
 			mark = M.admission_mark(client),
+			-- The service takes nothing earlier under a declaration.
+			from_ms = client.non_objection_admission and client.non_objection_admission.from_ms,
 			decision = client.consent_decision_seq,
 			user_id = client.user_id,
 			anonymous_id = client.anonymous_id,
 		},
 	}
+end
+
+-- Why an event of these modules can never be sent, if it cannot. It is measured at
+-- its longest, so that the call gets this answer and not its delivery.
+function M.too_large(client, name, props, options)
+	return envelope.admission_error(client.config, client, {
+		event_id = LONGEST_ID,
+		event_name = name,
+		event_ts = clock.iso_utc(0),
+		schema_version = options and options.schema_version,
+		user_id = client.user_id,
+		anonymous_id = client.anonymous_id,
+		session_id = "session-" .. LONGEST_ID,
+		session_sequence = 4294967295,
+		props = props,
+	})
+end
+
+-- The end of every call that was taken. In the background the game may be killed
+-- without a word, so what it took leaves and is saved at once.
+function M.settle(client)
+	if client.backgrounded and not client.closing then
+		M.flush_resources(client)
+		client:persist()
+	end
+end
+
+-- Sends an event of a call that made it.
+function M.track(client, name, props, options)
+	local fact = nil
+	if client.backgrounded then
+		fact = M.pin(client, M.delayed_fact(client))
+	end
+	local ok, err = client:enqueue_event(name, props, nil, fact, true, options)
+	if ok then
+		M.settle(client)
+	end
+	return ok, err
 end
 
 function M.is_current(client, origin)
@@ -191,7 +256,7 @@ end
 -- admission or of the consent decision it is dropped, also when the earlier
 -- player comes back.
 local function drop_stale_starts(client)
-	local starts = client._waiting_starts
+	local starts, stored = client._waiting_starts, nil
 	for i = starts and #starts or 0, 1, -1 do
 		local start = starts[i]
 		local origin = start.fact.origin
@@ -199,7 +264,14 @@ local function drop_stale_starts(client)
 			table.remove(starts, i)
 			start.owner._start_waits = false
 			client.stats.dropped = client.stats.dropped + 1
+			if start.fact.built then
+				stored = stored or {}
+				stored[#stored + 1] = start.fact.built.event
+			end
 		end
+	end
+	if stored then
+		client:clear_spooled_batch({ payload = { events = stored } }) -- off the disk too
 	end
 end
 
@@ -217,6 +289,19 @@ local function send_waiting_start(client, index)
 	return true
 end
 
+-- WHAT WAS BEGUN BEFORE THE ANSWER starts in the session that the game opens after
+-- it. After a minute without one it opens one. Then it is a start that waits.
+local function release_late_starts(client, now)
+	local from = client._late_from
+	if from == nil or not M.is_admitted(client) then
+		return
+	end
+	if now or M.current_session(client) or client.frame_seconds - from >= LATE_START_WAIT_SECONDS then
+		client._late_from = nil
+		notify(client, "on_admitted")
+	end
+end
+
 function M.flush_starts(client, spare)
 	local starts = client._waiting_starts
 	if not starts or not starts[1] or M.is_queue_full(client, starts[1].fact, spare) then
@@ -229,6 +314,7 @@ end
 
 -- A session has opened: what found none at its call belongs to it.
 function M.session_opened(client, session)
+	release_late_starts(client)
 	local starts = client._waiting_starts or {}
 	for i = 1, #starts do
 		M.belong_to(starts[i].fact, session)
@@ -255,6 +341,9 @@ end
 -- Whether the start of an object still waits. Its own events follow it, so it
 -- goes ahead of the older ones when one of them is to be sent.
 function M.start_waits(client, owner)
+	if owner._pending_late_start and M.is_admitted(client) then
+		owner:_emit_late_start()
+	end
 	if owner._start_waits then
 		drop_stale_starts(client)
 		local starts = client._waiting_starts
@@ -270,23 +359,41 @@ function M.start_waits(client, owner)
 	return owner._start_waits == true
 end
 
--- Sends the start of an object, after the ones that already wait, or lets it
--- wait behind them (`owner._start_waits`).
+-- Lets the start of an object wait behind the others (`owner._start_waits`).
+function M.wait_for_room(client, owner, name, props, options)
+	local starts = client._waiting_starts or {}
+	client._waiting_starts = starts
+	if #starts < math.max(client.queue.limit, MIN_WAITING_STARTS) then
+		starts[#starts + 1] = { owner = owner, name = name, props = props, options = options, fact = M.pin(client, M.delayed_fact(client)) }
+		owner._start_waits = true
+	else
+		client.stats.dropped = client.stats.dropped + 1
+	end
+end
+
+-- Sends the start of an object, after the ones that already wait, or lets it wait.
 function M.send_start(client, owner, name, props, options)
 	M.flush_starts(client, M.shared_places(client))
 	local fact = M.delayed_fact(client)
+	if client.backgrounded then
+		M.pin(client, fact)
+	end
 	local ok, err = client:enqueue_event(name, props, nil, fact, true, options)
 	if not ok and err == "queue_full" then
-		local starts = client._waiting_starts or {}
-		client._waiting_starts = starts
-		if #starts < math.max(client.queue.limit, MIN_WAITING_STARTS) then
-			starts[#starts + 1] = { owner = owner, name = name, props = props, options = options, fact = M.pin(client, fact) }
-			owner._start_waits = true
-		else
-			client.stats.dropped = client.stats.dropped + 1
-		end
+		M.wait_for_room(client, owner, name, props, options)
+	end
+	if ok or owner._start_waits then
+		M.settle(client)
 	end
 	return ok, err
+end
+
+-- What waits goes to the disk with the rest of the queue, in one write.
+function M.add_waiting(client, envelopes)
+	for _, start in ipairs(client._waiting_starts or {}) do
+		envelopes[#envelopes + 1] = client:waiting_envelope(start.name, start.props, start.fact, start.options)
+	end
+	notify(client, "on_store", envelopes)
 end
 
 -- Why a step or an end of an object cannot be sent now, if it cannot.
@@ -305,7 +412,9 @@ end
 
 function M.admitted(client)
 	M.origin_changed(client)
-	notify(client, "on_admitted")
+	client._late_from = client.frame_seconds
+	release_late_starts(client)
+	M.flush_starts(client, M.shared_places(client))
 end
 
 function M.denied(client)
@@ -315,6 +424,8 @@ function M.denied(client)
 end
 
 function M.pause(client, now_ms)
+	client._paused_ms = now_ms
+	release_late_starts(client, true)
 	M.flush_starts(client)
 	notify(client, "on_pause", now_ms)
 end
@@ -344,6 +455,7 @@ function M.shift_times(client, back_ms)
 end
 
 function M.tick(client, now_ms)
+	release_late_starts(client)
 	M.flush_starts(client, M.shared_places(client))
 	local set = client._observers
 	if not set then
@@ -356,8 +468,18 @@ function M.tick(client, now_ms)
 	end
 end
 
--- Sends what waits, starts before sums, as far as the queue has room.
-function M.flush_resources(client)
+-- The game asks for a delivery: every start goes out.
+function M.flush_requested(client)
+	release_late_starts(client, true)
+	M.flush_starts(client)
+end
+
+-- Sends what waits, starts before sums, as far as the queue has room. A new answer
+-- keeps what was begun before the first one for the session after it.
+function M.flush_resources(client, keep_late)
+	if not keep_late then
+		release_late_starts(client, true)
+	end
 	M.flush_starts(client)
 	notify(client, "on_flush_resources")
 end

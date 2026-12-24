@@ -2989,7 +2989,7 @@ function Client:set_consent(decision, notice)
 	if granted and self:analytics_admitted() then
 		-- Gameplay starts and sums that wait were taken under the earlier answer:
 		-- what the queue has room for goes in under it, BEFORE this one counts.
-		lifecycle.flush_resources(self)
+		lifecycle.flush_resources(self, true)
 	end
 	self.consent_state = next_state
 	if state_changed and self.experiments then
@@ -3262,6 +3262,12 @@ function Client:session_start(props)
 	return self:start_session(props, nil)
 end
 
+-- The session that opens next. An event that is stored before that carries its
+-- ID already (waiting_envelope).
+function Client:next_session()
+	return self.upcoming_session or new_session("session-" .. id.uuid())
+end
+
 -- `fact` is internal: the owed start after an end passes { retryable = true },
 -- because a refused start remains owed to the next activity. Encoding or
 -- queue refusals retain that obligation and do not count as a dropped event.
@@ -3274,7 +3280,7 @@ end
 function Client:start_session(props, fact)
 	local replaced = self.session
 	if replaced then lifecycle.flush_session(self, replaced, 2) end
-	local fresh = fact and fact.prepared_session or new_session("session-" .. id.uuid())
+	local fresh = fact and fact.prepared_session or self:next_session()
 	local first = replaced == nil and self.ended_session == nil
 	if first then
 		self:adopt_sessionless_samplers(fresh)
@@ -3493,6 +3499,7 @@ function Client:on_window_event(event)
 end
 
 function Client:begin_session_clock(session)
+	self.upcoming_session = nil
 	local now = clock.unix_ms()
 	session.active_since_ms, session.active_since_frames, session.active_ms = now, self.frame_seconds, 0
 	self:record_activity(now)
@@ -4030,7 +4037,7 @@ function Client:open_session_for_activity(fact)
 	local opened, err = self:open_owed_session(fact, nil, self:session_deadline())
 	if not opened then return false, err end
 	if self.session == nil and self.ended_session == nil then
-		local lazy = new_session("session-" .. id.uuid())
+		local lazy = self:next_session()
 		self:adopt_sessionless_samplers(lazy)
 		self.session = lazy
 		self:mirror_session()
@@ -4057,6 +4064,7 @@ function Client:enqueue_event(event_name, props, context, fact, host_event, opti
 		if editor_message and self.consent_state == "unknown" then editor_message("choice", self.config) end
 		return self:_record_refusal("consent_unknown", fact)
 	end
+	if fact and fact.built then return self:enqueue_built(fact) end
 	local mark = self.consent_state ~= "granted" and non_objection_recording.mark(self) or nil
 	-- A gameplay start or sum that waited for room is sent as what it was when
 	-- it was taken: under that admission, for that player.
@@ -4109,7 +4117,7 @@ function Client:enqueue_event(event_name, props, context, fact, host_event, opti
 	local opens_lazy = inactive and not opens_owed
 	local prepared_session
 	if opens_owed or opens_lazy then
-		prepared_session = new_session("session-" .. id.uuid())
+		prepared_session = self:next_session()
 		if opens_lazy then self:adopt_sessionless_samplers(prepared_session) end
 	end
 	local user_id = self.user_id
@@ -4160,8 +4168,9 @@ function Client:enqueue_event(event_name, props, context, fact, host_event, opti
 	if fact and fact.promotion_ms then now_ms = session_boundary_ms(stream, fact.promotion_ms) end
 	if fact and fact.taken_ms then
 		-- A gameplay start or sum that waited keeps the time of its (last) call. It
-		-- never looks taken later than now, also when the clock was set back since.
-		now_ms = math.min(now_ms, session_boundary_ms(stream, fact.taken_ms))
+		-- never looks taken later than now, also when the clock was set back since,
+		-- nor earlier than its declaration admits, also when a grant came since.
+		now_ms = math.max(math.min(now_ms, session_boundary_ms(stream, fact.taken_ms)), origin.from_ms or 0)
 	end
 	local event = {
 		event_id = event_id or id.uuid(),
@@ -4520,6 +4529,38 @@ function Client:owe_summary(event_name, event, stream)
 			self.stats.dropped = self.stats.dropped + 1
 		end
 	end
+end
+
+-- GAMEPLAY STARTS AND SUMS THAT WAIT are not events yet. On its way to the disk
+-- one becomes the event it will be, and stays that (`fact.built`): what is sent
+-- later is what was stored, number and time included, because the service counts
+-- no event that reaches it in two versions. One without a session gets the next
+-- one, which opens under this ID.
+function Client:waiting_envelope(name, props, fact, options)
+	if not fact.built then
+		if not fact.session_table and self.config.source ~= "backend" then
+			self.upcoming_session = self:next_session()
+			fact.session_table = self.upcoming_session
+		end
+		fact.stage = true
+		local ok, _, built = self:enqueue_event(name, props, nil, fact, false, options)
+		fact.stage = nil
+		if not ok then return nil end
+		local stream = built.stream
+		fact.built, stream.sequence = built, built.event.session_sequence
+		stream.last_event_ms = math.max(stream.last_event_ms or 0, built.now_ms)
+		self:mirror_session()
+	end
+	return envelope.build(self.config, self, fact.built.event)
+end
+
+function Client:enqueue_built(fact)
+	if fact.built.stream == self.upcoming_session then
+		-- Its session has not opened yet. Nothing else did it, so this does.
+		local opened, err = self:open_owed_session(fact, nil, self:session_deadline())
+		if not opened then return false, err end
+	end
+	return self:enqueue_owed_summary(fact.built)
 end
 
 function Client:refresh_token()
@@ -6891,6 +6932,7 @@ function Client:spool_undelivered(extra_envelopes)
 			envelopes[#envelopes + 1] = extra_envelopes[i]
 		end
 	end
+	lifecycle.add_waiting(self, envelopes)
 	return self:spool_envelopes(envelopes)
 end
 
@@ -6976,6 +7018,9 @@ function Client:persist()
 			end
 		end
 	end
+	-- Gameplay sums and starts that wait join it in the same way. During a close
+	-- they keep out of the queue: its rounds send them (drain_waiting_gameplay).
+	if not self.closing then lifecycle.flush_resources(self) end
 	if not self:spool_undelivered(owed_direct) or not self:retry_spool_rewrite() then
 		return false, "spool_persist_failed"
 	end
@@ -7654,6 +7699,7 @@ function Client:bounded_flush(timeout_seconds, callback)
 		or timeout_seconds <= 0 or timeout_seconds == math.huge then
 		return refuse("invalid_timeout_seconds")
 	end
+	if not self.closing then lifecycle.flush_requested(self) end
 	local drain = {
 		ids = self:pending_delivery_ids(),
 		deadline_ms = clock.unix_ms() + timeout_seconds * 1000,
