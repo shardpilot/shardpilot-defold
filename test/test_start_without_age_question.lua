@@ -506,25 +506,52 @@ scene("an adult's receipt that cannot be saved costs nothing", function()
 end)
 
 -- The decisions of players must not be lost, so an outbox full of them has room for one
--- declaration: that of the adult.
-scene("a full outbox gives up the first record and not the adult's", function()
-	local device = new_device()
-	device.launch()
-	device.declare(not_asked())
-	local first = device.asked().wire.idempotency_key
-	for i = 1, storage.max_consent_outbox_entries - 1 do
-		assert(storage.append_consent_receipt(device.client.config, { workspace_id = "ws_1", app_id = "app_1", environment_id = "env_1",
-			actor_identifier = "another", kind = "user_verified", anonymous_id = "another", decided_at = "2026-10-22T12:00:00Z",
-			idempotency_key = "denial-" .. i, categories = { analytics = false } }))
-	end
-	device.waiting = {}
-	local answers = device.declare(adult())
-	same(answers.accepted, true)
-	same(device.asked().wire.age_evidence_class, "eligible_adult")
-	device.answer()
-	settled(answers, true)
-	for _, receipt in ipairs(device.client.consent_outbox) do assert(receipt.idempotency_key ~= first) end
-end)
+-- declaration: that of the adult. Nothing covers then what was taken under the first one,
+-- as after a refusal, unless an earlier launch recorded the same.
+for _, case in ipairs({ "in this launch", "in an earlier launch", "but the service has the same from an earlier launch" }) do
+	scene("a full outbox gives up the first record, made " .. case, function()
+		local device = new_device()
+		local game = device.launch()
+		local covered = case:find("the same", 1, true) ~= nil
+		local function full()
+			for i = 1, storage.max_consent_outbox_entries - 1 do
+				assert(storage.append_consent_receipt(device.client.config, { workspace_id = "ws_1", app_id = "app_1", environment_id = "env_1",
+					actor_identifier = "another", kind = "user_verified", anonymous_id = "another", decided_at = "2026-10-22T12:00:00Z",
+					idempotency_key = "denial-" .. i, categories = { analytics = false } }))
+			end
+		end
+		device.declare(not_asked())
+		if covered then
+			device.answer()
+			device.kill()
+			game = device.launch()
+			device.declare(not_asked())
+		end
+		local first = device.asked().wire.idempotency_key
+		assert(game:session_start() and game:track("before") and game:persist())
+		full()
+		if case == "in an earlier launch" then
+			device.kill()
+			game = device.launch()
+		end
+		device.waiting = {}
+		local answers = device.declare(adult())
+		same(answers.accepted, true)
+		for _, receipt in ipairs(device.client.consent_outbox) do assert(receipt.idempotency_key ~= first) end
+		same(device.on_disk("before"), covered)
+		assert(game:track("after"))
+		same(device.flush(), covered and "session_started before after" or "")
+		same(device.asked().wire.age_evidence_class, "eligible_adult")
+		local declared = clock.from_iso(device.asked().wire.decided_at)
+		device.answer()
+		settled(answers, true)
+		if not covered then
+			game:flush(10)
+			for _, event in ipairs(device.delivered) do assert(clock.from_iso(event.event_ts) > declared, event.event_name) end
+			same(device.names():gsub("^session_started ", ""), "after")
+		end
+	end)
+end
 
 -- The service is slow: the game gets its answer in time, and the SDK goes on with both.
 scene("both records go out after the game got its answer", function()
@@ -933,5 +960,5 @@ end
 
 print(("a start without the age question: %d passed, %d failed"):format(passed, #failures))
 assert(#failures == 0, table.concat(failures, "; "))
-assert(ONLY or passed == 69, "every scene ran, got " .. passed)
+assert(ONLY or passed == 71, "every scene ran, got " .. passed)
 print("shardpilot defold start-without-the-age-question tests passed")

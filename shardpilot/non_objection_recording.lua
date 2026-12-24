@@ -265,9 +265,14 @@ function M.record(client, record, callback)
 	end
 	-- The service counts an event on a declaration that was made before it. So what
 	-- was taken before the age was known needs the record that nobody had asked it,
-	-- and that one goes first if it still waits. A full outbox has given it up.
+	-- and that one goes first if it still waits. When a full outbox has given it up,
+	-- only the same record of an earlier launch covers that; else it ends here.
 	operation.receipts = { own }
-	if earlier and retained(client, earlier.idempotency_key) then table.insert(operation.receipts, 1, earlier) end
+	if earlier and retained(client, earlier.idempotency_key) then
+		table.insert(operation.receipts, 1, earlier)
+	elseif earlier and storage.load_non_objection(client.config) ~= mark_of(client, snapshot.from_receipt(earlier)) then
+		refused(client)
+	end
 	next_receipt(operation)
 	operation.preparing = nil
 	M.poll(client)

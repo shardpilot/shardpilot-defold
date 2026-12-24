@@ -1988,7 +1988,7 @@ What the player does later decides what follows:
 | The player | The game calls |
 |---|---|
 | turns it off | `set_consent(false)` |
-| tells an age below one of the minimum ages | `set_consent("denied_forced_minor")`, final for this installation |
+| tells an age below one of the minimum ages | `set_consent("denied_forced_minor")`, final for this installation, and `crash.set_enabled(false)` if crash reports run |
 | tells an adult age | the same declaration as `"eligible_adult"`, from then on at every launch |
 
 An adult age costs nothing that was taken before. Waiting events, the open session, rounds and tutorials go on, also when the

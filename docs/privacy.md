@@ -618,8 +618,9 @@ rendering, tracking or a restored file.
 A different declaration ends the old episode and deletes what it left waiting; the
 same one made again goes on with it. So does `"eligible_adult"` after `"not_asked"`,
 for a player who tells the age later: the service keeps both records, and the first
-one goes out first while it has no answer. If the service refuses it, what was taken
-until then is deleted and the adult's episode begins anew. Identity, notice or scope changes fence old
+one goes out first while it has no answer. If the service refuses it, or an outbox
+full of decisions has no room for it, what was taken until then is deleted and the
+adult's episode begins anew. Identity, notice or scope changes fence old
 work; a denial purges it immediately and forgets the recorded declaration. A later
 strict, fallback or expired plan uses the host's existing bounded shutdown to
 stop new activity and drain already-admitted work, without synthesizing a grant
