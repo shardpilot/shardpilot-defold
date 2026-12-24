@@ -54,7 +54,7 @@ the deeper reference.
 
 ## Install
 
-Version pin (CI-checked): this skill matches shardpilot-defold `v0.27.0`.
+Version pin (CI-checked): this skill matches shardpilot-defold `v0.28.0`.
 
 This version includes request compression, a 15-second flush default, independent retry pacing, typed progression/ad verbs, and terminal rejection history; these were absent from `v0.10.1`.
 
@@ -69,10 +69,10 @@ Two supported paths:
 
 ```ini
 [project]
-dependencies#0 = https://github.com/shardpilot/shardpilot-defold/archive/refs/tags/v0.27.0.zip
+dependencies#0 = https://github.com/shardpilot/shardpilot-defold/archive/refs/tags/v0.28.0.zip
 ```
 
-`v0.27.0` is the version this skill matches, and it is the same pin the
+`v0.28.0` is the version this skill matches, and it is the same pin the
 README's Installation section carries.
 
 The earlier off-main `v0.10.1` tag still declares `0.10.0`; see the [changelog](../../../CHANGELOG.md).
@@ -1037,7 +1037,8 @@ gameplay.spend("stardust", 1.5e33, "prestige_upgrade", {
   `duration_ms` in `finish(result, options)` (or call `prog:set_duration_ms(ms)`)
   to override. A killed process emits no implicit end event.
 - **Consent**: objects started before consent work locally and emit their start
-  with `late = true` if still open when consent is granted; objects ended before
+  with `late = true`, in the session that the game opens next, if still open when
+  consent is granted; objects ended before
   consent are never sent; a consent denial empties open objects and drops
   pending resource buckets.
 - **Rules**: `start_progression` and `start_tutorial` never return `nil`

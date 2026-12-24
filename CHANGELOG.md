@@ -2,6 +2,39 @@
 
 ## Unreleased
 
+## v0.28.0
+
+### New for your game
+
+- **Ready calls for what a game does.** `screen_view(name)` names the previous screen by
+  itself, `feature_used(key)` sends `app.feature_used`, and `start_tutorial(id)` returns
+  an object for the steps and the end of a tutorial.
+- **Rounds and resources**, in the optional module `shardpilot.gameplay`.
+  `start_progression` returns an object for one level, match or run. `finish` needs a
+  result, `reopen` goes on with the same try, and time in the background does not count.
+  `current_progression` gives the newest open one, and `restore_progression` goes on with
+  one after a restart. `earn` and `spend` add equal calls up to one event a minute.
+- **An accepted call is sent, and a refused one changed nothing.** Every call says why it
+  refuses, and [What an answer means](docs/events.md#what-an-answer-means) lists every
+  reason. What waits for room in the queue leaves before its session ends. A gameplay or
+  tutorial call in the background, such as the reward of an ad, is saved at once. A pause,
+  `persist` and `shutdown` save what is still open or waits, for the next launch.
+- A tutorial or a round that begins before the answer about consent sends its start with
+  `late = true` after a yes or a non-objection declaration, in the session that the game
+  opens next. So `set_consent(true)` followed by `session_start()` gives one visit.
+- One page for an AI coding tool that connects your game:
+  `.claude/skills/connect-a-game/SKILL.md`.
+
+### If you update and change nothing
+
+- The calls you use send the same events as before: `track`, `session_start`,
+  `session_end`, `track_level_start`, `track_level_complete`, `track_level_fail` and
+  `track_ad_impression_revenue`. Events that v0.27.0 left on the device are sent.
+- `app.screen_view` carries `previous_screen_name` from the second screen on.
+- `screen_view` refuses an empty name, a `backend` source, and props that are not a table
+  or have a key that begins with `sp_`. Before the answer about consent it returns
+  `consent_pending`, where it returned `consent_unknown`.
+
 ## v0.27.0
 
 - The first consent-policy request sent to the network in each launch now

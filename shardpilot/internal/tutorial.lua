@@ -190,16 +190,22 @@ function Tutorial:on_shift_times(back_ms)
 	shift_timer(self._step_timer, back_ms)
 end
 
-function Tutorial:on_admitted()
+function Tutorial:_start_event(late)
+	local out = copy_props(self._start_props)
+	out.tutorial_id = self.id
+	out.late = late
+	return "tutorial_start", out
+end
+
+function Tutorial:_emit_late_start()
 	if not self._pending_late_start or self._ended then
 		return
 	end
 	self._pending_late_start = false
-	local out = copy_props(self._start_props) or {}
-	out.tutorial_id = self.id
-	out.late = true
-	self._client:track("tutorial_start", out)
+	lifecycle.wait_for_room(self._client, self, self:_start_event(true))
 end
+
+Tutorial.on_admitted = Tutorial._emit_late_start
 
 function Tutorial:on_denied()
 	self._pending_late_start = false
@@ -212,7 +218,8 @@ function Tutorial:step(step_name, index, props, options)
 	if self._refused then
 		return false, self._refusal_reason
 	end
-	if self._denied then
+	local client = self._client
+	if lifecycle.was_denied(client, self) then
 		return false, "consent_denied"
 	end
 	if self._ended then
@@ -220,74 +227,79 @@ function Tutorial:step(step_name, index, props, options)
 	end
 	local clean_step = trim_non_empty(step_name)
 	if not clean_step then
-		return record_client_refusal(self._client, "invalid_step_id")
+		return record_client_refusal(client, "invalid_step_id")
 	end
 	if not is_integer(index) or index < 1 or index > MAX_UNSIGNED_16 then
-		return record_client_refusal(self._client, "invalid_step_index")
+		return record_client_refusal(client, "invalid_step_index")
 	end
 	if options ~= nil and type(options) ~= "table" then
-		return record_client_refusal(self._client, "invalid_options")
+		return record_client_refusal(client, "invalid_options")
+	end
+	local duration_ms = options and options.duration_ms
+	if duration_ms ~= nil and not valid_unsigned_32(duration_ms) then
+		return record_client_refusal(client, "invalid_duration_ms")
 	end
 	local out, props_err = copy_props(props)
 	if not out then
-		return record_client_refusal(self._client, props_err)
+		return record_client_refusal(client, props_err)
+	end
+	local blocked = lifecycle.blocked_by(client, self)
+	if blocked then
+		return record_client_refusal(client, blocked)
 	end
 
 	local now_ms = clock.unix_ms()
-	local duration_ms = nil
-	if options and options.duration_ms ~= nil then
-		if not valid_unsigned_32(options.duration_ms) then
-			return record_client_refusal(self._client, "invalid_duration_ms")
-		end
-		duration_ms = options.duration_ms
-	else
-		duration_ms = read_timer_ms(self._step_timer, self._client, now_ms)
-	end
-
-	self._last_step_id = clean_step
-	self._step_timer = new_timer(self._client, now_ms, 0)
-
 	out.tutorial_id = self.id
 	out.step_id = clean_step
 	out.step_order = index
-	out.duration_ms = duration_ms
+	out.duration_ms = duration_ms or read_timer_ms(self._step_timer, client, now_ms)
 
-	local ok, err = self._client:track("tutorial_step_complete", out)
-	if not ok and err == "consent_unknown" then
+	local ok, err = lifecycle.track(client, "tutorial_step_complete", out)
+	if not ok and err ~= "consent_unknown" then
+		-- A refusal changes nothing: the step can be reported again.
+		return false, err
+	end
+
+	-- A step before the consent answer is never sent, but it was made: the next
+	-- one counts from it.
+	self._last_step_id = clean_step
+	self._step_timer = new_timer(client, now_ms, 0)
+	if not ok then
 		return false, "consent_pending"
 	end
-	return ok, err
+	return true
 end
 
 local function settle_tutorial(self, event_name, include_last_step, props, options)
 	if self._refused then
 		return false, self._refusal_reason
 	end
-	if self._denied then
+	local client = self._client
+	if lifecycle.was_denied(client, self) then
 		return false, "consent_denied"
 	end
 	if self._ended then
 		return false, "already_ended"
 	end
 	if options ~= nil and type(options) ~= "table" then
-		return record_client_refusal(self._client, "invalid_options")
+		return record_client_refusal(client, "invalid_options")
+	end
+	local duration_ms = options and options.duration_ms
+	if duration_ms ~= nil and not valid_unsigned_32(duration_ms) then
+		return record_client_refusal(client, "invalid_duration_ms")
 	end
 	local out, props_err = copy_props(props)
 	if not out then
-		return record_client_refusal(self._client, props_err)
+		return record_client_refusal(client, props_err)
+	end
+	local blocked = lifecycle.blocked_by(client, self)
+	if blocked then
+		return record_client_refusal(client, blocked)
 	end
 
-	local now_ms = clock.unix_ms()
-	local duration_ms = nil
-	if options and options.duration_ms ~= nil then
-		if not valid_unsigned_32(options.duration_ms) then
-			return record_client_refusal(self._client, "invalid_duration_ms")
-		end
-		duration_ms = options.duration_ms
-	elseif not self._resumed then
-		duration_ms = read_timer_ms(self._started_timer, self._client, now_ms)
+	if duration_ms == nil and not self._resumed then
+		duration_ms = read_timer_ms(self._started_timer, client, clock.unix_ms())
 	end
-
 	out.tutorial_id = self.id
 	out.duration_ms = duration_ms
 	if include_last_step then
@@ -296,16 +308,20 @@ local function settle_tutorial(self, event_name, include_last_step, props, optio
 		out.step_id = nil
 	end
 
+	local ok, err = lifecycle.track(client, event_name, out)
+	if not ok and err ~= "consent_unknown" then
+		-- A refusal changes nothing: the tutorial stays open.
+		return false, err
+	end
+
 	self._pending_late_start = false
 	self._ended = true
 	self._final_duration_ms = duration_ms
-	lifecycle.unobserve(self._client, self)
-
-	local ok, err = self._client:track(event_name, out)
-	if not ok and err == "consent_unknown" then
+	lifecycle.unobserve(client, self)
+	if not ok then
 		return false, "consent_pending"
 	end
-	return ok, err
+	return true
 end
 
 function Tutorial:complete(props, options)
@@ -366,38 +382,16 @@ function M.start(client, tutorial_id, options)
 	end
 
 	local start_props, props_err = copy_props(options and options.props or nil)
+	if start_props then
+		start_props, props_err = client:_snapshot_props(start_props)
+	end
 	if not start_props then
 		client:_record_refusal(props_err)
 		return make_refused(props_err), props_err
 	end
-	local out = copy_props(start_props)
 
 	local now_ms = clock.unix_ms()
-	if not lifecycle.is_admitted(client) then
-		local is_denied = lifecycle.is_denied(client)
-		local consent_err = is_denied and "consent_denied" or "consent_pending"
-		client:_record_refusal(consent_err)
-		local obj = setmetatable({
-			id = clean_id,
-			_client = client,
-			_started_timer = new_timer(client, now_ms, initial_elapsed),
-			_step_timer = new_timer(client, now_ms, 0),
-			_start_props = start_props,
-			_pending_late_start = (not is_denied) and (not resumed),
-			_resumed = resumed,
-			_last_step_id = last_step,
-			_refused = false,
-			_refusal_reason = nil,
-			_denied = is_denied,
-			_ended = is_denied,
-			_final_duration_ms = nil,
-		}, Tutorial)
-		if not is_denied then
-			lifecycle.observe(client, obj)
-		end
-		return obj, consent_err
-	end
-
+	local denied = lifecycle.is_denied(client)
 	local obj = setmetatable({
 		id = clean_id,
 		_client = client,
@@ -409,26 +403,37 @@ function M.start(client, tutorial_id, options)
 		_last_step_id = last_step,
 		_refused = false,
 		_refusal_reason = nil,
-		_denied = false,
-		_ended = false,
+		_denials = lifecycle.denials(client),
+		_denied = denied,
+		_ended = denied,
 		_final_duration_ms = nil,
 	}, Tutorial)
+	if denied then
+		client:_record_refusal("consent_denied")
+		return obj, "consent_denied"
+	end
+	local admitted = lifecycle.is_admitted(client)
+	local never = not admitted and not resumed and lifecycle.too_large(client, obj:_start_event(true))
+	if never then
+		client:_record_refusal(never)
+		return make_refused(never), never
+	end
 	lifecycle.observe(client, obj)
-
+	if not admitted then
+		client:_record_refusal("consent_pending")
+		obj._pending_late_start = not resumed
+		return obj, "consent_pending"
+	end
 	if resumed then
 		return obj, nil
 	end
 
-	out.tutorial_id = clean_id
-	out.late = nil
-	local ok, err = client:track("tutorial_start", out)
-	if ok then
-		return obj, nil
+	local ok, err = lifecycle.send_start(client, obj, obj:_start_event())
+	if ok or obj._start_waits then
+		return obj, err
 	end
-	if err == "consent_unknown" then
-		return obj, "consent_pending"
-	end
-	return obj, err
+	lifecycle.unobserve(client, obj)
+	return make_refused(err), err
 end
 
 return M

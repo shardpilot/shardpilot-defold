@@ -2330,7 +2330,9 @@ function Client:user_events_pending_for_other(user_id)
 			return true
 		end
 	end
-	return false
+	-- Gameplay starts and sums of this user that wait behind a full queue, even
+	-- when all it holds is anonymous. A flush lets them in.
+	return self.user_id ~= nil and queue.size(self.queue) > 0 and lifecycle.has_owed_work(self)
 end
 
 function Client:discard_promotion_retries()
@@ -2343,6 +2345,13 @@ function Client:identify(user_id)
 		return false, "invalid_user_id"
 	end
 	local identity_changed = user_id ~= self.user_id
+	if identity_changed then
+		-- Gameplay starts and sums that wait were taken for the player of now:
+		-- what the queue has room for goes in as theirs, before the check below. A
+		-- sign-in ends a declaration with what it admitted, so what was begun before
+		-- the declaration keeps out and waits for the next answer.
+		lifecycle.flush_resources(self, self.consent_state ~= "granted")
+	end
 	-- A Mode B identity CHANGE is REFUSED while event work snapshotted to
 	-- another verified user remains undrained (queued, in flight, or on the
 	-- durable spool) — the event-plane twin of set_anonymous_id's rotation
@@ -2366,6 +2375,7 @@ function Client:identify(user_id)
 		purchase.invalidate(self)
 	end
 	self.user_id = user_id
+	lifecycle.origin_changed(self)
 	if identity_changed and self.config.token_provider then
 		-- A cached Mode B JWT vouches for the session it was minted in — the
 		-- anonymous session, or a previously identified user. Reusing it for
@@ -2479,7 +2489,13 @@ function Client:set_anonymous_id(anonymous_id)
 	--     first would ship an old-anon summary under a token minted for the
 	--     new anon — the same whole-batch bind_anon rejection as the spool
 	--     case.
+	--   * gameplay starts and sums that wait for room keep the old anon too. The
+	--     flush here puts in what fits, and a queue that takes no more is not
+	--     empty, so the queue check covers them.
 	-- The host retries the rotation once the pending work clears.
+	if anonymous_id ~= self.anonymous_id then
+		lifecycle.flush_resources(self, self.consent_state ~= "granted") -- as in identify
+	end
 	local rotating = self.config.token_provider and anonymous_id ~= self.anonymous_id
 	if rotating and (queue.size(self.queue) > 0 or self.in_flight_batch ~= nil
 		or self.token_request_in_flight or self:consent_outbox_anon_pending()
@@ -2520,6 +2536,7 @@ function Client:set_anonymous_id(anonymous_id)
 		purchase.invalidate(self)
 	end
 	self.anonymous_id = anonymous_id
+	lifecycle.origin_changed(self)
 	self:persist_identity()
 	if rotating then
 		-- A cached Mode B JWT was minted with bind_anon = the OLD anon. Even with
@@ -2971,10 +2988,10 @@ function Client:set_consent(decision, notice)
 		self.delivery_epoch = self.delivery_epoch + 1
 	end
 	purchase.invalidate(self)
-	if granted and self.consent_state ~= "granted" and non_objection_recording.admitted(self) then
-		-- Flush pending resource buckets accepted under non-objection BEFORE
-		-- flipping to granted so they retain their non-objection admission mark.
-		lifecycle.flush_resources(self)
+	if granted and self:analytics_admitted() then
+		-- Gameplay starts and sums that wait were taken under the earlier answer:
+		-- what the queue has room for goes in under it, BEFORE this one counts.
+		lifecycle.flush_resources(self, true)
 	end
 	self.consent_state = next_state
 	if state_changed and self.experiments then
@@ -3247,6 +3264,12 @@ function Client:session_start(props)
 	return self:start_session(props, nil)
 end
 
+-- The session that opens next. An event that is stored before that carries its
+-- ID already (waiting_envelope).
+function Client:next_session()
+	return self.upcoming_session or new_session("session-" .. id.uuid())
+end
+
 -- `fact` is internal: the owed start after an end passes { retryable = true },
 -- because a refused start remains owed to the next activity. Encoding or
 -- queue refusals retain that obligation and do not count as a dropped event.
@@ -3258,7 +3281,8 @@ end
 -- nothing to roll back, because nothing was touched.
 function Client:start_session(props, fact)
 	local replaced = self.session
-	local fresh = fact and fact.prepared_session or new_session("session-" .. id.uuid())
+	if replaced then lifecycle.flush_session(self, replaced, 2) end
+	local fresh = fact and fact.prepared_session or self:next_session()
 	local first = replaced == nil and self.ended_session == nil
 	if first then
 		self:adopt_sessionless_samplers(fresh)
@@ -3328,6 +3352,7 @@ function Client:session_end(reason)
 	if type(reason) ~= "string" or reason == "" then
 		reason = "session_end"
 	end
+	lifecycle.flush_session(self, self.session, 1)
 	local ok, err = self:enqueue_event("app.session_ended", { reason = reason })
 	if not ok then
 		return false, err
@@ -3476,10 +3501,12 @@ function Client:on_window_event(event)
 end
 
 function Client:begin_session_clock(session)
+	self.upcoming_session = nil
 	local now = clock.unix_ms()
 	session.active_since_ms, session.active_since_frames, session.active_ms = now, self.frame_seconds, 0
 	self:record_activity(now)
 	self.paused = self.backgrounded and { session = session, wall_ms = now, frames = self.frame_seconds } or nil
+	lifecycle.session_opened(self, session)
 end
 
 function Client:record_activity(now)
@@ -3529,6 +3556,7 @@ function Client:run_boundary(deadline)
 		return true
 	end
 	local closing = self.session
+	lifecycle.flush_session(self, closing, 1)
 	local stamp_ms = session_boundary_ms(closing, math.min(deadline, clock.unix_ms()))
 	local end_ts = clock.iso_utc(stamp_ms)
 	local ok, err = self:enqueue_event("app.session_ended", { reason = "idle_timeout" }, nil,
@@ -3615,6 +3643,11 @@ function Client:feature_used(key, props)
 		return false, "consent_pending"
 	end
 	return ok, err
+end
+
+-- Host props as they are at this moment, for an event that may go out later.
+function Client:_snapshot_props(props)
+	return copy_table(props, "invalid_props")
 end
 
 function Client:start_tutorial(tutorial_id, options)
@@ -3994,13 +4027,19 @@ function Client:open_owed_session(fact, prepared_session, deadline)
 end
 
 -- An explicit application is host activity even before its fact is sealed.
--- Pin the initial lazy session now; background delivery must not choose it.
 function Client:open_experiment_application_session()
+	return self:open_session_for_activity({ omit_user_id = true })
+end
+
+-- Host activity whose event goes out later: an experiment application, a gameplay
+-- resource call. It opens or renews the session as the event itself would. Pin
+-- the initial lazy session now; background delivery must not choose it.
+function Client:open_session_for_activity(fact)
 	if self.config.source == "backend" then return true end
-	local opened, err = self:open_owed_session({ omit_user_id = true }, nil, self:session_deadline())
+	local opened, err = self:open_owed_session(fact, nil, self:session_deadline())
 	if not opened then return false, err end
 	if self.session == nil and self.ended_session == nil then
-		local lazy = new_session("session-" .. id.uuid())
+		local lazy = self:next_session()
 		self:adopt_sessionless_samplers(lazy)
 		self.session = lazy
 		self:mirror_session()
@@ -4027,7 +4066,12 @@ function Client:enqueue_event(event_name, props, context, fact, host_event, opti
 		if editor_message and self.consent_state == "unknown" then editor_message("choice", self.config) end
 		return self:_record_refusal("consent_unknown", fact)
 	end
+	if fact and fact.built then return self:enqueue_built(fact) end
 	local mark = self.consent_state ~= "granted" and non_objection_recording.mark(self) or nil
+	-- A gameplay start or sum that waited for room is sent as what it was when
+	-- it was taken: under that admission, for that player.
+	local origin = fact and fact.origin
+	if origin then mark = origin.mark ~= "granted" and origin.mark or nil end
 	-- Keep ASCII-only normalization identical at admission and on the wire.
 	-- Only public track calls reject owned names; typed producers bypass that
 	-- predicate while retaining all lifecycle, consent and delivery gates.
@@ -4075,7 +4119,7 @@ function Client:enqueue_event(event_name, props, context, fact, host_event, opti
 	local opens_lazy = inactive and not opens_owed
 	local prepared_session
 	if opens_owed or opens_lazy then
-		prepared_session = new_session("session-" .. id.uuid())
+		prepared_session = self:next_session()
 		if opens_lazy then self:adopt_sessionless_samplers(prepared_session) end
 	end
 	local user_id = self.user_id
@@ -4087,6 +4131,9 @@ function Client:enqueue_event(event_name, props, context, fact, host_event, opti
 		event_id = fact.event_id
 		if fact.omit_user_id then
 			user_id = nil
+		end
+		if origin then
+			user_id, anonymous_override = origin.user_id, origin.anonymous_id
 		end
 		-- An owed experiment fact enqueued LATE carries the identity of
 		-- the moment its treatment applied. The full envelope audit for a
@@ -4121,6 +4168,12 @@ function Client:enqueue_event(event_name, props, context, fact, host_event, opti
 	-- Keep the original occurrence distinct from the admission clock. The
 	-- wire timestamp cannot precede a prior event on this session stream.
 	if fact and fact.promotion_ms then now_ms = session_boundary_ms(stream, fact.promotion_ms) end
+	if fact and fact.taken_ms then
+		-- A gameplay start or sum that waited keeps the time of its (last) call. It
+		-- never looks taken later than now, also when the clock was set back since,
+		-- nor earlier than its declaration admits, also when a grant came since.
+		now_ms = math.max(math.min(now_ms, session_boundary_ms(stream, fact.taken_ms)), origin.from_ms or 0)
+	end
 	local event = {
 		event_id = event_id or id.uuid(),
 		event_name = utf8.repair(event_name),
@@ -4478,6 +4531,38 @@ function Client:owe_summary(event_name, event, stream)
 			self.stats.dropped = self.stats.dropped + 1
 		end
 	end
+end
+
+-- GAMEPLAY STARTS AND SUMS THAT WAIT are not events yet. On its way to the disk
+-- one becomes the event it will be, and stays that (`fact.built`): what is sent
+-- later is what was stored, number and time included, because the service counts
+-- no event that reaches it in two versions. One without a session gets the next
+-- one, which opens under this ID.
+function Client:waiting_envelope(name, props, fact, options)
+	if not fact.built then
+		if not fact.session_table and self.config.source ~= "backend" then
+			self.upcoming_session = self:next_session()
+			fact.session_table = self.upcoming_session
+		end
+		fact.stage = true
+		local ok, _, built = self:enqueue_event(name, props, nil, fact, false, options)
+		fact.stage = nil
+		if not ok then return nil end
+		local stream = built.stream
+		fact.built, stream.sequence = built, built.event.session_sequence
+		stream.last_event_ms = math.max(stream.last_event_ms or 0, built.now_ms)
+		self:mirror_session()
+	end
+	return envelope.build(self.config, self, fact.built.event)
+end
+
+function Client:enqueue_built(fact)
+	if fact.built.stream == self.upcoming_session then
+		-- Its session has not opened yet. Nothing else did it, so this does.
+		local opened, err = self:open_owed_session(fact, nil, self:session_deadline())
+		if not opened then return false, err end
+	end
+	return self:enqueue_owed_summary(fact.built)
 end
 
 function Client:refresh_token()
@@ -6849,6 +6934,7 @@ function Client:spool_undelivered(extra_envelopes)
 			envelopes[#envelopes + 1] = extra_envelopes[i]
 		end
 	end
+	lifecycle.add_waiting(self, envelopes)
 	return self:spool_envelopes(envelopes)
 end
 
@@ -6934,6 +7020,9 @@ function Client:persist()
 			end
 		end
 	end
+	-- Gameplay sums and starts that wait join it in the same way. During a close
+	-- they keep out of the queue: its rounds send them (drain_waiting_gameplay).
+	if not self.closing then lifecycle.flush_resources(self) end
 	if not self:spool_undelivered(owed_direct) or not self:retry_spool_rewrite() then
 		return false, "spool_persist_failed"
 	end
@@ -7612,6 +7701,7 @@ function Client:bounded_flush(timeout_seconds, callback)
 		or timeout_seconds <= 0 or timeout_seconds == math.huge then
 		return refuse("invalid_timeout_seconds")
 	end
+	if not self.closing then lifecycle.flush_requested(self) end
 	local drain = {
 		ids = self:pending_delivery_ids(),
 		deadline_ms = clock.unix_ms() + timeout_seconds * 1000,
@@ -7804,6 +7894,35 @@ function Client:bounded_shutdown(timeout_seconds, callback)
 	return true
 end
 
+-- Gameplay starts and sums that waited behind a full queue leave in rounds, as
+-- long as there is time: what fits goes in and is drained like the rest, and the
+-- session ends after the last of it. A drain repeats what fails for a passing
+-- reason. A round the server refuses for good is the answer of the close, but it
+-- does not end it: the rest gets a round of its own. What the deadline leaves, the
+-- finish step keeps on disk or answers for.
+function Client:drain_waiting_gameplay(closing)
+	while closing.drained and not DEADLINE_CODES[closing.drained[2]] and self:analytics_admitted()
+		and (lifecycle.has_owed_work(self) or (closing.gameplay_rounds and self.session_active)) do
+		closing.refused = closing.refused or closing.drained[2]
+		local left_ms, before = closing.deadline_ms - clock.unix_ms(), queue.size(self.queue)
+		lifecycle.flush_resources(self)
+		if not lifecycle.has_owed_work(self) then
+			self:session_end("app_final")
+		end
+		if left_ms <= 0 or queue.size(self.queue) == before then
+			return
+		end
+		closing.gameplay_rounds = true
+		closing.drained = nil
+		self:bounded_flush(left_ms / 1000, function(ok, code)
+			closing.drained = closing.drained or { ok, code }
+		end)
+		if not closing.drained then
+			self:persist()
+		end
+	end
+end
+
 -- Finish the close once the drain has settled, or force it at the deadline.
 -- Runs from bounded_shutdown and from every update() while closing.
 function Client:advance_close()
@@ -7811,6 +7930,7 @@ function Client:advance_close()
 	if not closing or closing.result then
 		return
 	end
+	self:drain_waiting_gameplay(closing)
 	local expired = clock.unix_ms() >= closing.deadline_ms
 	if not closing.drained and not expired then
 		return
@@ -7932,6 +8052,12 @@ function Client:shutdown()
 	self:retry_spool_purge()
 	local suppress_wire = not self:analytics_admitted()
 	local session_end_owed = false
+	if not suppress_wire then
+		-- Gameplay starts and sums that waited for room go before the session
+		-- end, here and in the loop below. While some still wait the queue is full
+		-- and refuses the end.
+		lifecycle.flush_resources(self)
+	end
 	if self.session_active then
 		-- session_end completes the local teardown even while consent is
 		-- denied or unknown (the wire event is suppressed inside session_end);
@@ -8030,8 +8156,8 @@ function Client:shutdown()
 	-- deferred session end and the owed exposure facts get their chance to
 	-- enqueue — in PASSES, because the freed room may be as small as one
 	-- slot (buffer_size = 1 is a valid config): each pass enqueues what
-	-- fits (the session end first), then delivers or durably spools the
-	-- just-queued events to free room for the next pass. The loop ends
+	-- fits (waiting gameplay work, then the session end, first), then
+	-- delivers or durably spools it to free room for the next pass. The loop ends
 	-- when nothing deliverable is owed, or when a pass moves nothing —
 	-- and the shutdown contract governs throughout: every owed fact is
 	-- SENT, durably SPOOLED, or shutdown stays retryable, never dropped
@@ -8042,6 +8168,11 @@ function Client:shutdown()
 	local owed_session_end = session_end_owed
 	while true do
 		local enqueued_any = false
+		if not suppress_wire then
+			local before_resources = queue.size(self.queue)
+			lifecycle.flush_resources(self)
+			enqueued_any = queue.size(self.queue) > before_resources
+		end
 		if owed_session_end and self.session_active then
 			-- The room the full queue denied session_end() may exist now:
 			-- complete the session teardown. Only a STILL-full queue is
@@ -8102,10 +8233,14 @@ function Client:shutdown()
 		-- purge/consent canon governs those snapshots, not the exit path).
 		local still_owed = (owed_session_end and self.session_active)
 			or (self:analytics_admitted() and #self.owed_summaries > 0)
+			or (not suppress_wire and lifecycle.has_owed_work(self))
 			or (self.consent_state == "granted" and self.experiments ~= nil
 				and self.experiments:has_owed_exposures())
 		if enqueued_any then
-			local sent, send_err = self:flush({ include_summaries = false })
+			-- Past the deadline of a bounded close this sends nothing more: what
+			-- is left goes to the durable spool, or the close answers for it.
+			local sent, send_err = self:flush({ include_summaries = false,
+				deadline_ms = self.closing and self.closing.deadline_ms })
 			if not sent then
 				-- Same posture as the first flush: a terminal rejection
 				-- dropped the batch (no remnant), and a vacuous capture

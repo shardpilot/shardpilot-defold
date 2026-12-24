@@ -165,18 +165,99 @@ Games can require `shardpilot.gameplay` (verified against
   `:finish(result, { score, reason, duration_ms, props })` (`success`,
   `failure`, `draw`, `abandoned`, or `ended`), and support `:reopen()` to
   continue the same try (carrying `continues` on the later `progression_end`).
-- **Consent**: objects started before consent emit their start with `late = true`
-  if still open when consent is granted; objects ended before consent are never
-  sent; consent denial empties open objects and drops pending resource buckets.
+- **Consent**: an object that was started before the answer and is still open when
+  the answer allows it (a grant, or a non-objection declaration) sends its start
+  with `late = true`, in the session that the game opens next, with
+  `session_start()` or with any event. So `set_consent(true)` followed by
+  `session_start()` is one visit. When no session opens for a minute, the start
+  opens one; so do a pause, `flush()`, `persist()`, a sign-in after a grant and an event
+  of the object itself. A sign-in ends a declaration, and the start waits for the next
+  answer. Objects ended before the answer are never sent;
+  consent denial empties open objects and drops pending resource buckets.
+  An object held through a denial, or started, restored or resumed under one,
+  answers `false, "consent_denied"` for good, also after a later grant, and so
+  does an `earn()`, a `spend()` or a new progression that names it. A tutorial
+  step before the answer is not sent, but it counts: the next step is timed from
+  it, and `skip()` names it as the last one.
 - **Resources**: `gameplay.earn()` and `gameplay.spend()` accept positive finite
-  floating-point amounts (including idle scales such as `1.5e33`). On a game
+  floating-point amounts (including idle scales such as `1.5e33`). The texts of
+  all these calls have at most 128 characters. On a game
   client, calls without own `props` aggregate by direction, resource, reason,
-  item, and progression and emit `economy_tx` v3 (with summed `amount`, `count`,
-  and last `balance_after`) once per minute, at progression finish, before
-  background, and on clean shutdown; calls with own `props` emit standalone.
-  Backend sources emit `economy_tx` v2.
+  item, and progression and emit `economy_tx` v3 (with summed `amount`, `count`
+  omitted when `1`, and last `balance_after`) once per minute, at progression
+  finish, before background, and on clean shutdown; calls with own `props` emit
+  standalone, and so do calls whose sum could outgrow the
+  [event size](#event-size). At most 64 distinct resource buckets wait at once; a call that
+  would open a 65th bucket returns `false, "queue_full"` without storing it,
+  while existing buckets keep folding (two same-key sums exceeding `1e308` stay
+  two separate buckets within the 64-bucket limit). Backend sources emit
+  `economy_tx` v2.
+- **Refusals**: apart from the consent rules above, a refused `finish()`,
+  `step()`, `complete()` or `skip()` changes nothing, whatever its code
+  (`queue_full`, `event_too_large`, `shutdown`): the object stays open with its
+  clock running, and the call can be made again.
+- **Background and `persist()`**: in the background the phone may end the game at
+  any moment, so an accepted resource, progression or tutorial call leaves at once and is
+  written to the durable spool. It belongs to the paused session, however long the pause lasts, and its
+  time is never after the end of that session. A pause and `persist()` close the
+  open sums and write them, with the sums and starts that wait, for the next launch.
+  What was written is sent as it was written. With `spool_enabled = false`, or when
+  the disk refuses, all that waits is in memory only, and `persist()` says so.
+  `flush()` delivers events: an open sum is not one yet.
+- **Full queue**: accepted sums wait for room and go out when there is some; so
+  do the starts of `start_progression()` and `start_tutorial()`, late ones
+  included, whose calls answer `"queue_full"` and give a working object. A start
+  goes out as it was called, with those props and that time, or with the time of a
+  later event of its session that went ahead (a late one has the time at which its
+  session opened), and whatever names its object (an end, a step, a
+  resource call, a child) follows it. As many starts wait as the queue holds
+  events, and at least 1000; one past that gives an object that refuses. What
+  waits leaves a tenth of the queue to new calls, so it does not keep the end of
+  another round out. While the queue is full, a frame builds nothing for what
+  waits.
+- **Sessions**: an accepted `earn()` or `spend()` opens or renews the session at
+  its call, as an event does. Its sum belongs to that session, with the time of
+  the last call in it or of a later event that went ahead, and leaves ahead of the
+  session end. If only the end finds
+  a place, the sum goes out later, still in the old session. The same holds for a
+  start that waits. Neither opens a session to be delivered; what found no open
+  session at its call belongs to the next one.
+- **Another player or a new answer**: before `identify()`,
+  `set_anonymous_id()` or `set_consent(true)` takes effect, the SDK sends what
+  the queue has room for. A start that still waits is then dropped, counted once
+  in `dropped`, and never sent under the new player or answer; its object goes
+  on. A sum that still waits is kept and goes out for the player it was taken
+  from. A denial, or the end of the non-objection declaration it was accepted
+  under, drops it. With a `token_provider`, `identify()` refuses with
+  `events_pending` while starts or sums of another signed-in player are not out;
+  flush and call it again.
+- **Close**: `shutdown()` sends the starts and sums that wait before it ends the
+  session; see [Shutdown](configuration.md#shutdown).
 - **Custom props**: keys beginning with `sp_` are refused, and typed keys always
   win over custom props.
+
+### What an answer means
+
+Each call returns `ok, err`, or an object and `err`; an object that refuses says why with `:is_refused()` and `:error()`, and
+`:is_ended()`, `:elapsed_ms()` and, for a progression, `:continues()` read its state.
+An accepted call is sent. A refused call changed nothing.
+
+| `err` | Meaning |
+| --- | --- |
+| `consent_pending` | No answer yet. `start_tutorial()` and `start_progression()` still give an object that works. Everything else is not kept. |
+| `consent_denied` | The player said no. An object that was open then refuses for good, also after a later yes. |
+| `queue_full` | The queue has no room, or 64 sums wait already. A start waits by itself; make any other call again later. |
+| `event_too_large` | The event would be over 2,048 bytes: shorten the names or the props. |
+| `reserved_prop_prefix`, `invalid_props` | A key begins with `sp_`, or the props cannot be read. |
+| `invalid_...` | The named argument is unusable, such as `invalid_kind` for a kind with a digit, or `invalid_amount` for an amount that is not above 0. |
+| `already_ended`, `not_ended` | A second end without `:reopen()`, or a `:reopen()` of one that is open. |
+| `source_not_client` | `screen_view()`, `feature_used()` and tutorials are for a game client, not for a `backend` source. |
+| `shutdown`, `client_not_initialized` | The client is closed or closing, or `init` has not run. |
+
+`earn()` and `spend()` know a progression by its object. An ID that you pass instead is
+taken as it is, also one of an object that a denial emptied.
+
+### Custom events and summaries
 
 All existing helpers (`track_level_start`, `track_level_complete`,
 `track_level_fail`, `track_ad_impression_revenue`) and arbitrary custom events

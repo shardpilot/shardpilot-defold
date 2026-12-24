@@ -11,7 +11,7 @@ next free dependency index.
 
 ```ini
 [project]
-dependencies#0 = https://github.com/shardpilot/shardpilot-defold/archive/refs/tags/v0.27.0.zip
+dependencies#0 = https://github.com/shardpilot/shardpilot-defold/archive/refs/tags/v0.28.0.zip
 ```
 
 Use this archive after publication. Before a tag is available, copy
@@ -172,9 +172,17 @@ gameplay.spend("stardust", 1.5e33, "prestige_upgrade", {
   to supply your own length. Valid `result` values are `success`, `failure`,
   `draw`, `abandoned`, and `ended`.
 - Started before consent and still open when consent is granted: the SDK emits
-  the start event then with `late = true`. Ended before consent: never sent.
-  Consent denial empties open progressions and tutorials and drops pending
-  resource buckets.
+  the start event with `late = true` in the session that the game opens next. Call
+  `session_start()` right after the answer, and both make one visit. Ended before
+  consent: never sent. Consent denial empties open progressions and tutorials and
+  drops pending resource buckets.
+- An accepted call is sent, and a refused one changed nothing. When the event queue
+  is full, `finish()`, `step()`, `complete()` and `skip()` answer
+  `false, "queue_full"`: call them again. A start waits by itself, and so do accepted
+  resource calls, at most 64 sums at once. In the background a gameplay or tutorial
+  call is saved at once, and a pause, `persist()` or `shutdown()` saves what is open or
+  waits.
+  [What an answer means](docs/events.md#what-an-answer-means) lists every reason.
 - Custom `props` keys may not begin with `sp_`, and typed keys win over custom
   props. If you use `shardpilot.new(config)` instead of the module singleton,
   bind a gameplay instance with `local gp = gameplay.new(client)`.
@@ -211,9 +219,9 @@ The SDK uses `POST {ingest_url}/v1/events:batch` for events,
 
 ## Version
 
-- **Version `0.27.0`.** `game.project`, `shardpilot/version.lua`, and the top
-  [`CHANGELOG.md`](CHANGELOG.md) entry all report `v0.27.0`; the `v0.27.0` tag
+- **Version `0.28.0`.** `game.project`, `shardpilot/version.lua`, and the top
+  [`CHANGELOG.md`](CHANGELOG.md) entry all report `v0.28.0`; the `v0.28.0` tag
   is created by the owner after the version-bump merge (pending until then).
 
-For a published tag's source archive — after owner tagging, the latest tag is `v0.27.0`:
-[download the source archive](https://github.com/shardpilot/shardpilot-defold/archive/refs/tags/v0.27.0.zip).
+For a published tag's source archive — after owner tagging, the latest tag is `v0.28.0`:
+[download the source archive](https://github.com/shardpilot/shardpilot-defold/archive/refs/tags/v0.28.0.zip).

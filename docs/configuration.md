@@ -127,7 +127,10 @@ After an idle boundary, the next meaningful event starts a new session.
 Use `mark_activity()` for player input without an event. It refreshes an active
 session only. For periodic host telemetry, use the fourth argument of `track()`
 with `session_activity = false`. You can include `schema_version` in that same
-table. SDK sampling, summaries and delivery retries do not count as activity.
+table. SDK sampling, summaries and delivery retries do not count as activity. An
+accepted `gameplay.earn()` or `gameplay.spend()` counts at its call; the later
+delivery of its sum does not. In the background it belongs to the paused session and
+opens no other.
 
 Canonical analytics scope configuration was introduced in `v0.13.0` and requires an
 ingest consumer that accepts it. Source releases are published after owner tagging. Its values
@@ -264,6 +267,15 @@ During the close, experiment cache writes and owed facts continue draining, whil
 assignment revalidation starts no further request. Each key rechecks this state if
 a synchronous host hook begins shutdown during a revalidation tick. Mismatch
 corrections and grammar retries are fenced too; closing never remints for a retry.
+Gameplay sums (up to 64 per client) and progression or tutorial starts that wait
+behind a full queue are part of what `shutdown()` delivers. It sends them in as
+many rounds as its deadline allows, ahead of the `app_final` end, so they stay in
+their session and open no other. A failed delivery does not end the close: it is
+repeated until the deadline, and after a batch that the server refuses for good
+the rest still goes out and the close answers that code. At the deadline what is
+left goes to the durable spool, where there is one. Until the queue has taken them
+they are only in memory, so a process that ends before the answer can lose the
+ones that still wait. See [`docs/events.md`](events.md) for the full-queue rules.
 
 The callback runs once, on the main loop, with `true` or `false` and a code:
 

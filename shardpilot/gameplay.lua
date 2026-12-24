@@ -10,9 +10,12 @@ local utf8 = require "shardpilot.utf8"
 local M = {}
 
 local MAX_KIND_BYTES = 40
-local MAX_NAME_CHARS = 128
+local MAX_TEXT_CHARS = 128
 local MAX_UNSIGNED_32 = 4294967295
 local RESOURCE_FLUSH_INTERVAL_MS = 60000
+local MAX_RESOURCE_BUCKETS = 64
+-- As many signs as JSON needs for any number.
+local LONGEST_NUMBER = 1.2345678901234567e-300
 
 local VALID_RESULTS = {
 	success = true,
@@ -51,6 +54,16 @@ end
 local function code_point_length(value)
 	local _, count = utf8.repair(value)
 	return count
+end
+
+-- The texts of these calls share one limit: a sum with a longer one would be
+-- accepted, and then be too large for the event that carries it.
+local function short_text(value)
+	local text = trim_non_empty(value)
+	if text and code_point_length(text) <= MAX_TEXT_CHARS then
+		return text
+	end
+	return nil
 end
 
 local function valid_kind(value)
@@ -102,6 +115,10 @@ local function resolve_progression_id(value, err_code)
 		if value._refused then
 			return nil, err_code
 		end
+		if value._client and lifecycle.was_denied(value._client, value) then
+			-- An object that a denial emptied is dead by name as well.
+			return nil, "consent_denied"
+		end
 		local pid = trim_non_empty(value.id)
 		if pid and valid_uuid(pid) then
 			return pid
@@ -117,6 +134,11 @@ end
 
 local function client_for(bound_target)
 	return lifecycle.resolve(bound_target)
+end
+
+-- An event that names a progression follows its start. True while that waits.
+local function start_waits(client, named)
+	return type(named) == "table" and named._client == client and lifecycle.start_waits(client, named)
 end
 
 local function new_timer(client, now_ms, initial_ms)
@@ -190,7 +212,7 @@ local function track_event(client, event_name, props, schema_version)
 	if schema_version and schema_version ~= 1 then
 		opts = { schema_version = schema_version }
 	end
-	return client:track(event_name, props, nil, opts)
+	return lifecycle.track(client, event_name, props, opts)
 end
 
 local function progression_schema_version(client)
@@ -229,11 +251,10 @@ local function get_state(client)
 	if not state then
 		state = setmetatable({
 			client = client,
-			denial_epoch = 0,
 			open_list = {},
 			open_by_id = {},
-			buckets = {},
-			bucket_order = {},
+			active_by_key = {},
+			bucket_queue = {},
 		}, ClientState)
 		client._gameplay_state = state
 		lifecycle.observe(client, state)
@@ -259,106 +280,144 @@ function ClientState:unregister_open(prog)
 	end
 end
 
-function ClientState:emit_bucket(bucket)
-	if bucket.admission_mark ~= nil and lifecycle.admission_mark(self.client) ~= bucket.admission_mark then
-		return false, "consent_changed"
-	end
-	local out = {
+local ECONOMY_V3_OPTIONS = { schema_version = 3 }
+
+-- What was taken under a declaration goes out under the same one, or once the
+-- player granted.
+local function may_send(client, bucket)
+	return client.consent_state == "granted" or lifecycle.is_current(client, bucket.fact.origin)
+end
+
+local function bucket_props(bucket)
+	return {
 		direction = bucket.direction,
 		currency_type = bucket.currency_type,
 		amount = bucket.amount,
+		count = bucket.count > 1 and bucket.count or nil,
 		reason = bucket.reason,
 		balance_after = bucket.balance_after,
 		item_type = bucket.item_type,
 		item_id = bucket.item_id,
 		progression_id = bucket.progression_id,
 	}
-	if bucket.count and bucket.count > 1 then
-		out.count = bucket.count
-	end
-	return track_event(self.client, "economy_tx", out, 3)
 end
 
-function ClientState:remove_bucket_key(key)
-	self.buckets[key] = nil
-	local order = self.bucket_order
-	for i = 1, #order do
-		if order[i] == key then
-			table.remove(order, i)
+-- Whether the event of a sum fits whatever the sum grows to.
+local function sum_fits(client, bucket)
+	local longest = bucket_props(bucket)
+	longest.amount, longest.count, longest.balance_after = LONGEST_NUMBER, MAX_UNSIGNED_32, LONGEST_NUMBER
+	return not lifecycle.too_large(client, "economy_tx", longest, ECONOMY_V3_OPTIONS)
+end
+
+-- Sends a sum as it was taken: for the player of its calls, whoever plays now.
+function ClientState:emit_bucket(bucket, spare)
+	local client = self.client
+	if not may_send(client, bucket) then
+		return false, "consent_changed"
+	end
+	if not client.initialized then
+		return false, "shutdown"
+	end
+	if lifecycle.is_queue_full(client, bucket.fact, spare) then
+		return false, "queue_full"
+	end
+	local named = bucket.progression_id and self.open_by_id[bucket.progression_id]
+	if named and lifecycle.start_waits(client, named) then
+		return false, "queue_full"
+	end
+	return client:enqueue_event("economy_tx", bucket_props(bucket), nil, bucket.fact, false, ECONOMY_V3_OPTIONS)
+end
+
+-- A closed sum takes no more calls and goes out as soon as there is room.
+function ClientState:close_bucket(bucket)
+	bucket.due = true
+	if self.active_by_key[bucket.key] == bucket then
+		self.active_by_key[bucket.key] = nil
+	end
+end
+
+function ClientState:remove_bucket_at(index)
+	local bucket = self.bucket_queue[index]
+	if bucket and self.active_by_key[bucket.key] == bucket then
+		self.active_by_key[bucket.key] = nil
+	end
+	table.remove(self.bucket_queue, index)
+end
+
+function ClientState:remove_bucket(target)
+	local q = self.bucket_queue
+	for i = 1, #q do
+		if q[i] == target then
+			self:remove_bucket_at(i)
 			break
 		end
 	end
 end
 
-function ClientState:flush_due_buckets(now_ms)
-	local order = self.bucket_order
-	if #order == 0 then
+function ClientState:flush_due_buckets(now_ms, spare)
+	local q = self.bucket_queue
+	if #q == 0 then
 		return
 	end
 	local i = 1
-	while i <= #order do
-		local key = order[i]
-		local bucket = self.buckets[key]
-		if bucket and (now_ms - bucket.opened_at_ms) >= RESOURCE_FLUSH_INTERVAL_MS then
-			self.buckets[key] = nil
-			table.remove(order, i)
-			self:emit_bucket(bucket)
+	while i <= #q do
+		local bucket = q[i]
+		if bucket and (bucket.due or (now_ms - bucket.opened_at_ms) >= RESOURCE_FLUSH_INTERVAL_MS) then
+			local ok, err = self:emit_bucket(bucket, spare)
+			if not ok and err == "queue_full" then
+				bucket.due = true
+				return
+			end
+			-- That can have ended an old session, which sends sums of its own.
+			self:remove_bucket(bucket)
+			i = 1
 		else
 			i = i + 1
 		end
 	end
 end
 
-function ClientState:flush_progression_buckets(prog_id)
-	local order = self.bucket_order
-	if #order == 0 or not prog_id then
-		return
-	end
+-- Sends the sums of one progression or of one session, or all of them, oldest
+-- first. Once the queue is full the rest of them stay and are due.
+function ClientState:flush_buckets(prog_id, session, spare)
+	local q = self.bucket_queue
+	local full = false
 	local i = 1
-	while i <= #order do
-		local key = order[i]
-		local bucket = self.buckets[key]
-		if bucket and bucket.progression_id == prog_id then
-			self.buckets[key] = nil
-			table.remove(order, i)
-			self:emit_bucket(bucket)
+	while i <= #q do
+		local bucket = q[i]
+		if (prog_id == nil or bucket.progression_id == prog_id)
+			and (session == nil or bucket.fact.session_table == session) then
+			if not full then
+				local ok, err = self:emit_bucket(bucket, spare)
+				full = not ok and err == "queue_full"
+			end
+			if full then
+				bucket.due = true
+				i = i + 1
+			else
+				self:remove_bucket(bucket)
+				i = 1
+			end
 		else
 			i = i + 1
-		end
-	end
-end
-
-function ClientState:flush_all_buckets()
-	local order = self.bucket_order
-	if #order == 0 then
-		return
-	end
-	local snapshot = {}
-	for i = 1, #order do
-		local key = order[i]
-		snapshot[i] = self.buckets[key]
-		self.buckets[key] = nil
-		order[i] = nil
-	end
-	for i = 1, #snapshot do
-		if snapshot[i] then
-			self:emit_bucket(snapshot[i])
 		end
 	end
 end
 
 function ClientState:clear_buckets()
-	local order = self.bucket_order
-	for i = #order, 1, -1 do
-		local key = order[i]
-		self.buckets[key] = nil
-		order[i] = nil
+	local q = self.bucket_queue
+	for i = #q, 1, -1 do
+		local bucket = q[i]
+		if bucket then
+			self.active_by_key[bucket.key] = nil
+		end
+		q[i] = nil
 	end
 end
 
 function ClientState:on_pause(now_ms)
 	now_ms = now_ms or clock.unix_ms()
-	self:flush_all_buckets()
+	self:flush_buckets()
 	local list = self.open_list
 	for i = 1, #list do
 		pause_timer(list[i]._timer, self.client, now_ms)
@@ -378,9 +437,9 @@ function ClientState:on_shift_times(back_ms)
 	for i = 1, #list do
 		shift_timer(list[i]._timer, back_ms)
 	end
-	local order = self.bucket_order
-	for i = 1, #order do
-		local bucket = self.buckets[order[i]]
+	local q = self.bucket_queue
+	for i = 1, #q do
+		local bucket = q[i]
 		if bucket then
 			bucket.opened_at_ms = bucket.opened_at_ms - back_ms
 		end
@@ -395,7 +454,6 @@ function ClientState:on_admitted()
 end
 
 function ClientState:on_denied()
-	self.denial_epoch = self.denial_epoch + 1
 	self:clear_buckets()
 	local list = self.open_list
 	for i = #list, 1, -1 do
@@ -408,33 +466,56 @@ function ClientState:on_denied()
 	end
 end
 
-function ClientState:on_flush_resources()
-	self:flush_all_buckets()
+-- Another player or another admission: the sums that wait go out as they were
+-- taken, or not at all, and the next calls open sums of their own.
+function ClientState:on_origin_changed()
+	local q = self.bucket_queue
+	for i = #q, 1, -1 do
+		local bucket = q[i]
+		if not may_send(self.client, bucket) then
+			self:remove_bucket_at(i)
+		elseif not lifecycle.is_current(self.client, bucket.fact.origin) then
+			self:close_bucket(bucket)
+		end
+	end
 end
 
-function ClientState:on_clear_resources()
-	self:clear_buckets()
+function ClientState:on_flush_resources()
+	self:flush_buckets()
+end
+
+-- Sums on their way to the disk are closed: what is sent later is what stands there.
+function ClientState:on_store(envelopes)
+	for i = 1, #self.bucket_queue do
+		local bucket = self.bucket_queue[i]
+		self:close_bucket(bucket)
+		envelopes[#envelopes + 1] = self.client:waiting_envelope("economy_tx", bucket_props(bucket), bucket.fact, ECONOMY_V3_OPTIONS)
+	end
+end
+
+function ClientState:on_session_opened(session)
+	for i = 1, #self.bucket_queue do
+		lifecycle.belong_to(self.bucket_queue[i].fact, session)
+	end
+end
+
+function ClientState:on_session_ending(session, spare)
+	self:flush_buckets(nil, session, spare)
+end
+
+function ClientState:has_owed_work()
+	return #self.bucket_queue > 0
 end
 
 function ClientState:on_tick(now_ms)
-	if #self.bucket_order == 0 then
+	if #self.bucket_queue == 0 then
 		return
 	end
-	self:flush_due_buckets(now_ms or clock.unix_ms())
+	self:flush_due_buckets(now_ms or clock.unix_ms(), lifecycle.shared_places(self.client))
 end
 
 function ClientState:on_before_shutdown()
-	if lifecycle.is_admitted(self.client) then
-		self:flush_all_buckets()
-	else
-		self:clear_buckets()
-	end
-	local list = self.open_list
-	for i = #list, 1, -1 do
-		local prog = list[i]
-		self.open_by_id[prog.id] = nil
-		list[i] = nil
-	end
+	self.open_list, self.open_by_id = {}, {}
 end
 
 -- Progression object methods
@@ -494,6 +575,9 @@ function Progression:set_duration_ms(ms)
 	if self._refused then
 		return false, self._refusal_reason
 	end
+	if lifecycle.was_denied(self._client, self) then
+		return false, "consent_denied"
+	end
 	if not valid_unsigned_32(ms) then
 		return record_client_refusal(self._client, "invalid_duration_ms")
 	end
@@ -501,12 +585,8 @@ function Progression:set_duration_ms(ms)
 	return true
 end
 
-function Progression:_emit_late_start()
-	if not self._pending_late_start or self._ended then
-		return
-	end
-	self._pending_late_start = false
-	local out = copy_props(self._start_props) or {}
+-- The typed fields that a start and its end share. They win over own props.
+function Progression:_typed(out)
 	out.progression_id = self.id
 	out.kind = self.kind
 	out.name = self.name
@@ -514,12 +594,22 @@ function Progression:_emit_late_start()
 	out.attempt = self.attempt
 	out.mode = self.mode
 	out.parent_id = self.parent_id
-	out.late = true
+	out.late = self._late or nil
+	return out
+end
+
+function Progression:_start_event()
 	local version = progression_schema_version(self._client)
-	local ok = track_event(self._client, "progression_start", out, version)
-	if ok then
-		self._late = true
+	return "progression_start", self:_typed(copy_props(self._start_props)),
+		version ~= 1 and { schema_version = version } or nil
+end
+
+function Progression:_emit_late_start()
+	if not self._pending_late_start or self._ended then
+		return
 	end
+	self._pending_late_start = false
+	lifecycle.wait_for_room(self._client, self, self:_start_event())
 end
 
 function Progression:reopen()
@@ -530,8 +620,7 @@ function Progression:reopen()
 	if not client or not client.initialized or client.closing then
 		return record_client_refusal(client, "shutdown")
 	end
-	if self._denied or (self._state and self._state.denial_epoch ~= self._denial_epoch) or lifecycle.is_denied(client) then
-		self._denied = true
+	if lifecycle.was_denied(client, self) then
 		return record_client_refusal(client, "consent_denied")
 	end
 	if not self._ended then
@@ -553,7 +642,7 @@ function Progression:finish(result, options)
 	if self._refused then
 		return false, self._refusal_reason
 	end
-	if self._denied then
+	if lifecycle.was_denied(self._client, self) then
 		return false, "consent_denied"
 	end
 	if self._ended then
@@ -572,7 +661,7 @@ function Progression:finish(result, options)
 	end
 	local clean_reason = nil
 	if options and options.reason ~= nil then
-		clean_reason = trim_non_empty(options.reason)
+		clean_reason = short_text(options.reason)
 		if not clean_reason then
 			return record_client_refusal(self._client, "invalid_reason")
 		end
@@ -594,35 +683,33 @@ function Progression:finish(result, options)
 		duration_ms = read_timer_ms(self._timer, self._client, clock.unix_ms())
 	end
 
-	if self._state then
-		self._state:flush_progression_buckets(self.id)
-		self._state:unregister_open(self)
+	local blocked = lifecycle.blocked_by(self._client, self)
+	if blocked then
+		return record_client_refusal(self._client, blocked)
 	end
+	self._state:flush_buckets(self.id)
 
-	out.progression_id = self.id
-	out.kind = self.kind
-	out.name = self.name
-	out.index = self.index
-	out.attempt = self.attempt
-	out.mode = self.mode
-	out.parent_id = self.parent_id
-	out.late = self._late and true or nil
+	self:_typed(out)
 	out.result = result
 	out.duration_ms = duration_ms
 	out.score = score
 	out.reason = clean_reason
 	out.continues = self._continues > 0 and self._continues or nil
 
-	self._pending_late_start = false
-	self._ended = true
-	self._final_duration_ms = duration_ms
-
 	local version = progression_schema_version(self._client)
 	local ok, err = track_event(self._client, "progression_end", out, version)
-	if not ok and err == "consent_unknown" then
+	if not ok and err ~= "consent_unknown" then
+		-- A refusal changes nothing: the progression stays open, its clock runs on.
+		return false, err
+	end
+
+	self._state:unregister_open(self)
+	self._ended = true
+	self._final_duration_ms = duration_ms
+	if not ok then
 		return false, "consent_pending"
 	end
-	return ok, err
+	return true
 end
 
 local function build_progression(bound_target, kind, name, options, restored, prog_id_override)
@@ -671,8 +758,8 @@ local function build_progression(bound_target, kind, name, options, restored, pr
 
 	local clean_name = nil
 	if name ~= nil then
-		clean_name = trim_non_empty(name)
-		if not clean_name or code_point_length(clean_name) > MAX_NAME_CHARS then
+		clean_name = short_text(name)
+		if not clean_name then
 			record_client_refusal(client, "invalid_name")
 			return make_refused_progression("invalid_name"), "invalid_name"
 		end
@@ -698,8 +785,8 @@ local function build_progression(bound_target, kind, name, options, restored, pr
 
 	local clean_mode = nil
 	if options and options.mode ~= nil then
-		clean_mode = trim_non_empty(options.mode)
-		if not clean_mode or code_point_length(clean_mode) > MAX_NAME_CHARS then
+		clean_mode = short_text(options.mode)
+		if not clean_mode then
 			record_client_refusal(client, "invalid_mode")
 			return make_refused_progression("invalid_mode"), "invalid_mode"
 		end
@@ -727,11 +814,13 @@ local function build_progression(bound_target, kind, name, options, restored, pr
 	end
 
 	local start_props, props_err = copy_props(options and options.props or nil)
+	if start_props then
+		start_props, props_err = client:_snapshot_props(start_props)
+	end
 	if not start_props then
 		record_client_refusal(client, props_err)
 		return make_refused_progression(props_err), props_err
 	end
-	local out = copy_props(start_props)
 
 	local now_ms = clock.unix_ms()
 	next_start_seq = next_start_seq + 1
@@ -746,7 +835,7 @@ local function build_progression(bound_target, kind, name, options, restored, pr
 		parent_id = parent_id,
 		_client = client,
 		_state = state,
-		_denial_epoch = state.denial_epoch,
+		_denials = lifecycle.denials(client),
 		_start_seq = start_seq,
 		_timer = new_timer(client, now_ms, initial_elapsed_ms),
 		_start_props = start_props,
@@ -778,30 +867,20 @@ local function build_progression(bound_target, kind, name, options, restored, pr
 		return obj, nil
 	end
 
-	out.progression_id = obj.id
-	out.kind = obj.kind
-	out.name = obj.name
-	out.index = obj.index
-	out.attempt = obj.attempt
-	out.mode = obj.mode
-	out.parent_id = obj.parent_id
-	out.late = nil
-
-	local version = progression_schema_version(client)
-	local ok, err = track_event(client, "progression_start", out, version)
-	if ok then
-		return obj, nil
+	start_waits(client, options and options.parent)
+	local ok, err = lifecycle.send_start(client, obj, obj:_start_event())
+	if ok or obj._start_waits then
+		return obj, err
 	end
 	if err == "consent_unknown" then
-		obj._pending_late_start = true
-		return obj, "consent_pending"
+		obj._late, obj._pending_late_start = true, true
+		err = lifecycle.too_large(client, obj:_start_event())
+		if not err then
+			return obj, "consent_pending"
+		end
 	end
-	if err == "consent_denied" then
-		state:unregister_open(obj)
-		obj._denied = true
-		obj._ended = true
-	end
-	return obj, err
+	state:unregister_open(obj)
+	return make_refused_progression(err), err
 end
 
 local function current_progression_impl(bound_target, kind, name)
@@ -838,20 +917,33 @@ local function current_progression_impl(bound_target, kind, name)
 	return newest
 end
 
+-- One more call in a sum that is open. It renews the session, as an event would.
+local function add_call(client, bucket, amount, balance_after)
+	client:mark_activity()
+	bucket.fact.taken_ms = lifecycle.call_time(client)
+	bucket.amount = amount
+	bucket.count = bucket.count + 1
+	if balance_after ~= nil then
+		bucket.balance_after = balance_after
+	end
+	lifecycle.settle(client)
+	return true
+end
+
 local function track_resource(bound_target, direction, resource, amount, reason, options)
 	local client = client_for(bound_target)
 	if not client or not client.initialized or client.closing then
 		local code = client and "shutdown" or "client_not_initialized"
 		return record_client_refusal(client, code)
 	end
-	local clean_resource = trim_non_empty(resource)
+	local clean_resource = short_text(resource)
 	if not clean_resource then
 		return record_client_refusal(client, "invalid_resource")
 	end
 	if not is_finite_number(amount) or amount <= 0 then
 		return record_client_refusal(client, "invalid_amount")
 	end
-	local clean_reason = trim_non_empty(reason)
+	local clean_reason = short_text(reason)
 	if not clean_reason then
 		return record_client_refusal(client, "invalid_reason")
 	end
@@ -861,14 +953,14 @@ local function track_resource(bound_target, direction, resource, amount, reason,
 
 	local item_type = nil
 	if options and options.item_type ~= nil then
-		item_type = trim_non_empty(options.item_type)
+		item_type = short_text(options.item_type)
 		if not item_type then
 			return record_client_refusal(client, "invalid_item_type")
 		end
 	end
 	local item_id = nil
 	if options and options.item_id ~= nil then
-		item_id = trim_non_empty(options.item_id)
+		item_id = short_text(options.item_id)
 		if not item_id then
 			return record_client_refusal(client, "invalid_item_id")
 		end
@@ -915,34 +1007,55 @@ local function track_resource(bound_target, direction, resource, amount, reason,
 		end
 		local state = get_state(client)
 		local now_ms = clock.unix_ms()
-		local admission_mark = lifecycle.admission_mark(client)
-		local key = (admission_mark or "")
-			.. "\0" .. direction
+		local key = direction
 			.. "\0" .. clean_resource
 			.. "\0" .. clean_reason
 			.. "\0" .. (item_type or "")
 			.. "\0" .. (item_id or "")
 			.. "\0" .. (prog_id or "")
-		local bucket = state.buckets[key]
+		local bucket = state.active_by_key[key]
+		if bucket and bucket.fact.session_table ~= lifecycle.current_session(client) then
+			-- Its session is over: this call opens a sum of the next one.
+			state:close_bucket(bucket)
+			bucket = nil
+		end
 		if bucket then
-			local expired = (now_ms - bucket.opened_at_ms) >= RESOURCE_FLUSH_INTERVAL_MS
+			local expired = bucket.due or (now_ms - bucket.opened_at_ms) >= RESOURCE_FLUSH_INTERVAL_MS
 			local next_sum = bucket.amount + amount
 			local overflow = not is_finite_number(next_sum)
-			if expired or overflow then
-				state:remove_bucket_key(key)
-				state:emit_bucket(bucket)
+			if overflow then
+				local ok, err = state:emit_bucket(bucket)
+				if not ok and err == "queue_full" then
+					-- Two sums of one key that together pass 1e308 stay two separate buckets,
+					-- subject to the 64-bucket cap.
+					if #state.bucket_queue >= MAX_RESOURCE_BUCKETS then
+						return record_client_refusal(client, "queue_full")
+					end
+					state:close_bucket(bucket)
+				else
+					state:remove_bucket(bucket)
+				end
+				bucket = nil
+			elseif expired then
+				local ok, err = state:emit_bucket(bucket)
+				if not ok and err == "queue_full" then
+					bucket.due = true
+					return add_call(client, bucket, next_sum, balance_after)
+				end
+				state:remove_bucket(bucket)
 				bucket = nil
 			else
-				bucket.amount = next_sum
-				bucket.count = bucket.count + 1
-				if balance_after ~= nil then
-					bucket.balance_after = balance_after
-				end
-				return true
+				return add_call(client, bucket, next_sum, balance_after)
 			end
 		end
-		state.buckets[key] = {
-			admission_mark = admission_mark,
+		if #state.bucket_queue >= MAX_RESOURCE_BUCKETS then
+			state:flush_due_buckets(now_ms)
+			if #state.bucket_queue >= MAX_RESOURCE_BUCKETS then
+				return record_client_refusal(client, "queue_full")
+			end
+		end
+		local new_bucket = {
+			key = key,
 			direction = direction,
 			currency_type = clean_resource,
 			amount = amount,
@@ -954,8 +1067,15 @@ local function track_resource(bound_target, direction, resource, amount, reason,
 			progression_id = prog_id,
 			opened_at_ms = now_ms,
 		}
-		state.bucket_order[#state.bucket_order + 1] = key
-		return true
+		if sum_fits(client, new_bucket) then
+			lifecycle.open_session(client)
+			new_bucket.fact = lifecycle.pin(client, lifecycle.delayed_fact(client))
+			state.active_by_key[key] = new_bucket
+			state.bucket_queue[#state.bucket_queue + 1] = new_bucket
+			lifecycle.settle(client)
+			return true
+		end
+		-- Its event could grow too large, so the call gets an event and an answer of its own.
 	end
 
 	out.direction = direction
@@ -975,6 +1095,9 @@ local function track_resource(bound_target, direction, resource, amount, reason,
 		end
 	end
 
+	if start_waits(client, options and options.progression) then
+		return record_client_refusal(client, "queue_full")
+	end
 	local ok, err = track_event(client, "economy_tx", out, version)
 	if not ok and err == "consent_unknown" then
 		return false, "consent_pending"
