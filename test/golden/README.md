@@ -121,3 +121,16 @@ It pins the base bundle above. Its golden uses synthetic scope, actor, notice
 and time with a retained matrix reference; it is a contract vector, not an
 HTTP capture. SDK scenes compare the decoded request and feed the exact ACK
 through the real transport, including after an unverified `identify()`.
+
+`advisory-non-objection.not-asked.v1.json` is the second closed form, for a player
+whose age nobody asked: three attestations and no `eligible`. SHA-256:
+`ade985a607a4c36669c477ecfedf2a952c5e80ec5363d1685c043666bafc055c`.
+It pins the same base bundle, and its golden values are synthetic too.
+
+## Age and ads rules, version 3
+
+`age-ads-rules-v3.json` holds the request of version 3 and the rules that the service
+answers for five places, byte for byte, and one country without rules. SHA-256:
+`328ffc3c064112d8c0f738ca28ae13a8bae34f9a29cd580e4a64d3a01b6eed01`.
+`test_consent_policy.lua` reads it, and `test_start_without_age_question.lua` reads it
+together with the declaration above.

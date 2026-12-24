@@ -4,7 +4,6 @@ local envelope_platform = require "shardpilot.envelope_platform"
 local clock = require "shardpilot.clock"
 local compression = require "shardpilot.compression"
 local consent_notice = require "shardpilot.consent_notice"
-local experiment_facts = require "shardpilot.experiment_facts"
 local non_objection_recording = require "shardpilot.non_objection_recording"
 local retry_after = require "shardpilot.retry_after"
 local experiments_mod = require "shardpilot.experiments"
@@ -28,28 +27,6 @@ local transport = require "shardpilot.transport"
 local utf8 = require "shardpilot.utf8"
 
 local M = {}
-
-local function is_anonymous_grant_refusal(body)
-	local decoded, fields = experiment_facts.object(body)
-	local err_node = fields and fields.error
-	local err = decoded and decoded.error
-	if not (err_node and err_node.fields and type(err) == "table" and err.code == "forbidden") then
-		return false
-	end
-	local details_node = err_node.fields.details
-	if type(details_node) ~= "table" or details_node.fields ~= nil
-		or details_node.count ~= 1
-		or type(details_node.raw) ~= "string" or details_node.raw:sub(1, 1) ~= "[" then
-		return false
-	end
-	local details = err.details
-	if type(details) ~= "table" or #details ~= 1 or next(details, 1) ~= nil then
-		return false
-	end
-	local item = details[1]
-	return type(item) == "table" and item.field == "categories"
-		and item.code == "consent_grant_requires_verified_credential"
-end
 
 local function trim_slash(value)
 	return (value:gsub("/+$", ""))
@@ -5924,7 +5901,8 @@ function Client:try_send_consent_outbox()
 				and storage.receipt_is_non_denial(payload)
 				and self.consent_state == "granted"
 				and not self.consent_unreadable_imposed and not self.consent_outbox_unreadable
-				and is_anonymous_grant_refusal(response and response.response) then
+				and transport.is_forbidden_for(response and response.response, "categories",
+					"consent_grant_requires_verified_credential") then
 				purchase.invalidate(self)
 				local attempt = payload.grant_retry_attempt or 0
 				local seconds = math.min(3600, 60 * (2 ^ attempt) * (1 + random.unit()))

@@ -2,6 +2,33 @@
 
 ## Unreleased
 
+## v0.29.0
+
+### New for your game
+
+- **Start without the age question, where the service allows it.** `consent_policy.prepare`
+  takes `age_ads_rules = 3`, and `decision.age_ads_rules.start_without_age_question` says
+  whether a game for a general audience of 13 and older may start at once.
+  `record_non_objection` takes a second declaration, `age_evidence_class = "not_asked"`.
+  The error `age_question_required` means: ask the age now. When the player tells an adult
+  age later, declare `"eligible_adult"`: waiting events, the open session, rounds and
+  tutorials go on, also when the game was closed in between.
+  [Start without the age question](docs/sdk-reference.md#start-without-the-age-question)
+  has the code. `supports("start_without_age_question")` detects it.
+- `decision.age_ads_rules.minimum_ad_measurement_age` is the age from which a game may
+  measure its own advertising. It comes with `age_ads_rules = 3` too.
+
+### If you update and change nothing
+
+- The SDK sends the same requests as before. `age_ads_rules = true` still gets version 1
+  of the rules, and declarations as `"eligible_adult"` keep their events as before.
+
+### Needs the new service
+
+- `age_ads_rules = 3` needs the ShardPilot service of 24 December 2026 or later. An older
+  self-hosted copy answers `invalid_request`: the decision then has neither rules nor an
+  advisory, and the game asks the age as if there were no answer.
+
 ## v0.28.0
 
 ### New for your game

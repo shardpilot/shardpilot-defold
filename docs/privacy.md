@@ -561,8 +561,16 @@ matrix, or turn the SDK advisory into authority. Explicit On/Off still use
 `set_consent`; a prior denial or forced-minor denial refuses this path.
 
 The closed `record` contains `advisory` (matrix commit/hash/date, row and
-jurisdiction), `age_evidence_class = "eligible_adult"`, all four true attestations,
-and `notice_version`, `notice_locale`, `policy_version`. Scope, canonical actor,
+jurisdiction), `age_evidence_class`, `attestation`, and `notice_version`,
+`notice_locale`, `policy_version`. The evidence is `"eligible_adult"` when the player
+told an adult age, with all four attestations `true`, or `"not_asked"` when nobody
+asked it, with `notice_provided`, `free_simple_objection_provided` and
+`did_not_object` `true` and without `eligible`. The second form is for an
+installation, not for a player signed in through a token provider
+(`non_objection_ineligible`), and only for places whose rules allow a
+[start without the age question](sdk-reference.md#start-without-the-age-question).
+The service checks the place at every record, whatever the credential, and answers
+`age_question_required` when the game must ask. Scope, canonical actor,
 kind, time and retry key come from the client. It writes the separate
 `advisory_non_objection` basis for analytics, with no categories or consent grant.
 Local locale validation is structural; a server locale refusal is terminal.
@@ -608,7 +616,10 @@ keep their own existing rules. No record is written implicitly by init, prepare,
 rendering, tracking or a restored file.
 
 A different declaration ends the old episode and deletes what it left waiting; the
-same one made again goes on with it. Identity, notice or scope changes fence old
+same one made again goes on with it. So does `"eligible_adult"` after `"not_asked"`,
+for a player who tells the age later: the service keeps both records, and the first
+one goes out first while it has no answer. If the service refuses it, what was taken
+until then is deleted and the adult's episode begins anew. Identity, notice or scope changes fence old
 work; a denial purges it immediately and forgets the recorded declaration. A later
 strict, fallback or expired plan uses the host's existing bounded shutdown to
 stop new activity and drain already-admitted work, without synthesizing a grant
@@ -617,9 +628,11 @@ attestation, even when a pending receipt was restored.
 
 **What is kept on the device:** with `spool_enabled`, events of a declaration are
 saved like other offline events and within the same limits of number, size and
-age. Each carries a mark, two digests: of the player and of the declaration. A
+age. Each carries a mark, two digests: of the player and of the declaration, and
+the sign `~` between them when nobody had asked the age. A
 later launch sends them only after the same declaration for the same player is
-recorded, or after a grant of that player. A denial, another player, another
+recorded, after that player's `"eligible_adult"` when nobody had asked the age, or
+after a grant of that player. A denial, another player, another
 declaration or a refusal of the service deletes them. The receipt outbox is
 separate: its bounded records retain their original payload, time and key across
 retries. A no-storage shutdown explicitly retires undurable non-objection receipts

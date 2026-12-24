@@ -27,8 +27,8 @@ and set `native_engine_debug_id` so the scoped snapshot identifies its exact PDB
   surface may change before v1 with no backward-compatibility guarantee.
 - For hosted analytics use `https://ingest.shardpilot.com`. For development
   and evaluation use your test environment's ingest URL.
-- **Version `0.28.0`.** `game.project`, `shardpilot/version.lua`, and the top
-  [`CHANGELOG.md`](../CHANGELOG.md) entry all report `v0.28.0`; the `v0.28.0` tag
+- **Version `0.29.0`.** `game.project`, `shardpilot/version.lua`, and the top
+  [`CHANGELOG.md`](../CHANGELOG.md) entry all report `v0.29.0`; the `v0.29.0` tag
   is created by the owner after the version-bump merge (pending until then).
 
 ## What it does
@@ -100,6 +100,8 @@ and set `native_engine_debug_id` so the scoped snapshot identifies its exact PDB
   [the events guide](events.md#event-schema-version)); unknown names return `false` on older and
   newer SDKs alike, so integrations can gate new call shapes safely.
   `"analytics_non_objection"` identifies ordinary analytics of a player who did not object.
+  `"start_without_age_question"` (since `v0.29.0`) identifies the
+  [start without the age question](#start-without-the-age-question).
   `"promotions_shelf"` identifies the More Games shelf and Promotions data API.
   `"schema_revision_declaration"` returns `false`.
 - Samples basic runtime signals via `update(dt)`, `observe_ping_ms(ms)`, and
@@ -163,11 +165,11 @@ include_dirs = shardpilot
 
 The recommended path today is to vendor the `shardpilot/` directory into your
 project. Alternatively, pin the repo as a Defold library dependency to a
-published tag's source archive — after owner tagging, the latest tag is `v0.28.0`:
+published tag's source archive — after owner tagging, the latest tag is `v0.29.0`:
 
 ```ini
 [project]
-dependencies#0 = https://github.com/shardpilot/shardpilot-defold/archive/refs/tags/v0.28.0.zip
+dependencies#0 = https://github.com/shardpilot/shardpilot-defold/archive/refs/tags/v0.29.0.zip
 ```
 
 Note that no packaged release ZIP asset is attached to any GitHub Release yet —
@@ -1746,10 +1748,13 @@ long the callback may take; a host whose screen cannot wait sets less),
 `store` and `age_band` — which is accepted, sent as given, and **ignored by
 the resolver in this release** — and `advisory`, which must be `true` or
 `false`: `true` asks the resolver for the advisory part, and without it the
-version 3 request asks for the plan alone. `age_ads_rules` (default off) must
-also be `true` or `false`: `true` sends `age_ads_rules_schema: 1` to ask for the
-version 1 age and ads rules, and such a request cannot carry `age_band` (it is
-refused locally). Without it the request is unchanged. The scope uses public keys; retired
+version 3 request asks for the plan alone. `age_ads_rules` (default off) asks for
+the age and ads rules: `true` sends `age_ads_rules_schema: 1` and gets version 1,
+as before, and `3` gets version 3, which also says where a game may
+[start without the age question](#start-without-the-age-question). Such a request
+cannot carry `age_band` (it is refused locally). Without it the request is
+unchanged. Version 3 needs the ShardPilot service of 24 December 2026 or later: an
+older self-hosted copy answers `invalid_request`. The scope uses public keys; retired
 `workspace_id`, `app_id`, and `environment_id` fields, including mixed contexts,
 are refused locally. `store_region` is **not accepted** in this release: a
 non-null value carries a country claim, and refusing it here is what stops it
@@ -1775,7 +1780,7 @@ The callback receives **exactly one decision, exactly once**:
 | `operation_blocks_source` | `none` |
 | `notice`, `policy_version`, `consent_text_version`, `presented_language`, `band_vocabulary`, `band_vocabulary_version` | `nil`; unsigned plan content is not forwarded as authority |
 | `advisory` | Detached reference data when requested and fully validated; otherwise `nil`. The host decides how to use it; the SDK never applies or caches it. |
-| `age_ads_rules` | When requested, the version 1 rules of a resolved reply as a detached table: `rules_version`, `minimum_admission_age`, `minimum_personalised_ads_age`, `ad_sdk_consent_window_required`, `ad_sdk_separate_consent_age_ranges` (half-open `{ min_age, max_age_exclusive }` ranges), `personalised_ads_mode` (`consent_window`, `opt_out` or `opt_in`), `teen_ads` (`nil` outside the European Economic Area; inside it the teen rule `{ digital_consent_age, below_digital_consent_mode }`: an age from 13 to 16, and `no_consent_only` for admitted players below that age) and `text_ids` (`admission`, `consent_window`, `separate_ads_consent`, each optional). Otherwise `nil`. A missing part means no rules, and a host without rules treats the mode as `opt_in`; a malformed or unknown-version part makes the reply `invalid_response`. That includes an unknown mode, a missing `teen_ads`, and a teen rule with another age, mode or key or without the consent window. The SDK neither stores nor applies them. `shardpilot.supports("consent_policy_age_ads_rules")` detects this. |
+| `age_ads_rules` | When requested, the rules of a resolved reply, in the version that was asked for, as a detached table: `rules_version`, `minimum_admission_age`, `minimum_personalised_ads_age`, `ad_sdk_consent_window_required`, `ad_sdk_separate_consent_age_ranges` (half-open `{ min_age, max_age_exclusive }` ranges), `personalised_ads_mode` (`consent_window`, `opt_out` or `opt_in`), `teen_ads` (`nil` outside the European Economic Area; inside it the teen rule `{ digital_consent_age, below_digital_consent_mode }`: an age from 13 to 16, and `no_consent_only` for admitted players below that age) and `text_ids` (`admission`, `consent_window`, `separate_ads_consent`, each optional). Version 3 adds `minimum_ad_measurement_age` (from which age the game may measure its own advertising) and `start_without_age_question` (`true` or `false`). Otherwise `nil`. A missing part means no rules, and a host without rules treats the mode as `opt_in`; a malformed or unknown-version part makes the reply `invalid_response`. That includes an unknown mode, a missing `teen_ads`, a teen rule with another age, mode or key or without the consent window, and a start without the age question where another rule of the place needs the age. The SDK neither stores nor applies them. `shardpilot.supports("consent_policy_age_ads_rules")` detects this. |
 | `valid_for_seconds` | `nil`; no authenticated plan lifetime was established |
 
 **Local strict fallback.** Missing, unreadable, out-of-scope, expired and
@@ -1799,7 +1804,8 @@ string is insufficient.
 and credential-free by construction, so it can never establish anyone's age —
 the SDK never sees a trusted one. An **unknown or minor** band means minimised
 handling: the analytics question is **not put**, nothing optional starts, and
-the crash lane stays closed. An eligible band alone cannot open the choice flow while operation restrictions
+the crash lane stays closed. The one exception is a place where the service allows a
+[start without the age question](#start-without-the-age-question). An eligible band alone cannot open the choice flow while operation restrictions
 are unknown; the minimal example remains closed.
 
 The local fallback sets `child_rules = "minimised"`. Read it as what it is: the public bootstrap cannot establish
@@ -1903,6 +1909,92 @@ top-level one.
 
 > `SOFT_OPT_OUT` is a recognized wire value. It never changes the decision
 > without authentication, regardless of what the resolver emits.
+
+### Start without the age question
+
+In some places a game for a general audience of 13 and older may start at once. It tells the player in one line what it
+collects and shows where to turn that off. The service knows these places, so the game asks it at every launch. A game for
+children, or one whose audience includes children under 13, never starts this way.
+
+1. Ask for the rules and the advisory reference in one request: `age_ads_rules = 3` and `advisory = true`.
+2. Leave the question out only when `age_ads_rules.start_without_age_question` is `true` and `advisory.estimate` is
+   `SOFT_OPT_OUT`. In every other case, also without an answer in time, ask the age first as before.
+3. Show the line and the switch, start the SDK, and declare `"not_asked"` at every launch.
+
+<!-- doc-region: none -- a start without the age question, run as it stands by its own test -->
+```lua
+local consent_policy = require "shardpilot.consent_policy"
+local platform = require "shardpilot.platform"
+local shardpilot = require "shardpilot.sdk"
+
+local function declare(place, adult)
+	shardpilot.record_non_objection({
+		advisory = { matrix = place.matrix, row_id = place.row_id, jurisdiction = place.jurisdiction },
+		age_evidence_class = adult and "eligible_adult" or "not_asked",
+		attestation = {
+			notice_provided = true,
+			free_simple_objection_provided = true,
+			did_not_object = true,
+			eligible = adult or nil,
+		},
+		notice_version = "start-line-1",
+		notice_locale = "en",
+		policy_version = "privacy-7",
+	}, function(ok, code)
+		if code == "age_question_required" then
+			ask_the_age()
+		end
+	end)
+end
+
+consent_policy.prepare({
+	app_url = config.app_url,
+	workspace_key = config.workspace_key,
+	app_key = config.app_key,
+	environment_key = config.environment_key,
+	app_version = config.app_version,
+	locale = "en",
+	platform = platform.detect(),
+	age_ads_rules = 3,
+	advisory = true,
+}, function(decision)
+	local rules, place = decision.age_ads_rules, decision.advisory
+	if not (rules and rules.start_without_age_question and place and place.estimate == "SOFT_OPT_OUT") then
+		ask_the_age()
+		return
+	end
+
+	assert(shardpilot.init(config))
+	-- After a yes or a no in an earlier launch the SDK starts with that decision.
+	if shardpilot.get_consent_state() == "unknown" then
+		show_the_line_and_the_switch()
+		declare(place, false) -- true once the player has told an adult age
+	end
+	shardpilot.session_start()
+end)
+```
+
+`age_question_required` means that the service sees the player in another place now, or cannot tell the place. What waited is
+deleted, and the game asks the age. A player signed in through a token provider is always asked: for them the call answers
+`non_objection_ineligible`.
+
+While nobody has asked the age, ordinary events and ad revenue go out, and crash reports too when the game calls
+`crash.init` after it has shown the line. Experiments, promotions, remote-config targeting and purchase references stay
+closed: `fetch_purchase_reference` answers `consent_required`, and the checkout goes on without a reference. An unknown age
+is no adult age for your ad SDKs either: give them the settings for a minor.
+
+What the player does later decides what follows:
+
+| The player | The game calls |
+|---|---|
+| turns it off | `set_consent(false)` |
+| tells an age below one of the minimum ages | `set_consent("denied_forced_minor")`, final for this installation |
+| tells an adult age | the same declaration as `"eligible_adult"`, from then on at every launch |
+
+An adult age costs nothing that was taken before. Waiting events, the open session, rounds and tutorials go on, also when the
+game was closed in between. The service keeps both records, and an event counts on a record that was made before it. A first
+record that is still on its way therefore goes out first. `shardpilot.supports("start_without_age_question")` detects all of
+this.
 
 ## Privacy & consent
 
@@ -2039,20 +2131,19 @@ country, and have the workspace owner’s active acceptance for this basis.
 A publishable-key `401` is terminal; a token-provider `401` refreshes and retries.
 Feature-detect admission support with `supports("analytics_non_objection")`.
 
-A valid recorded ACK opens future ordinary analytics in the current process,
-including revenue recorded with `track_ad_impression_revenue`. The server checks
-each event independently. This acknowledgement gives no permission to target ads.
-`get_consent_state()` remains `"unknown"`. Experiments, remote-config targeting
-and durable event spooling still require an explicit grant. Before the ACK,
-the SDK drops events and samples. A new recording call,
-identity/scope change or denial closes the old basis; a denial purges its work.
-Shutdown immediately stops new host activity and drains already-admitted work
-within its bound. Teardown and relaunch require a fresh host call and ACK.
+From the call on the SDK takes ordinary events, including revenue recorded with
+`track_ad_impression_revenue`. They wait, and nothing is sent, until the service
+has recorded the declaration. The server checks each event independently. The
+record gives no permission to target ads. `get_consent_state()` remains
+`"unknown"`. Experiments and remote-config targeting still require an explicit
+grant. Another declaration, another player or scope, a denial and a refusal of the
+service end the old one and delete its events. One change deletes nothing:
+`"eligible_adult"` after `"not_asked"`, for a player who tells the age later.
 
-Events created under the basis remain memory-only even after a later explicit
-grant; only events created under that grant become spoolable. This also applies
-to retained batches, owed summaries and shutdown capture. Basis events can be
-lost on crash or kill even with `spool_enabled = true`. The separate receipt outbox remains durable, retains retry keys,
+With `spool_enabled` the waiting events survive the end of the game. The next
+launch sends them after the same declaration for the same player, after that
+player's `"eligible_adult"` when nobody had asked the age, or after a grant. The
+separate receipt outbox remains durable, retains retry keys,
 timestamps and payloads, protects denials at capacity, and parks restored
 requests until a fresh matching host attestation. The callback answers once
 within `http_timeout_seconds`, including token acquisition and encoding. A
@@ -2298,7 +2389,9 @@ under `test/golden/` and assert its wire validation profile and decoded goldens.
 `shardpilot.non_objection` captures closed host attestations and acknowledgement
 shapes separately from consent. Its locale check is the structural BCP 47 subset;
 the server decides registry membership. A captured attestation supplies no policy
-authority or consent grant.
+authority or consent grant. `test/test_start_without_age_question.lua` runs the second
+form of that declaration, what follows when the player tells the age later, and the
+code of [the chapter about it](#start-without-the-age-question).
 
 `test/test_conformance.lua` feeds every case of the public wire-conformance corpus,
 vendored whole under `test/conformance/v1/`, to this SDK's own response handlers
