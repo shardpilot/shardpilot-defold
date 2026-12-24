@@ -434,6 +434,12 @@ labels, grant receipt and Play result. Only the `token` result includes
 server install and click times. It excludes the raw query, advertising IDs,
 click IDs, partner payloads and location.
 
+With `token`, `label`, `google_click` and `partner_data` the report also says in
+`referrer_keys` which known keys the query had, and never their values: `gclid`,
+`gbraid`, `wbraid`, `gad_source`, `gad_campaignid`, `utm_source`, `utm_medium`,
+`utm_campaign`, `utm_content` and `utm_term`. `other` stands for all other keys
+together, without their names. A query with no key besides `sp_token` has no such list.
+
 Transient errors and throttling back off across launches. An
 `attribution_not_enabled` decision response keeps the choice pending.
 A new grant for a pending install replaces its receipt while preserving
