@@ -1,16 +1,6 @@
 # What a full event queue does to gameplay sums, starts and ends
 
-Target files for the next fold: `README.md`, `AGENTS.md`.
-
-`README.md`, after the bullets on progression and tutorial handles:
-
-- When the event queue is full, `finish()`, `step()`, `complete()` and `skip()` answer `false, "queue_full"` and change nothing: call them again. A start waits and goes out when there is room, with the props and the time of its call. An accepted `earn()` or `spend()` always waits, at most 64 sums at once; a call that would open a 65th answers `false, "queue_full"` and keeps nothing.
-- `identify()`, `set_anonymous_id()` and a new consent answer drop a start that still waits. A waiting sum goes out for the player it was taken from.
-- An accepted call is saved when the game may be killed: at once in the background, and with a pause, `persist()` or `shutdown()`. `docs/events.md` has a table of what each answer means.
-
-`README.md`, the bullet that begins "Started before consent and still open when consent is granted", now says:
-
-- Started before consent and still open when consent is granted: the SDK emits the start event with `late = true` in the session that the game opens next, so `set_consent(true)` and `session_start()` make one visit. Without a session for a minute the start opens one. Ended before consent: never sent. Consent denial empties open progressions and tutorials and drops pending resource buckets.
+Target file for the next fold: `AGENTS.md`. `README.md` says it since v0.28.0.
 
 `AGENTS.md`:
 

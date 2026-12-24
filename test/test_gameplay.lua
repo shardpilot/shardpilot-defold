@@ -2353,6 +2353,50 @@ do
 		c:shutdown()
 	end
 
+	-- A sign-in ends a declaration and deletes what it admitted, but not what was begun before
+	-- it: that waits for the next answer, and starts for the player who has come, as the later
+	-- events of its object do.
+	for change, call in pairs({
+		user = function(c) return c:identify("player-1") end,
+		device = function(c) return c:set_anonymous_id("device-b") end,
+	}) do
+		for _, answer in ipairs({ "declaration", "grant" }) do
+			for _, before in ipairs({ "nobody", "player-0" }) do
+				local c, gp = new_client(("app_late_start_and_a_new_%s_%s_%s"):format(change, answer, before), { buffer_size = 50, batch_size = 50 }, false)
+				local saved_http, declaration = http.request, new_declaration()
+				http.request = function(url, method, callback, headers, body)
+					local events = decode_json(body).events
+					requests[#requests + 1] = events and { url = url, body = body } or nil
+					callback(nil, nil, { status = events and 202 or 200, response = events and '{"accepted":1}'
+						or '{"recorded":true,"admission_basis":"advisory_non_objection","replayed":false}' })
+				end
+				assert(before == "nobody" or c:identify(before))
+				local t, p = c:start_tutorial("intro"), gp:start_progression("level", "one")
+				assert(c:record_non_objection(declaration, function() end))
+				c:update(0)
+				socket.now = socket.now + 3
+				assert(call(c))
+				if answer == "grant" then
+					assert(c:set_consent(true))
+				else
+					assert(c:record_non_objection(declaration, function() end))
+				end
+				assert(c:session_start())
+				c:update(0)
+				assert(t:step("one", 1) and t:complete() and p:finish("success") and c:flush(10))
+				http.request = saved_http
+				local evs = sent_events()
+				assert(names(evs) == "session_started tutorial_start progression_start tutorial_step_complete tutorial_complete progression_end",
+					change .. " and " .. answer .. ": " .. names(evs))
+				for _, ev in ipairs(evs) do
+					assert(ev.session_id == evs[1].session_id and ev.user_id == evs[1].user_id and ev.anonymous_id == evs[1].anonymous_id,
+						change .. " and " .. answer .. ": " .. ev.event_name .. " is not of the player who has come")
+				end
+				c:shutdown()
+			end
+		end
+	end
+
 	-- It waits a minute for that session, and not at all when the game goes to the background,
 	-- asks for a delivery, signs a player in or goes on with the object itself.
 	for reason, call in pairs({

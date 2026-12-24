@@ -170,8 +170,9 @@ Games can require `shardpilot.gameplay` (verified against
   with `late = true`, in the session that the game opens next, with
   `session_start()` or with any event. So `set_consent(true)` followed by
   `session_start()` is one visit. When no session opens for a minute, the start
-  opens one; so do a pause, `flush()`, `persist()`, `identify()` and an event of the
-  object itself. Objects ended before the answer are never sent;
+  opens one; so do a pause, `flush()`, `persist()`, a sign-in after a grant and an event
+  of the object itself. A sign-in ends a declaration, and the start waits for the next
+  answer. Objects ended before the answer are never sent;
   consent denial empties open objects and drops pending resource buckets.
   An object held through a denial, or started, restored or resumed under one,
   answers `false, "consent_denied"` for good, also after a later grant, and so
@@ -196,8 +197,8 @@ Games can require `shardpilot.gameplay` (verified against
   (`queue_full`, `event_too_large`, `shutdown`): the object stays open with its
   clock running, and the call can be made again.
 - **Background and `persist()`**: in the background the phone may end the game at
-  any moment, so an accepted call leaves its sum and is written to the durable spool
-  at once. It belongs to the paused session, however long the pause lasts, and its
+  any moment, so an accepted resource, progression or tutorial call leaves at once and is
+  written to the durable spool. It belongs to the paused session, however long the pause lasts, and its
   time is never after the end of that session. A pause and `persist()` close the
   open sums and write them, with the sums and starts that wait, for the next launch.
   What was written is sent as it was written. With `spool_enabled = false`, or when
@@ -235,8 +236,9 @@ Games can require `shardpilot.gameplay` (verified against
 - **Custom props**: keys beginning with `sp_` are refused, and typed keys always
   win over custom props.
 
-What an answer means. Each call returns `ok, err`, or an object and `err`; an object
-that refuses says why with `:is_refused()` and `:error()`, and
+### What an answer means
+
+Each call returns `ok, err`, or an object and `err`; an object that refuses says why with `:is_refused()` and `:error()`, and
 `:is_ended()`, `:elapsed_ms()` and, for a progression, `:continues()` read its state.
 An accepted call is sent. A refused call changed nothing.
 
@@ -254,6 +256,8 @@ An accepted call is sent. A refused call changed nothing.
 
 `earn()` and `spend()` know a progression by its object. An ID that you pass instead is
 taken as it is, also one of an object that a denial emptied.
+
+### Custom events and summaries
 
 All existing helpers (`track_level_start`, `track_level_complete`,
 `track_level_fail`, `track_ad_impression_revenue`) and arbitrary custom events

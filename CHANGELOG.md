@@ -2,46 +2,38 @@
 
 ## Unreleased
 
-- Core `screen_view` (automatic `previous_screen_name`), `feature_used`,
-  `start_tutorial`, and the optional `shardpilot.gameplay` module (`start_progression`,
-  `current_progression`, `restore_progression`, `:finish`, `:reopen`, `earn`,
-  `spend`).
-- A full event queue no longer loses gameplay work. Accepted sums wait for room,
-  at most 64 at once (a call that would open a 65th returns
-  `false, "queue_full"` and keeps nothing; two sums of one key that together pass
-  `1e308` stay two). The starts of progressions and tutorials wait too, at least
-  1000 of them, and go out with the props and the time of their call. What waits
-  leaves a tenth of the queue to new calls. A refused `finish`, `step`, `complete`
-  or `skip` leaves its object open and unchanged, whatever the reason.
-- An accepted gameplay call survives the end of the process. In the background it
-  leaves and is saved at once, in the paused session. A pause, `persist` and a quit
-  also save the sums that are open and the sums and starts that wait. What was saved
-  is sent as it was saved. Before, all of these were lost when the game was killed.
-- A tutorial or a progression that begins before the consent answer sends its start in
-  the session that the game opens next, or after a minute without one. Before, the
-  answer opened a session for it, and `session_start` ended that one after 0 seconds:
-  two visits for each new player.
-- An `earn` or `spend` in the second of a non-objection declaration has the second
-  after it, as every other event. The service refused it.
-- A sum that could outgrow the size of an event is not opened: each of its calls has an
-  event and an answer of its own. A start that can never be sent is refused at the call,
-  also before the consent answer.
-- A progression that was finished and reopened before the consent answer sends its
-  start when it is still open.
-- `screen_view` returns `consent_pending` before the consent answer, where it returned
-  `consent_unknown`. It refuses props whose keys begin with `sp_`, props that are not a
-  table, and a `backend` source.
-- A progression that a denial emptied is refused with `consent_denied` when an
-  `earn`, a `spend` or a new progression names it, also after a later grant.
-- What waits belongs to the player and the consent answer it was taken under. On
-  `identify`, `set_anonymous_id` or a new consent answer a start that still waits
-  is dropped and never sent under the new one; a sum goes out for its own player.
-- An `earn` or `spend` opens or renews the session at its call. Its sum stays in
-  that session and leaves ahead of the end. The delivery of a sum no longer
-  renews a session or opens a new one.
-- `shutdown` sends waiting sums and starts before the session end, as long as its
-  deadline allows and also after a failed delivery, and leaves the rest to the
-  durable spool.
+## v0.28.0
+
+### New for your game
+
+- **Ready calls for what a game does.** `screen_view(name)` names the previous screen by
+  itself, `feature_used(key)` sends `app.feature_used`, and `start_tutorial(id)` returns
+  an object for the steps and the end of a tutorial.
+- **Rounds and resources**, in the optional module `shardpilot.gameplay`.
+  `start_progression` returns an object for one level, match or run. `finish` needs a
+  result, `reopen` goes on with the same try, and time in the background does not count.
+  `current_progression` gives the newest open one, and `restore_progression` goes on with
+  one after a restart. `earn` and `spend` add equal calls up to one event a minute.
+- **An accepted call is sent, and a refused one changed nothing.** Every call says why it
+  refuses, and [What an answer means](docs/events.md#what-an-answer-means) lists every
+  reason. What waits for room in the queue leaves before its session ends. A gameplay or
+  tutorial call in the background, such as the reward of an ad, is saved at once. A pause,
+  `persist` and `shutdown` save what is still open or waits, for the next launch.
+- A tutorial or a round that begins before the answer about consent sends its start with
+  `late = true` after a yes or a non-objection declaration, in the session that the game
+  opens next. So `set_consent(true)` followed by `session_start()` gives one visit.
+- One page for an AI coding tool that connects your game:
+  `.claude/skills/connect-a-game/SKILL.md`.
+
+### If you update and change nothing
+
+- The calls you use send the same events as before: `track`, `session_start`,
+  `session_end`, `track_level_start`, `track_level_complete`, `track_level_fail` and
+  `track_ad_impression_revenue`. Events that v0.27.0 left on the device are sent.
+- `app.screen_view` carries `previous_screen_name` from the second screen on.
+- `screen_view` refuses an empty name, a `backend` source, and props that are not a table
+  or have a key that begins with `sp_`. Before the answer about consent it returns
+  `consent_pending`, where it returned `consent_unknown`.
 
 ## v0.27.0
 

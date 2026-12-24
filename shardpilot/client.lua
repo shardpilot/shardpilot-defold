@@ -2347,8 +2347,10 @@ function Client:identify(user_id)
 	local identity_changed = user_id ~= self.user_id
 	if identity_changed then
 		-- Gameplay starts and sums that wait were taken for the player of now:
-		-- what the queue has room for goes in as theirs, before the check below.
-		lifecycle.flush_resources(self)
+		-- what the queue has room for goes in as theirs, before the check below. A
+		-- sign-in ends a declaration with what it admitted, so what was begun before
+		-- the declaration keeps out and waits for the next answer.
+		lifecycle.flush_resources(self, self.consent_state ~= "granted")
 	end
 	-- A Mode B identity CHANGE is REFUSED while event work snapshotted to
 	-- another verified user remains undrained (queued, in flight, or on the
@@ -2492,7 +2494,7 @@ function Client:set_anonymous_id(anonymous_id)
 	--     empty, so the queue check covers them.
 	-- The host retries the rotation once the pending work clears.
 	if anonymous_id ~= self.anonymous_id then
-		lifecycle.flush_resources(self)
+		lifecycle.flush_resources(self, self.consent_state ~= "granted") -- as in identify
 	end
 	local rotating = self.config.token_provider and anonymous_id ~= self.anonymous_id
 	if rotating and (queue.size(self.queue) > 0 or self.in_flight_batch ~= nil
