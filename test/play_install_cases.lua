@@ -108,6 +108,8 @@ return function(config)
 		assert(req and req.url == origin .. "/v1/" .. path, req and req.url or "missing " .. path)
 		assert(req.method == "POST" and req.headers.Authorization == "Bearer " .. options().publishable_key)
 		assert(req.options.ignore_cache and req.options.timeout == 2)
+		assert(req.headers["Content-Type"] == (path == "consent" and "application/vnd.shardpilot.purpose-decision+json"
+			or "application/json"), path .. " sent as " .. tostring(req.headers["Content-Type"]))
 		return req
 	end
 	local function answer(req, status, body, headers)

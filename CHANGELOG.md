@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+## v0.30.1
+
+### Fixes
+
+- **The Google Play install report arrives.** The player's choice about attribution went out
+  as plain JSON, and the service takes it only as
+  `application/vnd.shardpilot.purpose-decision+json`. It refused the choice, so no version
+  of this SDK has reported an installation yet. No change in your game is needed.
+- **The Google Play install part builds with Defold 1.14.0 too.** `optional/play_install/`
+  declared itself in the way that came with Defold 1.14.2, so every build of a game on an
+  older engine failed, also for iOS and desktop. It now knows both. Copy the folder again
+  when your game uses it.
+
 ## v0.30.0
 
 ### New for your game

@@ -394,8 +394,8 @@ attribution decisions and install signals for the app.
    `optional/play_install/` from that source tree into the game project as
    `play_install/` next to `game.project`. Keep the manifest, source and
    Android files together. The ordinary library dependency stays pure Lua.
-   This [native extension](https://defold.com/manuals/extensions/) uses
-   Defold 1.14.2 headers and adds Google's
+   This [native extension](https://defold.com/manuals/extensions/) builds
+   with Defold 1.14.0 and 1.14.2 and adds Google's
    [Install Referrer library](https://developer.android.com/google/play/installreferrer/library)
    2.2 to the Android build.
 2. Configure the client with an HTTPS ingest origin, the app's publishable
