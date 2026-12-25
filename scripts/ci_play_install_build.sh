@@ -105,8 +105,12 @@ cleanup() {
 }
 trap cleanup EXIT
 
-mkdir -p "$work_dir/main"
+mkdir -p "$work_dir/main" "$work_dir/input"
 cp -R optional/play_install "$work_dir/play_install"
+
+cat >"$work_dir/input/game.input_binding" <<'EOF'
+# Intentionally empty: this harness only compiles the native extension.
+EOF
 
 cat >"$work_dir/game.project" <<'EOF'
 [project]
@@ -115,6 +119,9 @@ version = 0.0.1
 
 [bootstrap]
 main_collection = /main/main.collectionc
+
+[input]
+game_binding = /input/game.input_binding
 
 [android]
 package = com.shardpilot.playinstallcheck
@@ -136,10 +143,13 @@ java -Xmx2g -jar "$bob_jar" \
   --build-server="$BUILD_SERVER" \
   build
 
-built_files="$(find "$work_dir/build/$PLATFORM" -maxdepth 2 -type f 2>/dev/null || true)"
-if [[ -z "$built_files" ]]; then
-  echo "expected native build outputs under build/${PLATFORM}, found none" >&2
+native_outputs="$(find "$work_dir/build/$PLATFORM" -maxdepth 3 -type f \( -name '*dmengine*' -o -name '*.so' \) 2>/dev/null | sort || true)"
+if [[ -z "$native_outputs" ]]; then
+  echo "expected native engine output under build/${PLATFORM}, found:" >&2
+  find "$work_dir/build/$PLATFORM" -maxdepth 3 -type f 2>/dev/null >&2 || true
   exit 1
 fi
+echo "native outputs (${PLATFORM}):"
+printf '%s\n' "$native_outputs"
 
 echo "optional/play_install build passed (Defold ${DEFOLD_VERSION}, ${PLATFORM})."
