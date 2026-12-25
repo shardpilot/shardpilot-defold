@@ -192,7 +192,9 @@ local function post(job, now)
 	local consent = r.phase == "choice"
 	local path = consent and "/v1/consent" or "/v1/attribution/install-signals"
 	local body = consent and r.decision or wire.signal(job.actor, r)
-	local headers = { ["Content-Type"] = "application/json", [header.NAME] = header.VALUE,
+	-- The service reads a choice about attribution on the consent path only under this type.
+	local headers = { ["Content-Type"] = consent and "application/vnd.shardpilot.purpose-decision+json"
+		or "application/json", [header.NAME] = header.VALUE,
 		Authorization = "Bearer " .. cfg.publishable_key }
 	local flight = { retrying = r.submitted, deadline = now + cfg.http_timeout_seconds * 1000 }
 	if not r.submitted then
