@@ -2,12 +2,18 @@
 
 ## Unreleased
 
+## v0.30.0
+
 ### New for your game
 
-- **The Android install report says which known keys the install link had.** With
+- **The Android install report now names which known keys the install link had.**
+  Previously, `label` or `google_click` alone could not distinguish a complete
+  campaign link from an unrelated referrer string or show which Google click
+  parameter arrived. With
   [Google Play install attribution](docs/configuration.md#google-play-install-attribution)
-  and the player's permission, `play.referrer_keys` lists names such as `gclid` and
-  `utm_source`, and `other` for any key outside the list. A value is never sent.
+  and the player's permission, `play.referrer_keys` now lists known key names
+  in canonical order (such as `gclid` and `utm_source`) and maps any unlisted
+  key to `other` once, without ever sending a value.
 
 ### If you update and change nothing
 
