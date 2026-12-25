@@ -121,7 +121,7 @@ version = 0.0.1
 main_collection = /main/main.collectionc
 
 [input]
-game_binding = /input/game.input_binding
+game_binding = /input/game.input_bindingc
 
 [android]
 package = com.shardpilot.playinstallcheck
