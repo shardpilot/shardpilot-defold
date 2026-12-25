@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+### New for your game
+
+- **The Android install report says which known keys the install link had.** With
+  [Google Play install attribution](docs/configuration.md#google-play-install-attribution)
+  and the player's permission, `play.referrer_keys` lists names such as `gclid` and
+  `utm_source`, and `other` for any key outside the list. A value is never sent.
+
+### If you update and change nothing
+
+- A game without Google Play install attribution sends the same requests as before. A
+  report that an earlier version saved for a retry is sent as it was saved.
+
+### Needs the new service
+
+- `referrer_keys` needs a ShardPilot service that knows it. An older self-hosted copy
+  answers 400 to such a report, and the SDK does not send it again: update the service first.
+
 ## v0.29.0
 
 ### New for your game

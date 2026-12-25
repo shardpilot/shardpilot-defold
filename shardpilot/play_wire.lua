@@ -1,5 +1,6 @@
 -- Keep the raw Play response out of the retry record. Only the ShardPilot
--- token, coarse state and ordered Play server timestamps leave this module.
+-- token, coarse state, the names of known keys and ordered Play server
+-- timestamps leave this module.
 local facts = require "shardpilot.experiment_facts"
 local utf8 = require "shardpilot.utf8"
 local clock = require "shardpilot.clock"
@@ -82,6 +83,13 @@ local function partner(s)
 	return nonblank(v.data) and nonblank(v.nonce)
 end
 
+-- The only names a report may use, in its order. Any other key is "other":
+-- its own name is text of the link, like a value. sp_token is never named.
+local listed = { "gclid", "gbraid", "wbraid", "gad_source", "gad_campaignid",
+	"utm_source", "utm_medium", "utm_campaign", "utm_content", "utm_term", "other" }
+local known = {}
+for _, key in ipairs(listed) do known[key] = true end
+
 local function classify(status, query, click, install)
 	if status == "unsupported" then return "not_supported" end
 	if status == "malformed" then return "malformed" end
@@ -89,11 +97,13 @@ local function classify(status, query, click, install)
 	if query == "" then return "empty" end
 	if #query > 8192 then return "malformed" end
 	local token, google, hint
+	local had = {}
 	for field in (query .. "&"):gmatch("([^&]*)&") do
 		local at = field:find("=", 1, true)
 		local name = decode(at and field:sub(1, at - 1) or field)
 		local value = decode(at and field:sub(at + 1) or "")
 		if not name or not value then return "malformed" end
+		if field ~= "" and name ~= "sp_token" then had[known[name] and name or "other"] = true end
 		if name == "sp_token" then
 			if token or #value > 2048 or not value:match("^[A-Za-z0-9._~%-]+$") then return "malformed" end
 			token = value
@@ -101,9 +111,13 @@ local function classify(status, query, click, install)
 		elseif name == "utm_content" and partner(value) then hint = true end
 	end
 	if token and install and click and click > install then return "malformed" end
-	if token then return "token", token end
-	if google then return "google_click" end
-	return hint and "partner_data" or "label"
+	local keys = {}
+	for _, key in ipairs(listed) do
+		if had[key] then keys[#keys + 1] = key end
+	end
+	if token then return "token", keys, token end
+	if google then return "google_click", keys end
+	return hint and "partner_data" or "label", keys
 end
 
 local function seconds(n)
@@ -112,9 +126,10 @@ end
 
 function M.capture(status, query, click, install)
 	click, install = seconds(click), seconds(install)
-	local state, token = classify(status, query, click, install)
+	local state, keys, token = classify(status, query, click, install)
 	local body = '{"referrer_state":"' .. state .. '"'
 	if token then body = body .. ',"sp_token":' .. json.encode(token) end
+	if keys and keys[1] then body = body .. ',"referrer_keys":["' .. table.concat(keys, '","') .. '"]' end
 	if click and install and click <= install then
 		body = body .. ',"referrer_click_timestamp_server_seconds":' .. string.format("%.0f", click)
 	end

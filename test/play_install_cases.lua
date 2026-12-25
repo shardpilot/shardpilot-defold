@@ -26,7 +26,7 @@ return function(config)
 		poll = function(h)
 			assert(not h.closed)
 			polls = polls + 1
-			return result, "sp_token=ok%2Etoken&gclid=private-click", 12, 34
+			return result, "sp_token=ok%2Etoken&gclid=private-click&private_name=private-note", 12, 34
 		end,
 		close = function(h) assert(not h.closed) h.closed = true closes = closes + 1 end,
 	}
@@ -48,6 +48,52 @@ return function(config)
 		string.rep("x", 8193) }) do classify(query, "malformed") end
 	assert(not classify("sp_token=x", "malformed", 21, 20).referrer_click_timestamp_server_seconds)
 	assert(wire.capture("unsupported"):find("not_supported", 1, true))
+
+	-- Which known keys the text had: always in one order, and nil where nothing is named.
+	local function names(query, state, expected, click, install)
+		local keys = classify(query, state, click, install).referrer_keys
+		keys = keys and table.concat(keys, ",")
+		assert(keys == expected, query .. " named " .. tostring(keys))
+	end
+	local every = "gclid,gbraid,wbraid,gad_source,gad_campaignid,utm_source,utm_medium,utm_campaign,"
+		.. "utm_content,utm_term,other"
+	local reversed = "sp_token=x"
+	for key in every:gmatch("[^,]+") do reversed = key .. "=1&" .. reversed end
+	names(reversed, "token", every)
+	names(reversed:gsub("&sp_token=x", ""), "google_click", every)
+	names('utm_source=a&utm_content={"data":"a","nonce":"b"}', "partner_data", "utm_source,utm_content")
+	names("utm_medium=organic&utm_source=google-play", "label", "utm_source,utm_medium")
+	names("sp_token=x", "token", nil)
+	names("&sp%5Ftoken=x&", "token", nil)
+	names("a=1&b=2&other=3&a=4", "label", "other")
+	names("GCLID=1&Utm_source=a&gclid2=b&SP_TOKEN=c", "label", "other")
+	names("utm_term=a&utm_term=b", "label", "utm_term")
+	names("gclid=&utm_term", "label", "gclid,utm_term")
+	names("utm%5fterm=a=b&%67clid=+&utm+source=c", "label", "gclid,utm_term,other")
+	names("utm_content=a%26gclid%3Db&utm_source=gbraid", "label", "utm_source,utm_content")
+	names("&utm_source=a&&utm_term=b&", "label", "utm_source,utm_term")
+	names("&", "label", nil)
+	names("=a", "label", "other")
+	names("", "empty", nil)
+	names("utm_source=a&x=%", "malformed", nil)
+	names("utm_source=a&sp_token=x&sp_token=y", "malformed", nil)
+	names("utm_source=a&sp_token=x", "malformed", nil, 21, 20)
+	for _, status in ipairs({ "unsupported", "malformed", "failed", "unavailable" }) do
+		assert(not wire.capture(status, "utm_source=a"):find("referrer_keys", 1, true), status)
+	end
+	assert(wire.capture("ok", "utm_term=a&gclid=b&sp_token=x", 12, 34) == '{"referrer_state":"token","sp_token":"x",'
+		.. '"referrer_keys":["gclid","utm_term"],"referrer_click_timestamp_server_seconds":12,'
+		.. '"install_begin_timestamp_server_seconds":34}')
+
+	-- A value stays out of the signal, however private it looks, and so does the name of an unlisted key.
+	do
+		local text = "private-0"
+		for key in every:gmatch("[^,]+") do text = text .. "&" .. key .. "=private-%31&private_" .. key .. "=private+2" end
+		local body = wire.signal("example-anon", { version = "", build = "", at = now, first = "f", witness = "{}",
+			play = wire.capture("ok", text) })
+		assert(table.concat(json.decode(body).play.referrer_keys, ",") == every)
+		assert(not body:find("private", 1, true), body)
+	end
 	assert(wire.label(" padded") == "" and wire.label("x\0y") == "")
 	local origin = "https://ingest.example.org"
 	local function options(actor)
@@ -122,8 +168,9 @@ return function(config)
 	assert(req.body:find("9007199254740993", 1, true) and v.first_open_at:match("%.123Z$"))
 	assert(v.actor_identifier == cfg.anonymous_id and v.play.sp_token == "ok.token")
 	assert(v.play.referrer_click_timestamp_server_seconds == 12 and v.play.install_begin_timestamp_server_seconds == 34)
-	assert(not req.body:find("private-click", 1, true))
-	for _, file in pairs(files) do assert(not json.encode(file):find("private-click", 1, true)) end
+	assert(table.concat(v.play.referrer_keys, ",") == "gclid,other")
+	assert(not req.body:find("private", 1, true))
+	for _, file in pairs(files) do assert(not json.encode(file):find("private", 1, true)) end
 	answer(req, 429, "", { ["retry-after"] = "20" })
 	c:shutdown()
 	cfg = options()
