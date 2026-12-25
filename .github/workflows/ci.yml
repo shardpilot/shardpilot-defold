@@ -417,6 +417,38 @@ jobs:
           ALSOFT_DRIVERS: 'null'
         run: xvfb-run -a ./scripts/ci_bob_build.sh
 
+  play-install-build:
+    runs-on: ubuntu-latest
+    concurrency:
+      group: ${{ github.workflow }}-${{ github.event_name }}-play-install-build-${{ matrix.defold_version }}-${{ matrix.platform }}-${{ github.ref }}
+      cancel-in-progress: true
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        defold_version: ['1.14.0', '1.14.2']
+        platform: ['arm64-android', 'arm64-ios']
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      # Defold 1.12.0 and newer require OpenJDK 25 (docs/release.md).
+      - name: Set up Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '25'
+
+      - name: Cache bob.jar
+        uses: actions/cache@v6
+        with:
+          path: .ci-cache/bob
+          key: bob-play-install-${{ runner.os }}-${{ matrix.defold_version }}-${{ hashFiles('scripts/ci_play_install_build.sh') }}
+
+      - name: Build optional/play_install on Defold build server
+        run: ./scripts/ci_play_install_build.sh "${{ matrix.defold_version }}" "${{ matrix.platform }}"
+
   # Defold embeds Lua 5.1 / LuaJIT, so those interpreters are the gating
   # legs. Lua 5.4 stays as an extra host leg only to catch accidental
   # reliance on 5.1-only quirks — it is NOT a runtime the SDK targets.
