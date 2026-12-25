@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## v0.30.1
+
+### Fixes
+
 - **The Google Play install report arrives.** The player's choice about attribution went out
   as plain JSON, and the service takes it only as
   `application/vnd.shardpilot.purpose-decision+json`. It refused the choice, so no version

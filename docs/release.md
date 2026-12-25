@@ -1,7 +1,7 @@
 # Release
 
 Each SDK version is published as the matching Git tag and GitHub Release. The in-tree version sets the intended tag and release
-(currently `v0.30.0` for both). The owner publishes them after the release checks. This is an early alpha
+(currently `v0.30.1` for both). The owner publishes them after the release checks. This is an early alpha
 pre-release: the API is unstable and may change before v1.
 
 **Tag lag is normal, and the version above leads the tag.** In-tree version
@@ -35,6 +35,15 @@ cd /tmp/tagcheck && ./scripts/check_public_surface.sh   # must exit 0
 
 This is a procedure, not a gate, and it is written down here because that is
 the honest description of it — the run before the push is the whole control.
+
+## v0.30.1 release notes
+
+On Android with Google Play install attribution enabled, verify that recording the
+attribution purpose choice sends `Content-Type: application/vnd.shardpilot.purpose-decision+json`
+to `/v1/consent` and that the install attribution report arrives without needing game-side
+changes. Verify that a project bundling `optional/play_install/` builds cleanly on both
+Defold 1.14.0 and Defold 1.14.2 across Android, iOS, and desktop after recopying the
+folder. Device non-objection recording requires server-side enablement.
 
 ## v0.30.0 release notes
 
