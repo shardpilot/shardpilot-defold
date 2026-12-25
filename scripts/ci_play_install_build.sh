@@ -86,11 +86,22 @@ fi
 
 java -jar "$bob_jar" --version
 
-work_dir="$(mktemp -d "${TMPDIR:-/tmp}/defold-play-install-XXXXXX")"
+tmp_base="${TMPDIR:-/tmp}"
+tmp_base="${tmp_base%/}"
+work_dir="$(mktemp -d "${tmp_base}/defold-play-install-XXXXXX")"
 cleanup() {
-  if [[ -n "${work_dir:-}" && -d "$work_dir" && "$work_dir" == */defold-play-install-* ]]; then
-    rm -rf "$work_dir"
-  fi
+  local base="${tmp_base:-}"
+  local target="${work_dir:-}"
+  [[ -n "$base" && -d "$base" && ! -L "$base" ]] || return 0
+  local base_real
+  base_real="$(cd "$base" && pwd -P)" || return 0
+  local name="${target#"${base}/"}"
+  [[ -n "$name" && "$name" != "$target" && "$name" != */* && "$name" != "." && "$name" != ".." && "$name" == defold-play-install-* ]] || return 0
+  [[ -d "$target" && ! -L "$target" ]] || return 0
+  local target_real
+  target_real="$(cd "$target" && pwd -P)" || return 0
+  [[ "$target_real" == "${base_real}/${name}" ]] || return 0
+  rm -rf "$target_real"
 }
 trap cleanup EXIT
 
