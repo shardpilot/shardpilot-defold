@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **The Google Play install part builds with Defold 1.14.0 too.** `optional/play_install/`
+  declared itself in the way that came with Defold 1.14.2, so every build of a game on an
+  older engine failed, also for iOS and desktop. It now knows both. Copy the folder again
+  when your game uses it.
+
 ## v0.30.0
 
 ### New for your game
