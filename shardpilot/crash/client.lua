@@ -979,7 +979,7 @@ function Client:capture_previous(crash_module)
 	if not self.enabled then
 		return false, "crash_disabled"
 	end
-	local event, captured = dump.load_previous_event(crash_module, self.config, self:pending_scope())
+	local event, captured, hint = dump.load_previous_event(crash_module, self.config, self:pending_scope())
 	if not event then
 		-- No new dump: just resend whatever a previous launch left pending.
 		self:resend_pending()
@@ -1000,7 +1000,8 @@ function Client:capture_previous(crash_module)
 	-- escape the one-at-a-time backpressure discipline.
 	local ok, err = self:emit_internal(event, true, true,
 		{ skip_breadcrumb_ring = true, defer_dispatch = true, skip_identity_stamp = true,
-			native_context = self.config.native_snapshot_enabled and (captured or {}) or nil })
+			native_context = self.config.native_snapshot_enabled and (captured or {}) or nil,
+			derived_build = hint })
 	if not ok then
 		self:resend_pending()
 		return false, err

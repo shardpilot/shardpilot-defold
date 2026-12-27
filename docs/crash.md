@@ -316,6 +316,22 @@ memory only, so native reports carry no identifiers; crash delivery is unchanged
   available on the platform/build. Where it is not, manual `emit` / `emit_fatal`
   still work.
 
+### Windows crashes before the first snapshot
+
+A startup crash can happen before the game runs Lua. With native snapshots
+enabled and a Windows PDB ID configured, the SDK may send a probable build
+for symbol lookup. This requires empty snapshot fields, one matching
+executable and an engine hash recorded in the dump that matches the current
+engine. A missing or different hash, partial snapshot or unreadable fields
+leave the build unknown. A captured snapshot takes precedence.
+
+The optional `app.derived_build` holds the reporting build's `debug_id` and,
+when available, its scrubbed `version`. The module retains the engine ID.
+A game update between the crash and the next launch can keep the same
+engine but change the executable. Treat the resulting names and version as
+an estimate. The hint never fills the crash's version, build ID, release
+version, player ID or session ID.
+
 ### Publish matching Windows symbols from CI
 
 1. Build the release engine with its actual native extensions, architecture and compiler settings. When bundling with Bob, request `--with-symbols`. Retain the exact bundled executable and its matching `dmengine.pdb` as private CI artifacts. Exclude the PDB and symbol files from the game distribution.

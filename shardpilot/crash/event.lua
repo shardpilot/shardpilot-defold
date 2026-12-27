@@ -1539,6 +1539,11 @@ function M.prepare(client, event, trusted_frame_functions, options)
 	if withheld and not wire.anonymous_id and not wire.session_id then
 		wire.identity_withheld = withheld
 	end
+	-- Only capture_previous supplies the validated PDB ID and scrubbed version.
+	-- A manual report cannot supply a build hint through its app table.
+	if options.native_context and options.derived_build and wire.platform == "windows" then
+		wire.app.derived_build = options.derived_build
+	end
 	wire.component = wire.source
 	wire.source = nil
 	return wire
