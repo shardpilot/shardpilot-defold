@@ -250,6 +250,33 @@ function M.event_from_handle(crash_module, handle, captured)
 	}
 end
 
+-- Before the first snapshot the dump may identify only the engine. A
+-- reinstall on the same engine can change the executable, so keep this
+-- lookup hint separate from the captured identity and release fields.
+local function previous_build_hint(engine, handle, config, event)
+	if not config or not config.native_snapshot_enabled or not config.native_engine_debug_id then return end
+	local os_name = (event.os.name or ""):lower()
+	if os_name ~= "windows" and os_name ~= "win32" then return end
+	-- A partial snapshot or a marker for a different scope is not an empty one.
+	for i = 26, 31 do
+		local value = engine.get_user_field(handle, i)
+		if value ~= nil and value ~= "" then return end
+	end
+	local hash = read_sys_field(engine, handle, engine.SYSFIELD_ENGINE_HASH)
+	if not hash or #hash ~= 40 or not hash:match("^%x+$") or hash ~= engine_version_sha1() then return end
+	local exe
+	for _, module in ipairs(event.modules) do
+		if module.name:lower():match("%.exe$") then
+			if exe then return end
+			exe = module
+		end
+	end
+	if not exe or exe.debug_id ~= ENGINE_MODULE_NAME .. "-" .. hash then return end
+	local version = require("shardpilot.crash.sanitize").sanitize_version(config.app_version)
+	if version == "" or #version > 128 then version = nil end
+	return { debug_id = config.native_engine_debug_id, version = version }
+end
+
 -- Load a previous-session dump (if any) and convert it to a crash event,
 -- releasing the handle afterward. Returns the event table, or nil when there is
 -- no dump (or the runtime has no `crash` module / no usable dump). Never raises.
@@ -266,13 +293,18 @@ function M.load_previous_event(crash_module, config, scope)
 	end
 	local captured = native_context.read(crash_module, handle, config, scope)
 	local built_ok, event = pcall(M.event_from_handle, crash_module, handle, captured)
+	local hint
+	if built_ok and event and not captured then
+		local ok_hint, value = pcall(previous_build_hint, crash_module, handle, config, event)
+		if ok_hint then hint = value end
+	end
 	if type(crash_module.release) == "function" then
 		pcall(crash_module.release, handle)
 	end
 	if not built_ok then
 		return nil
 	end
-	return event, captured
+	return event, captured, hint
 end
 
 return M

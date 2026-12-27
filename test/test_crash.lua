@@ -5691,6 +5691,7 @@ local function test_native_capture_context()
 		local payload = json.decode(requests[1].body)
 		assert_equal(payload.modules[1].name, "Sample.exe")
 		assert_equal(payload.modules[1].debug_id, old_id:upper(), "the exact ID survives wire sanitization and restart")
+		assert_equal(payload.app.derived_build, nil, "a recorded build needs no estimate")
 		assert_equal(payload.exception.type, "native_crash")
 		assert_true(restarted:shutdown())
 		options.native_engine_debug_id = "not-a-pdb-id"
@@ -5698,6 +5699,44 @@ local function test_native_capture_context()
 		assert_equal(invalid, nil)
 		assert_equal(err, "invalid_native_engine_debug_id")
 	end
+	-- A Windows startup failure can precede the first native snapshot.
+	local old_info = sys.get_engine_info
+	local running = string.rep("a", 40)
+	local pdb = "112233445566778899aabbccddeeff001"
+	for _, scene in ipairs({"same", "different", "absent", "unreadable", "partial", "multiple", "other_os", "no_id"}) do
+		reset()
+		sys.get_engine_info = function() return { version_sha1 = running } end
+		local modules = {{name="Example.exe",address=0x1000}}
+		if scene == "multiple" then modules[2] = {name="Other.exe",address=0x3000} end
+		local hash = scene == "different" and string.rep("b", 40) or running
+		if scene == "absent" then hash = nil end
+		local module, _, saved = engine({handle=7,signum=0,engine_hash=hash,
+			os_name=scene=="other_os" and "Linux" or "Windows",modules=modules,backtrace={0x1010}})
+		module.write_dump()
+		if scene == "partial" then saved()[28] = "1.0" end
+		if scene == "unreadable" then module.get_user_field = function() error("no fields") end end
+		local options = config({native_snapshot_enabled=true,native_snapshot_scope="release",
+			app_version="1.2.3.4",app_build="build-9",platform="windows"})
+		if scene ~= "no_id" then options.native_engine_debug_id=pdb end
+		local next_client = assert(crash.new(options))
+		assert_true(next_client:capture_previous(module))
+		local event = json.decode(requests[1].body)
+		assert_equal(event.app.version,nil,scene)
+		assert_equal(event.app.build_id,nil,scene)
+		assert_equal(event.app.release_version,nil,scene)
+		assert_equal(event.anonymous_id,nil,scene)
+		assert_equal(event.session_id,nil,scene)
+		if scene=="same" then
+			local candidate=assert(event.app.derived_build,"missing probable build")
+			assert_equal(candidate.debug_id,pdb:upper())
+			assert_equal(candidate.version,"1.2.3.4")
+			assert_equal(event.modules[1].debug_id,"dmengine-"..running)
+		else
+			assert_equal(event.app.derived_build,nil,scene)
+		end
+		assert_true(next_client:shutdown())
+	end
+	sys.get_engine_info=old_info
 	-- Keep the captured v0.17.1 bytes with its frozen whole-second clock,
 	-- then check the new wire timestamp changes those four bytes only.
 	local current_iso = clock.iso_utc
