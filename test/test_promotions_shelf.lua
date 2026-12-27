@@ -58,7 +58,7 @@ local selector = { lineup = {
 } }
 function selector:promotion_lineup()
 	return { card("unavailable"), card("wrong", valid, 3), card("reject", valid),
-		card("first", valid, 2, clock.iso_utc((socket.now + 1) * 1000)), card("second", valid), card("overflow", valid) }
+		card("first", valid, 2, clock.utc_second((socket.now + 1) * 1000)), card("second", valid), card("overflow", valid) }
 end
 function selector:record(item, context)
 	if context.presentation_allowed and item.tag == snapshot.tag and item.scope == snapshot.scope then return item end

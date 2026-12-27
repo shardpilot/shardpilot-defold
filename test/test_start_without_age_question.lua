@@ -457,7 +457,7 @@ for _, refused in ipairs({ false, true }) do
 		device.answer()
 		game:flush(10)
 		for _, event in ipairs(device.delivered) do
-			same(clock.from_iso(event.event_ts) - clock.from_iso(declared), refused and 11000 or 10000, event.event_name)
+			same(clock.from_iso(event.event_ts) - clock.from_iso(declared), refused and 10001 or 10000, event.event_name)
 		end
 		same(#device.delivered, 2, refused and "the new session and its event" or "both events")
 	end)

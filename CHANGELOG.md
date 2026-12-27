@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Events, session boundaries, consent receipts and crash reports keep
+  milliseconds in their UTC timestamps. Events already queued by earlier
+  versions keep their original timestamps and IDs when delivered.
+
 ## v0.30.1
 
 ### Fixes

@@ -2680,8 +2680,8 @@ function Experiments:condemnation_covers_current_scope()
 end
 
 -- The armed condemnation's stamp, formatted for comparison against envelope
--- event_ts values (the clock's own second-granular ISO shape, so plain
--- string comparison is chronological). The spool filter partitions by it:
+-- event_ts values. Earlier whole-second stamps retain the same-second
+-- tie rule in the spool filter. The filter partitions by this stamp:
 -- the sentinel's authority is bounded by its stamp, so a fact minted
 -- strictly after it is post-sentinel state the condemnation never covered.
 -- Nil while nothing is armed.

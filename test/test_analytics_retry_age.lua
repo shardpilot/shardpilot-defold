@@ -83,6 +83,43 @@ local function restart()
 	storage.reset()
 	return assert(clients.new(config))
 end
+-- The recorded call time, including milliseconds, survives batching and a restart.
+do
+	local client = fresh()
+	now = 1700000000123
+	assert(client:track("first_step"))
+	now = now + 40
+	assert(client:track("second_step"))
+	assert(client:persist())
+	now = now + 5000
+	local loaded = restart()
+	loaded:flush()
+	local wire = table.concat(requests, "\n")
+	local first = assert(wire:find('"event_name":"first_step"', 1, true))
+	local second = assert(wire:find('"event_name":"second_step"', 1, true))
+	assert(first < second)
+	local function stamp(start)
+		return wire:match('"event_ts":"([^"]+)"', start)
+	end
+	eq(stamp(first), "2023-11-14T22:13:20.123Z", "first call on the wire")
+	eq(stamp(second), "2023-11-14T22:13:20.163Z", "second call on the wire")
+	eq(client.consent_decided_at, "2023-11-14T22:13:20.000Z", "decision at a whole second")
+end
+
+do
+	local clock = require "shardpilot.clock"
+	for _, ms in ipairs({0, 1, 99, 999, 1000, 1709251199999, 1709251200000}) do
+		eq(clock.from_iso(clock.iso_utc(ms)), ms, "timestamp round trip")
+	end
+	local legacy = "2024-02-29T23:59:59Z"
+	eq(clock.from_iso(legacy), 1709251199000, "whole-second record")
+	eq(clock.order_key(legacy), clock.iso_utc(1709251199000), "equal instants")
+	assert(clock.order_key(legacy) < clock.iso_utc(1709251199001))
+	for _, tail in ipairs({".Z", ".1Z", ".12Z", ".1234Z", ".abcZ"}) do
+		eq(clock.from_iso(legacy:sub(1, -2) .. tail), nil, "unsupported timestamp")
+	end
+end
+
 local function restart_case(minutes, attempt, eligible)
 	local client = fresh()
 	assert(client:track("retry_subject", { nested = { text = "tab\tline\n" }, number = 9007199254740991 }))

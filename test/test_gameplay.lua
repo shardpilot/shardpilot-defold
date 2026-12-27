@@ -1209,7 +1209,7 @@ do
 		fill(c)
 		local _, p_err = gp:start_progression("match", "arena")
 		assert(p_err == "queue_full")
-		local expected = socket.now + (case == "declaration" and 1 or 0)
+		local expected = socket.now + (case == "declaration" and 0.001 or 0)
 		if case == "an_event_went_ahead" then
 			socket.now = socket.now + 10
 			assert(c:flush(10) and c:track("ahead"))
@@ -2478,7 +2478,7 @@ do
 		end
 		http.request = saved_http
 		local sum = find(sent, "economy_tx")
-		assert(sum and sum.event_ts == iso((declared + 1) * 1000), case .. ": " .. tostring(sum and sum.event_ts) .. ", declared at " .. iso(declared * 1000))
+		assert(sum and sum.event_ts == iso(declared * 1000 + 1), case .. ": " .. tostring(sum and sum.event_ts) .. ", declared at " .. iso(declared * 1000))
 		c:shutdown()
 	end
 

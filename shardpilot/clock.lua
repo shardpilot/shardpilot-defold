@@ -55,20 +55,41 @@ function M.server_ms(ms)
 	return ms + (offset_ms or 0)
 end
 
+-- Promotion windows use a fixed, whole-second UTC format.
+function M.utc_second(ms)
+	return os.date("!%Y-%m-%dT%H:%M:%SZ", math.floor(ms / 1000))
+end
+
+-- Events often share a second. Cache just its UTC prefix, never the clock.
+local last_second, prefix
 function M.iso_utc(ms)
-	local seconds = math.floor((ms or M.unix_ms()) / 1000)
-	return os.date("!%Y-%m-%dT%H:%M:%SZ", seconds)
+	ms = math.floor(ms or M.unix_ms())
+	local seconds = math.floor(ms / 1000)
+	if seconds ~= last_second then
+		prefix = os.date("!%Y-%m-%dT%H:%M:%S", seconds)
+		last_second = seconds
+	end
+	return string.format("%s.%03dZ", prefix, ms % 1000)
+end
+
+-- Compare old whole-second decisions with new stamps without rewriting a receipt.
+function M.order_key(stamp)
+	if #stamp == 20 and stamp:sub(-1) == "Z" then
+		return stamp:sub(1, -2) .. ".000Z"
+	end
+	return stamp
 end
 
 -- The time a stamp of iso_utc names, or nil.
 function M.from_iso(value)
-	local y, m, d, h, min, s = tostring(value):match("^(%d%d%d%d)%-(%d%d)%-(%d%d)T(%d%d):(%d%d):(%d%d)Z$")
+	local stamp = M.order_key(tostring(value))
+	local y, m, d, h, min, s, ms = stamp:match("^(%d%d%d%d)%-(%d%d)%-(%d%d)T(%d%d):(%d%d):(%d%d)%.(%d%d%d)Z$")
 	if not y then return nil end
 	y, m = tonumber(y), tonumber(m)
 	if m < 3 then y, m = y - 1, m + 12 end
 	local days = 365 * y + math.floor(y / 4) - math.floor(y / 100) + math.floor(y / 400)
 		+ math.floor((153 * (m - 3) + 2) / 5) + d - 719469
-	return (days * 86400 + h * 3600 + min * 60 + s) * 1000
+	return (days * 86400 + h * 3600 + min * 60 + s) * 1000 + tonumber(ms)
 end
 
 return M
