@@ -160,19 +160,14 @@ end
 -- Storage defines the shared bound for this acceptance gate and receipt writes.
 local max_identifier_bytes = storage.max_identifier_bytes
 
--- Lexicographic ordering over a decision's (stamp, seq) pair. clock.iso_utc
--- is SECOND-precision, so two decisions in one second share a stamp; the
--- monotonic per-install decision seq breaks the tie — a same-second
--- grant→denial whose record AND marker writes both failed still imposes
--- fail-closed from its retained receipt, while a legit same-second re-grant
--- (higher seq on the record) stays in charge. Legacy sides carry seq 0 (the
--- sanitizer backfill), preserving the pre-seq strict-stamp behavior for
--- legacy data. A nil base stamp (legacy record) cannot prove it postdates
--- anything and fails closed to the challenger.
+-- Order decisions by UTC time, then by the per-install sequence on a tie.
+-- A restored whole-second stamp compares as the start of that second.
+-- Legacy sides without a sequence use zero. A missing base proves no order.
 local function decision_pair_newer(stamp, seq, base_stamp, base_seq)
 	if base_stamp == nil then
 		return true
 	end
+	stamp, base_stamp = clock.order_key(stamp), clock.order_key(base_stamp)
 	if stamp ~= base_stamp then
 		return stamp > base_stamp
 	end
@@ -225,7 +220,7 @@ local function supersession_newer(at, seq, base_at, base_seq)
 	if a ~= b then
 		return a > b
 	end
-	return at > base_at
+	return clock.order_key(at) > clock.order_key(base_at)
 end
 
 local function supersession_pair(at, by, seq)
@@ -890,9 +885,7 @@ local function construct(config, normalized)
 	-- The (stamp, seq) pair of the decision the restored state came from
 	-- (persisted by persist_identity since the denial-marker fix; legacy
 	-- records carry neither — seq reads 0). The belt below compares retained
-	-- denial receipts against the PAIR: clock.iso_utc is second-precision,
-	-- so the monotonic per-install decision seq is what breaks a
-	-- same-second stamp tie (Godot parity).
+	-- denial receipts against the pair, including earlier whole-second records.
 	local consent_decided_at = nil
 	local consent_decision_seq = 0
 	if consent_state ~= "unknown" and type(stored.consent_decided_at) == "string"
@@ -1533,7 +1526,7 @@ local function construct(config, normalized)
 	-- retained and delivers under its own rules. The strictness keeps a
 	-- genuinely newer grant in charge — a same-pair or older denial receipt
 	-- (a deny-then-grant whose denial receipt is still undelivered) never
-	-- flips it; the seq half is what breaks a same-second stamp tie (see
+	-- flips it; the seq half is what breaks a timestamp tie (see
 	-- decision_pair_newer). A granted record without a provable decision
 	-- stamp fails closed to the denial. Receipt scope still has to match.
 	-- The belt runs against the RESTORED record even when an unreadable-
@@ -1979,16 +1972,8 @@ local function construct(config, normalized)
 				local name = env.event_name
 				local is_fact = name == "experiment_exposure"
 					or name == "experiment_outcome"
-				-- The boundary is biased to SURVIVE: envelope timestamps
-				-- are second-granular while the marker stamp is
-				-- milliseconds, so a fact captured in the SAME UTC second
-				-- as the sentinel compares EQUAL — dropping it would eat a
-				-- legitimate post-sentinel fact. Equal-or-after survives;
-				-- the residual is the mirror-image ≤1s window in which a
-				-- pre-sentinel fact shares the sentinel's second and
-				-- escapes the drop — accepted and documented (the fact was
-				-- real treatment reporting; the deterministic id keeps it
-				-- collapsible server-side).
+				-- Equality survives. A legacy stamp's final Z sorts after the
+				-- decimal point, preserving that rule for its entire second.
 				if is_fact and not (stamp_iso ~= nil
 					and type(env.event_ts) == "string"
 					and env.event_ts >= stamp_iso) then
@@ -2198,7 +2183,7 @@ function Client:persist_identity()
 		-- The decision's own (stamp, seq) pair rides the record so a later
 		-- granted restore can be cross-checked against strictly-newer
 		-- retained denial receipts (the boot belt); the seq breaks
-		-- same-second stamp ties. Absent for legacy records — the belt then
+		-- timestamp ties. Absent for legacy records — the belt then
 		-- fails closed to a retained denial.
 		if type(decided_at) == "string" then
 			record.consent_decided_at = decided_at
@@ -3067,14 +3052,12 @@ function Client:set_consent(decision, notice)
 	end
 	-- One decision, one (stamp, seq) pair: the identity record persists it
 	-- (the boot belt's comparison base), the receipt below re-uses it, and
-	-- a denied-state write-ahead marker carries it. The stamp is
-	-- second-precision; the monotonic seq — minted strictly above the boot
-	-- floor and every seq this session already minted — is what orders two
-	-- decisions that share a second (Godot parity).
+	-- a denied-state write-ahead marker carries it. The decision sequence
+	-- breaks ties in restored records, including whole-second stamps.
 	-- It is also later than every decision before it, whatever the device clock
 	-- says: the service and the next launch keep the later of two decisions, so
 	-- with a clock that was set back the player's new answer would lose.
-	self.consent_ms_floor = math.max(clock.unix_ms(), (self.consent_ms_floor or 0) + 1000)
+	self.consent_ms_floor = math.max(clock.unix_ms(), (self.consent_ms_floor or 0) + 1)
 	self.consent_decided_at = clock.iso_utc(self.consent_ms_floor)
 	self.consent_decision_seq = math.max(self.consent_seq_floor or 0,
 		self.consent_decision_seq or 0) + 1
@@ -3105,12 +3088,7 @@ function Client:set_consent(decision, notice)
 		-- entirely made of.
 		self.consent_superseded_unreadable_at = self.consent_decided_at
 		self.consent_superseded_unreadable_by = "decision"
-		-- THE SEQ IS NOT A THIRD FACT; it is how the ONE fact is ordered.
-		-- `clock.iso_utc()` is second-precision, so two supersessions inside one
-		-- second compare EQUAL and a strict `>` let a stale sibling save its
-		-- older witness over the newer one -- and a backward clock adjustment
-		-- did the same across seconds. The decision pair is what this codebase
-		-- already orders consent by; provenance rides the same pair.
+		-- Keep the sequence with its timestamp across ties and clock changes.
 		self.consent_superseded_unreadable_seq = self.consent_decision_seq
 	end
 	-- An explicit decision ENDS any unreadable-evidence imposition: from here
@@ -5664,7 +5642,7 @@ function Client:denial_receipt_retained_durably()
 				or decision_pair_newer(receipt.decided_at,
 					receipt.decision_seq, self.consent_decided_at,
 					self.consent_decision_seq)
-				or (receipt.decided_at == self.consent_decided_at
+				or (clock.order_key(receipt.decided_at) == clock.order_key(self.consent_decided_at)
 					and (receipt.decision_seq or 0)
 						== (self.consent_decision_seq or 0))) then
 			return true
@@ -8117,7 +8095,7 @@ function Client:shutdown()
 			self.consent_denial_marker_pending = false
 		elseif self.consent_denial_marker_pending
 			-- The decision's full pair rides every marker write (a seq-less
-			-- marker would lose the same-second tie-break at the next boot's
+			-- marker would lose the timestamp tie-break at the next boot's
 			-- stale-marker comparison), and so does the supersession pair --
 			-- both through the one builder, so a fifth writer cannot omit
 			-- either by being written somewhere else.

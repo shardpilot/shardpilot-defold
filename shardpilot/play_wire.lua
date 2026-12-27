@@ -141,7 +141,7 @@ function M.signal(actor, r)
 	local body = '{"actor_identifier":' .. json.encode(actor)
 	if r.version ~= "" then body = body .. ',"app_version":' .. json.encode(r.version) end
 	if r.build ~= "" then body = body .. ',"app_build":' .. json.encode(r.build) end
-	local stamp = clock.iso_utc(r.at):sub(1, -2) .. string.format(".%03dZ", r.at % 1000)
+	local stamp = clock.iso_utc(r.at)
 	return body .. ',"first_open_id":' .. json.encode(r.first) .. ',"first_open_at":' .. json.encode(stamp)
 		.. ',"grant":' .. r.witness .. ',"play":' .. r.play .. "}"
 end

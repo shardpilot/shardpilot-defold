@@ -5698,16 +5698,24 @@ local function test_native_capture_context()
 		assert_equal(invalid, nil)
 		assert_equal(err, "invalid_native_engine_debug_id")
 	end
-	-- Captured from the unmodified v0.17.1 client, with only clock/id frozen.
-	for _, options in ipairs({{}, {native_snapshot_enabled=false}}) do
+	-- Keep the captured v0.17.1 bytes with its frozen whole-second clock,
+	-- then check the new wire timestamp changes those four bytes only.
+	local current_iso = clock.iso_utc
+	local function check_default(options, expected)
 		reset()
 		local module, writes = engine()
 		local client, err = crash.new(config(options))
 		assert_true(client, "native context flag-off control: " .. tostring(err))
 		assert_true(client:capture_previous(module))
-		assert_equal(requests[1].body, golden, "flag-off native payload must stay byte-identical")
+		assert_equal(requests[1].body, expected, "flag-off native payload must stay byte-identical")
 		assert_equal(writes(), 0, "flag off never touches engine user fields")
 		client:shutdown()
+	end
+	for _, options in ipairs({{}, {native_snapshot_enabled=false}}) do
+		clock.iso_utc = function() return "2023-11-14T22:13:20Z" end
+		check_default(options, golden)
+		clock.iso_utc = current_iso
+		check_default(options, (golden:gsub("22:13:20Z", "22:13:20.000Z")))
 	end
 	local granted = {consent="granted", anonymous_id="018d5f6a-7b8c-7abc-8123-123456789abc", session_id="018d5f6a-7b8c-7abc-8123-223456789abc"}
 	for _, scene in ipairs({"granted", "denied", "unknown", "cleared", "scope", "app", "disabled", "shutdown", "invalid", "interrupted", "malformed", "oversize_build"}) do

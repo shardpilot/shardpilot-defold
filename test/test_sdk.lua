@@ -4672,8 +4672,7 @@ local function test_newer_denial_receipt_blocks_granted_restore()
 	storage.reset()
 end
 
--- Godot parity (tie-break): clock.iso_utc is SECOND-precision,
--- so a grant→denial inside one second used to leave the belt's
+-- A whole-second stamp from a previous version can leave the belt's
 -- strictly-newer stamp comparison unable to break the tie when the denial's
 -- marker AND record writes both failed — relaunch restored the stale grant
 -- over the denial's only durable evidence, its retained receipt. The
@@ -9276,7 +9275,7 @@ local tests = {
 			ends = ends + 1
 			assert_equal(event.session_id, original)
 			assert_equal(event.props.reason, "idle_timeout")
-			assert_equal(event.event_ts, os.date("!%Y-%m-%dT%H:%M:%SZ", math.floor(started + 1800)))
+			assert_equal(require("shardpilot.clock").from_iso(event.event_ts), math.floor(started * 1000) + 1800000)
 		end
 	end
 	assert_equal(ends, 1)
@@ -9414,7 +9413,7 @@ local tests = {
 	assert_equal(#ends, 1, "one end")
 	assert_equal(ends[1].session_id, a, "of the paused session")
 	assert_equal(ends[1].props.reason, "idle_timeout")
-	assert_equal(ends[1].event_ts, os.date("!%Y-%m-%dT%H:%M:%SZ", math.floor((paused_ms + 30000) / 1000)),
+	assert_equal(require("shardpilot.clock").from_iso(ends[1].event_ts), paused_ms + 30000,
 		"stamped at the pause plus the timeout, not at the resume")
 	local starts = named(client, "app.session_started")
 	assert_equal(#starts, 2, "and the next session started")
@@ -9676,9 +9675,6 @@ local tests = {
 		end
 		return out
 	end
-	local function iso(seconds)
-		return os.date("!%Y-%m-%dT%H:%M:%SZ", math.floor(seconds))
-	end
 	window = W
 	local paths = {
 		{ "the rotation's replacement", function(client)
@@ -9713,7 +9709,7 @@ local tests = {
 		path[2](client)
 		local b = client.session_id
 		assert_true(b ~= nil, path[1] .. ": a session is open in the background")
-		local opened_at = client.paused.wall_ms / 1000
+		local opened_at = client.paused.wall_ms
 		local ends_before = #named(client, "app.session_ended")
 		socket.now = socket.now + 40                        -- still in the background
 		assert_true(client:on_window_event(W.WINDOW_EVENT_FOCUS_GAINED))
@@ -9722,7 +9718,7 @@ local tests = {
 		local last = ends[#ends]
 		assert_equal(last.session_id, b, path[1] .. ": it is that session that ends")
 		assert_equal(last.props.reason, "idle_timeout", path[1])
-		assert_equal(last.event_ts, iso(opened_at + 30),
+		assert_equal(require("shardpilot.clock").from_iso(last.event_ts), opened_at + 30000,
 			path[1] .. ": at its own boundary, 30 s after it opened")
 		assert_equal(client:get_session_id(), nil, path[1] .. ": the next start is owed")
 		assert_true(client.paused == nil, path[1] .. ": the old pause is cleared")
@@ -12380,9 +12376,9 @@ end)()
 		"nor rewind its stamp")
 	srestore(); storage.reset()
 
-	-- J. SAME-SECOND ORDERING. `clock.iso_utc()` is SECOND-precision, so a
-	--    strict timestamp comparison cannot tell two supersessions inside one
-	--    second apart. The distinguishing shape is NOT a sibling holding nil --
+	-- J. SAME-SECOND ORDERING. Freeze the old wire stamp to make two
+	--    supersessions compare equal by timestamp. The distinguishing
+	--    shape is NOT a sibling holding nil --
 	--    a strict `>` merges that correctly too, which is why an earlier version
 	--    of this case could not kill the mutant. It is a sibling holding the
 	--    FIRST supersession while the record has moved to the SECOND, same
@@ -13613,7 +13609,7 @@ print("shardpilot defold lua tests passed")
 				assert_true(client:flush())
 			end
 			local event = one_end("idle_timeout", original)
-			assert_equal(event.event_ts, os.date("!%Y-%m-%dT%H:%M:%SZ", math.floor((pause_ms + 30000) / 1000)))
+			assert_equal(require("shardpilot.clock").from_iso(event.event_ts), pause_ms + 30000)
 		end
 		for _, status in ipairs({ "unknown", "denied", "denied_forced_minor" }) do
 			local consent = status
@@ -15815,7 +15811,7 @@ end)()
 						assert_equal(#wire, 4); assert_equal(wire[2].event_name, "synthetic-last-activity")
 						assert_equal(wire[3].event_name, "app.session_ended"); assert_equal(wire[3].session_id, old_id)
 						assert_true(wire[3].event_ts >= wire[2].event_ts, "replacement end must not predate old activity")
-						assert_equal(wire[3].event_ts, os.date("!%Y-%m-%dT%H:%M:%SZ", 1700000060 + math.max(0, timing.delta)))
+						assert_equal(wire[3].event_ts, os.date("!%Y-%m-%dT%H:%M:%S.000Z", 1700000060 + math.max(0, timing.delta)))
 						assert_equal(wire[4].event_name, "app.session_started"); assert_equal(wire[4].event_ts, wire[3].event_ts)
 						assert_equal(wire[3].session_sequence, 3); assert_equal(wire[4].session_sequence, 1)
 						if timing.again then
@@ -18444,9 +18440,10 @@ end)()
 		local declared, times = json_decode(requests[1].body).decided_at, {}
 		for _, event in ipairs(json_decode(requests[2].body).events) do
 			assert_true(event.event_ts > declared, event.event_name .. " at " .. event.event_ts)
-			times[#times + 1] = event.event_ts:sub(-4)
+			times[#times + 1] = event.event_ts:sub(-8)
 		end
-		assert_equal(declared:sub(-4), ":00Z"); assert_equal(table.concat(times, " "), ":01Z :01Z :01Z :03Z :01Z")
+		assert_equal(declared:sub(-8), ":00.400Z")
+		assert_equal(table.concat(times, " "), ":00.401Z :00.401Z :01.200Z :03.900Z :00.401Z")
 	end)
 	-- One launch of a player whose device clock is wrong: the policy answer, the
 	-- receipt, the token and the first event. v0.22.2 to v0.25.0 refuse the
@@ -19649,7 +19646,8 @@ do
 	assert_true(not actions:report_promotion_closed(handle))
 	assert_true(not actions:open_promotion_store(handle, context))
 	socket.now, delay = 1795185600, true
-	local shown_at = os.date("!%Y-%m-%dT%H:%M:%SZ", socket.now)
+	-- The test clock advances by 100 ms on the first read, before the delayed lookup.
+	local shown_at = os.date("!%Y-%m-%dT%H:%M:%S.100Z", socket.now)
 	assert_true(actions:report_promotion_shown(handle, context))
 	delay = false
 	assert_true(not actions:report_promotion_shown(handle, context))

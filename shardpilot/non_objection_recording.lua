@@ -58,9 +58,8 @@ function M.releases(client, mark)
 end
 
 -- When an event of this player happened, as the service is told. It takes an
--- event only when its time is later than the declaration, and both travel in
--- whole seconds. So the events of the declaration's own second, and those of a
--- clock that was set back behind it, carry the second after it.
+-- event only when its time is later than the declaration. An event in the same
+-- millisecond, or after a clock rollback, carries the next millisecond.
 function M.event_ms(client, ms)
 	local admission = client.non_objection_admission
 	return admission and math.max(ms, admission.from_ms) or ms
@@ -179,7 +178,7 @@ local function admit(client, operation)
 		admission.mark = mark_of(client, operation.snapshot)
 		-- The service keeps a recorded declaration, so an earlier launch's answer counts. This launch's receipt still goes out.
 		admission.acknowledged = storage.load_non_objection(client.config) == admission.mark
-		admission.from_ms = (clock.from_iso(operation.decided_at) or 0) + 1000
+		admission.from_ms = (clock.from_iso(operation.decided_at) or 0) + 1
 		client.non_objection_admission = admission
 	end
 	client:release_saved_events()

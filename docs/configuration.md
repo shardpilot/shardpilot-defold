@@ -909,6 +909,19 @@ exported default revision: constructors reject that key with
 `shardpilot.supports("schema_revision_declaration")` returns `false`.
 This does not change the `schema_version` carried by each event envelope.
 
+## Timestamp precision
+
+The SDK writes UTC timestamps with three fractional digits. For example,
+two calls 40 milliseconds apart can produce `2026-12-27T12:00:00.123Z` and
+`2026-12-27T12:00:00.163Z`. Use an RFC 3339 parser that accepts both these
+values and the whole-second timestamps saved by earlier versions. The SDK
+keeps queued event IDs and timestamps when sending them after an upgrade.
+
+The clock uses `socket.gettime()` when available. With only `os.time()`, the
+fraction is normally `.000`. The SDK still orders decisions and keeps an
+event strictly later than its required declaration, advancing the timestamp
+by one millisecond when necessary. Session sequence numbers still break ties.
+
 ## Offline event spool
 
 Delivery is bounded by seven days from local event intake. The limit is not
