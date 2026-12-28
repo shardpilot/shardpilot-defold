@@ -2,9 +2,16 @@
 
 ## Unreleased
 
-- Session starts distinguish disabled crash reporting from a verified
-  connection or a permanent refusal. The asynchronous check sends no crash
-  report and can reuse a result for seven days.
+## v0.30.4
+
+### New for your game
+
+- Session starts now include `props.crash_reporting` when the SDK knows
+  whether crash reports can arrive. Initialize the crash singleton before
+  analytics sessions. Disabled reporting yields `off`, confirmed delivery
+  yields `on`, and a permanent refusal yields `failed`. The first session
+  can omit the field while the asynchronous check is pending. Results last
+  up to seven days. See [reporting status](docs/crash.md#reporting-status).
 
 ## v0.30.3
 
