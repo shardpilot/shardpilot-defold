@@ -7,6 +7,7 @@ local breadcrumbs = require "shardpilot.crash.breadcrumbs"
 local event_mod = require "shardpilot.crash.event"
 local sanitize = require "shardpilot.crash.sanitize"
 local transport = require "shardpilot.crash.transport"
+local readiness = require "shardpilot.crash.readiness"
 local dump = require "shardpilot.crash.dump"
 local storage = require "shardpilot.storage"
 local platform = require "shardpilot.platform"
@@ -1216,8 +1217,10 @@ function Client:dispatch_pending(entry, on_settled)
 		end
 	end
 
+	local state = self.readiness
 	local function handle(ok, transport_err, unauthorized, retryable, response, retry_after)
 		settle()
+		if response and not retryable then readiness.observe(self, state, response.status or 0) end
 		if ok then
 			if not self:record_accepted_response(response) then
 				self.stats.accepted = self.stats.accepted + 1

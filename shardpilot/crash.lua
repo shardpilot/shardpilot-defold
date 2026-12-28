@@ -8,6 +8,7 @@
 -- analytics event. A fatal report is ALWAYS sent (never sampled).
 local facade = require "shardpilot.internal.facade"
 local client_mod = require "shardpilot.crash.client"
+local readiness = require "shardpilot.crash.readiness"
 
 local M = {}
 local default_client = nil
@@ -38,6 +39,7 @@ function M.init(config)
 		return false, err
 	end
 	default_client = client
+	readiness.start(client)
 	-- boot auto-capture (ON by default; disable with
 	-- `previous_crash_capture_enabled = false`): forward the previous session's
 	-- native crash dump — and run the serial resend pass over any pending
@@ -76,7 +78,11 @@ end
 -- (false, "crash_disabled") and no pending sidecar entry is written. See
 -- docs/crash.md.
 function M.set_enabled(enabled)
-	return with_default("set_enabled", enabled)
+	local client = default()
+	local was = client and client.enabled
+	local ok, err = with_default("set_enabled", enabled)
+	if client and was ~= client.enabled then readiness.start(client) end
+	return ok, err
 end
 
 function M.set_native_context(context)
@@ -134,6 +140,7 @@ function M.shutdown()
 	local ok, err = client:shutdown()
 	if ok then
 		default_client = nil
+		readiness.start(nil)
 	end
 	return ok, err
 end

@@ -1,4 +1,5 @@
 local envelope = require "shardpilot.envelope"
+local crash_readiness = require "shardpilot.crash.readiness"
 local analytics_retry = require "shardpilot.analytics_retry"
 local envelope_platform = require "shardpilot.envelope_platform"
 local clock = require "shardpilot.clock"
@@ -4053,6 +4054,10 @@ function Client:enqueue_event(event_name, props, context, fact, host_event, opti
 	local props_snapshot, props_err = copy_table(props, "invalid_props")
 	if props_err then
 		return self:_record_refusal(props_err, fact)
+	end
+	if event_name == "app.session_started" then
+		props_snapshot = props_snapshot or {}
+		props_snapshot.crash_reporting = crash_readiness.status(self.config.app_id)
 	end
 	local context_snapshot, context_err = copy_table(context, "invalid_context")
 	if context_err then

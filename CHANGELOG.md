@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Session starts distinguish disabled crash reporting from a verified
+  connection or a permanent refusal. The asynchronous check sends no crash
+  report and can reuse a result for seven days.
+
 ## v0.30.3
 
 ### Fixes

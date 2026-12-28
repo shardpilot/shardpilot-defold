@@ -119,6 +119,10 @@ but cannot recover an unsent event after process termination.
 
 ### Session activity
 
+If you use the [crash module](crash.md#reporting-status), initialize its
+singleton before the first session. The SDK owns `props.crash_reporting`
+on `app.session_started`. It never waits for the network to open a session.
+
 Call `update(dt)` each frame and forward window events through `on_window_event`.
 The first admitted event of each client session triggers a send on the next
 update without waiting for the flush interval. Later events use normal batching.
