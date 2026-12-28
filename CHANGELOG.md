@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-## v0.30.4
+## v0.30.5
 
 ### New for your game
 
@@ -16,6 +16,11 @@
 ### Before updating
 
 Device non-objection recording requires server-side enablement.
+
+## v0.30.4
+
+Published by mistake without changes. The archive contains v0.30.3.
+Use v0.30.5 for crash reporting status.
 
 ## v0.30.3
 

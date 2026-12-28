@@ -1,7 +1,7 @@
 # Release
 
 Each SDK version is published as the matching Git tag and GitHub Release. The in-tree version sets the intended tag and release
-(currently `v0.30.4` for both). The owner publishes them after the release checks. This is an early alpha
+(currently `v0.30.5` for both). The owner publishes them after the release checks. This is an early alpha
 pre-release: the API is unstable and may change before v1.
 
 **Tag lag is normal, and the version above leads the tag.** In-tree version
@@ -36,7 +36,7 @@ cd /tmp/tagcheck && ./scripts/check_public_surface.sh   # must exit 0
 This is a procedure, not a gate, and it is written down here because that is
 the honest description of it — the run before the push is the whole control.
 
-## v0.30.4 release notes
+## v0.30.5 release notes
 
 Verify a first session while the readiness check is pending, then a later
 session after a successful reply. Confirm the existing opt-out prevents
@@ -44,6 +44,11 @@ the check and that the first event stays unchanged. No crash report is
 needed. See [reporting status](crash.md#reporting-status).
 
 Device non-objection recording requires server-side enablement.
+
+## v0.30.4 release notes
+
+Published by mistake without changes. The archive contains v0.30.3.
+Use v0.30.5 for crash reporting status.
 
 ## v0.30.3 release notes
 
