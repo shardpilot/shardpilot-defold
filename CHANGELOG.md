@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## v0.30.3
+
+### Fixes
+
 - A Windows crash before the first snapshot may include a probable symbol
   lookup ID and version when the dump and the next launch share an engine
   hash. The actual release fields remain empty.
