@@ -43,6 +43,8 @@ session after a successful reply. Confirm the existing opt-out prevents
 the check and that the first event stays unchanged. No crash report is
 needed. See [reporting status](crash.md#reporting-status).
 
+Device non-objection recording requires server-side enablement.
+
 ## v0.30.3 release notes
 
 For a Windows game with native snapshots enabled and a configured PDB ID,

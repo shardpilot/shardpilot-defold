@@ -13,6 +13,10 @@
   can omit the field while the asynchronous check is pending. Results last
   up to seven days. See [reporting status](docs/crash.md#reporting-status).
 
+### Before updating
+
+Device non-objection recording requires server-side enablement.
+
 ## v0.30.3
 
 ### Fixes
