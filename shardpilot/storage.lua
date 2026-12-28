@@ -642,6 +642,22 @@ end
 -- crash client must fail CLOSED — so unlike the other loaders, this one
 -- reports the failure instead of swallowing it into "absent".
 
+-- A missing or unreadable connectivity result is unknown, never consent.
+local ready_memory = {}
+function M.load_readiness(scope)
+	local ns = namespace(scope) .. ".crash-ready"
+	local path = save_path(ns, "ready")
+	if not path then return clone(ready_memory[ns]) end
+	local ok, value = pcall(sys.load, path)
+	if ok and type(value) == "table" then return value end
+end
+
+function M.save_readiness(scope, record)
+	local ns = namespace(scope) .. ".crash-ready"
+	local path = save_path(ns, "ready")
+	if path then pcall(sys.save, path, record) else ready_memory[ns] = clone(record) end
+end
+
 local crash_settings_memory = {}
 
 local function crash_settings_namespace(scope)

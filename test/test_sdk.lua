@@ -13704,22 +13704,27 @@ end)()
 				if shape == "nonempty" then props = { entry_point = "synthetic_start" } end
 				assert_true(client:session_start(props))
 				assert_true(client:screen_view("synthetic_screen", { enabled = false, samples = { 1, 2 } }))
+				assert_true(client:track("properties_sample", props))
 				if path == "spool" then
 					assert_true(client:persist())
 					client = assert(sdk.restart(client, options))
-					assert_equal(#client.spool_record, 2, "both envelopes survived persistence")
+					assert_equal(#client.spool_record, 3, "all envelopes survived persistence")
 				end
 				client:flush()
 				assert_true(captured ~= nil, "the actual SDK dispatched the batch")
 				assert_equal(status, 202, "mixed batch wire shape is accepted")
-				assert_equal(accepted, 2, "the empty-props event and its neighbor are accepted")
+				assert_equal(accepted, 3, "the empty-props event and its neighbors are accepted")
 				local events = json.decode(captured).events
 				assert_equal(events[1].event_name, "app.session_started")
+				assert_equal(events[1].props.crash_reporting, "off")
 				assert_equal(events[2].event_name, "app.screen_view")
+				assert_equal(events[3].event_name, "properties_sample")
 				if shape == "nonempty" then
+					assert_equal(events[3].props.entry_point, "synthetic_start")
+					assert_equal(events[3].props.crash_reporting, nil)
 					assert_equal(events[1].props.entry_point, "synthetic_start", "a map is not an empty array")
 				else
-					assert_equal(events[1].props, nil, "empty properties are omitted")
+					assert_equal(events[3].props, nil, "empty properties are omitted")
 				end
 				assert_equal(events[2].props.screen_name, "synthetic_screen")
 				assert_equal(events[2].props.enabled, false)

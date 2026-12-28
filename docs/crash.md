@@ -92,6 +92,27 @@ remains supported, but its wire key is `component`.
 Pending reports replay their exact encoded body. The stored component, nested
 keys and crash ID remain unchanged.
 
+## Reporting status
+
+Initialize the crash singleton for the same app before starting analytics
+sessions. A session records `props.crash_reporting` as `off` when the singleton
+is absent, disabled or for another app. If your policy disables crash
+reporting, leave the singleton uninitialized or disable it before the next
+engine tick. Separate instances created with `crash.new` do not set this field.
+
+When enabled, the singleton schedules an asynchronous
+`GET /api/v1/crashes/ready?app_key=…` with the crash bearer on the next
+engine tick. It sends no report or player identifier. A 204 response or a
+successful upload sets `on`. A permanent refusal of the app, address or key
+sets `failed`. An offline device, timeout or temporary server error leaves
+the result unknown until a later launch or a conclusive upload.
+A session that starts while the result is unknown omits the field.
+An answer never rewrites an earlier session.
+
+A result lasts seven days for the same app, endpoint, crash key and app
+version. The cache stores a digest of the configuration, the result and
+the check time. It contains no bearer or player data.
+
 ## Manual emit
 
 Build an event table and emit it. `emit` is subject to sampling; `emit_fatal` is
