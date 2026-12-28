@@ -18,6 +18,9 @@ Use this archive after publication. Before a tag is available, copy
 the `shardpilot/` folder from this source tree into your project instead.
 Use only one installation method.
 
+An AI coding tool can connect your game for you: point it at
+[`.claude/skills/connect-a-game/SKILL.md`](.claude/skills/connect-a-game/SKILL.md).
+
 ## Send your first event
 
 Choose a test app and environment. Copy the publishable SDK key and the
@@ -113,6 +116,8 @@ msg.post(url, "analytics_choice", { allowed = allowed })
 Only a grant starts a session. The SDK reports `app.session_started` for
 you. For mobile delivery, forward window events from your existing listener
 to `shardpilot.on_window_event(event)`. See [session handling](docs/sdk-reference.md#offline-durability-event-spool).
+In some places a game may start without asking the player's age: see
+[Start without the age question](docs/sdk-reference.md#start-without-the-age-question).
 
 ## Screens, features, tutorials, and optional Gameplay Layer
 
