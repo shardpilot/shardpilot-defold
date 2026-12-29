@@ -150,7 +150,10 @@ API audit; later native SDK use needs its own accurate reasons under Apple's
 
 The SDK's [platform](../shardpilot/platform.lua) and
 [experiment-transport](../shardpilot/experiment_http.lua) probes request
-`sys.get_sys_info({ ignore_secure = true })` and consume the platform name.
+`sys.get_sys_info({ ignore_secure = true })`. The platform probe reads the
+platform name, and on admitted `app.session_started` events when
+`device_details_enabled` is true it also reads the normalized OS version and
+mobile device model (`system_version`, `manufacturer`, `device_model`).
 In the pinned [Defold 1.13.0 implementation](https://github.com/defold/defold/blob/f735c12192bf95684e6ae1ae27c400b8170fc6d8/engine/script/src/script_sys.cpp#L798),
 this option skips the secure-information branch. The iOS
 [`GetSecureInfo` implementation](https://github.com/defold/defold/blob/f735c12192bf95684e6ae1ae27c400b8170fc6d8/engine/dlib/src/dlib/sys_apple.mm#L315)

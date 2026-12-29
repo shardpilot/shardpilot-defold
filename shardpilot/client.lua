@@ -537,6 +537,7 @@ local config_keys = {
 	batch_size = true,
 	buffer_size = true,
 	consent_kind_emission_enabled = true,
+	device_details_enabled = true,
 	diagnostics = true,
 	environment_key = true,
 	experiments_enabled = true,
@@ -778,6 +779,10 @@ local function validate_config(config, diagnostics)
 		and type(config.request_compression_enabled) ~= "boolean" then
 		return nil, "invalid_request_compression_enabled"
 	end
+	if config.device_details_enabled ~= nil
+		and type(config.device_details_enabled) ~= "boolean" then
+		return nil, "invalid_device_details_enabled"
+	end
 	local out = {
 		ingest_url = trim_slash(config.ingest_url),
 		app_url = has_app_url and trim_slash(config.app_url) or nil,
@@ -789,6 +794,7 @@ local function validate_config(config, diagnostics)
 		app_build = config.app_build,
 		source = source,
 		consent_kind_emission_enabled = config.consent_kind_emission_enabled ~= false,
+		device_details_enabled = config.device_details_enabled ~= false,
 		request_compression_enabled = config.request_compression_enabled ~= false,
 		platform = resolve_envelope_platform(config, diagnostics),
 		play_install_referrer_enabled = config.play_install_referrer_enabled == true,
@@ -4149,7 +4155,25 @@ function Client:enqueue_event(event_name, props, context, fact, host_event, opti
 		schema_version = schema_version,
 	}
 	analytics_retry.admit(event, mark)
+	local stamped_device_details = false
+	if event_name == "app.session_started" and self.config.device_details_enabled then
+		if self.device_details == nil then
+			self.device_details = platform.device_details() or false
+		end
+		local details = self.device_details
+		if details then
+			event.os_name = details.os_name
+			event.os_version = details.os_version
+			event.device_model = details.device_model
+			stamped_device_details = details.os_name ~= nil
+				or details.os_version ~= nil or details.device_model ~= nil
+		end
+	end
 	local admission_err = envelope.admission_error(self.config, self, event)
+	if admission_err == "event_too_large" and stamped_device_details then
+		event.os_name, event.os_version, event.device_model = nil, nil, nil
+		admission_err = envelope.admission_error(self.config, self, event)
+	end
 	if admission_err then
 		return self:_record_refusal(admission_err, fact)
 	end
