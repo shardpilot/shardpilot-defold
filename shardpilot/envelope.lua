@@ -62,6 +62,9 @@ function M.build(config, state, event)
 		platform = config.platform,
 		app_version = utf8.repair(config.app_version),
 		app_build = utf8.repair(config.app_build),
+		os_name = event.os_name,
+		os_version = event.os_version,
+		device_model = event.device_model,
 		props = props,
 		context = context,
 	}

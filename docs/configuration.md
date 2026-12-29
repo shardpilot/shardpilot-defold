@@ -92,6 +92,9 @@ not select the SDK's HTTP transport. A non-string value returns
   spool_enabled = true,
   spool_max_events = 500,
   spool_max_bytes = 262144,
+  -- Set to false to omit os_name, os_version, and mobile device_model from
+  -- admitted app.session_started events (default true).
+  -- device_details_enabled = true,
   diagnostics = function(issue)
     -- issue = { scope, event_id?, status, code?, message?, detail_codes? }
   end,
