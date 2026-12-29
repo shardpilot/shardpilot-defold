@@ -14,10 +14,6 @@ next free dependency index.
 dependencies#0 = https://github.com/shardpilot/shardpilot-defold/archive/refs/tags/v0.30.5.zip
 ```
 
-Use this archive after publication. Before a tag is available, copy
-the `shardpilot/` folder from this source tree into your project instead.
-Use only one installation method.
-
 An AI coding tool can connect your game for you: point it at
 [`.claude/skills/connect-a-game/SKILL.md`](.claude/skills/connect-a-game/SKILL.md).
 
@@ -197,7 +193,7 @@ gameplay.spend("stardust", 1.5e33, "prestige_upgrade", {
 
 ## See the event
 
-Open **Data → DebugView** in the same app and environment and look for
+Open **Settings → Events → DebugView** in the same app and environment and look for
 `app.session_started`. Keep the game running while the receipt and event send.
 
 ## If nothing arrives
@@ -226,7 +222,7 @@ The SDK uses `POST {ingest_url}/v1/events:batch` for events,
 
 - **Version `0.30.5`.** `game.project`, `shardpilot/version.lua`, and the top
   [`CHANGELOG.md`](CHANGELOG.md) entry all report `v0.30.5`; the `v0.30.5` tag
-  is created by the owner after the version-bump merge (pending until then).
+  is published.
 
-For a published tag's source archive — after owner tagging, the latest tag is `v0.30.5`:
+For the published source archive, the latest tag is `v0.30.5`:
 [download the source archive](https://github.com/shardpilot/shardpilot-defold/archive/refs/tags/v0.30.5.zip).
