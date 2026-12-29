@@ -50,10 +50,11 @@ changelog_version="$(awk '/^## / { if (!unreleased && $0 == "## Unreleased") { u
 readme_status_version="$(sed -nE 's/^- \*\*Version `([0-9]+\.[0-9]+\.[0-9]+)`\.\*\*.*$/\1/p' README.md)"
 [[ -n "$readme_status_version" ]] || { echo "README.md Status line is not '- **Version \`X.Y.Z\`.**'" >&2; exit 1; }
 
-readme_status_report_version="$(sed -nE 's/^.*entry all report `v([0-9]+\.[0-9]+\.[0-9]+)`\.$/\1/p' README.md)"
-[[ -n "$readme_status_report_version" ]] || { echo "README.md Status continuation is not '... entry all report \`vX.Y.Z\`.'" >&2; exit 1; }
+readme_status_report_version="$(sed -nE 's/^.*entry all report `v([0-9]+\.[0-9]+\.[0-9]+)`; the `v[0-9]+\.[0-9]+\.[0-9]+` tag$/\1/p' README.md)"
+[[ -n "$readme_status_report_version" ]] || { echo "README.md Status continuation is not '... entry all report \`vX.Y.Z\`; the \`vX.Y.Z\` tag'" >&2; exit 1; }
 
-readme_status_tag_version="$readme_status_report_version"
+readme_status_tag_version="$(sed -nE 's/^.*entry all report `v[0-9]+\.[0-9]+\.[0-9]+`; the `v([0-9]+\.[0-9]+\.[0-9]+)` tag$/\1/p' README.md)"
+[[ -n "$readme_status_tag_version" ]] || { echo "README.md Status continuation is not '... entry all report \`vX.Y.Z\`; the \`vX.Y.Z\` tag'" >&2; exit 1; }
 
 readme_latest_tag_version="$(sed -nE 's/^.*the latest tag is `v([0-9]+\.[0-9]+\.[0-9]+)`:.*$/\1/p' README.md)"
 [[ -n "$readme_latest_tag_version" ]] || { echo "README.md latest-tag mention is not '... the latest tag is \`vX.Y.Z\`:'" >&2; exit 1; }
