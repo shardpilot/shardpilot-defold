@@ -11,7 +11,7 @@ next free dependency index.
 
 ```ini
 [project]
-dependencies#0 = https://github.com/shardpilot/shardpilot-defold/archive/refs/tags/v0.30.5.zip
+dependencies#0 = https://github.com/shardpilot/shardpilot-defold/archive/refs/tags/v0.30.6.zip
 ```
 
 An AI coding tool can connect your game for you: point it at
@@ -220,9 +220,9 @@ The SDK uses `POST {ingest_url}/v1/events:batch` for events,
 
 ## Version
 
-- **Version `0.30.5`.** `game.project`, `shardpilot/version.lua`, and the top
-  [`CHANGELOG.md`](CHANGELOG.md) entry all report `v0.30.5`; the `v0.30.5` tag
-  is published.
+- **Version `0.30.6`.** `game.project`, `shardpilot/version.lua`, and the top
+  [`CHANGELOG.md`](CHANGELOG.md) entry all report `v0.30.6`; the `v0.30.6` tag
+  follows the release checks.
 
-For the published source archive, the latest tag is `v0.30.5`:
-[download the source archive](https://github.com/shardpilot/shardpilot-defold/archive/refs/tags/v0.30.5.zip).
+After publication, the latest tag is `v0.30.6`:
+[download the source archive](https://github.com/shardpilot/shardpilot-defold/archive/refs/tags/v0.30.6.zip).

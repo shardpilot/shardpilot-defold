@@ -5662,10 +5662,10 @@ local function test_native_capture_context()
 	local old_id, old_clock, old_engine = id.uuid_v7, clock.unix_ms, _G.crash
 	id.uuid_v7 = function() return "018d5f6a-7b8c-7abc-8123-123456789abc" end
 	clock.unix_ms = function() return 1700000000000 end
-	local golden = '{"app":{"build_id":"100","key":"app-example","version":"0.1.0"},"crash_id":"018d5f6a-7b8c-7abc-8123-123456789abc","exception":{"crashed_thread_id":"main","type":"SIGSEGV"},"fatal":true,"modules":[{"debug_id":"libgame.so","load_address":"0x1000","name":"libgame.so"}],"occurred_at":"2023-11-14T22:13:20Z","os":{"name":"Linux","version":"6"},"platform":"linux","threads":[{"crashed":true,"frames":[{"index":0,"instruction_addr":"0x1010"}],"id":"main"}]}'
+	local golden = '{"app":{"build_id":"100","key":"app-example","version":"0.1.0"},"crash_id":"018d5f6a-7b8c-7abc-8123-123456789abc","exception":{"crashed_thread_id":"main","type":"SIGSEGV"},"fatal":true,"modules":[{"debug_id":"libgame.so","load_address":"0x1000","name":"libgame.so"}],"occurred_at":"2023-11-14T22:13:20Z","os":{"name":"Linux"},"platform":"linux","threads":[{"crashed":true,"frames":[{"index":0,"instruction_addr":"0x1010"}],"id":"main"}]}'
 	local function engine(dump_options)
 		local fields, saved, writes, reads = {}, {}, 0, 0
-		local module = fake_crash_module(dump_options or {handle=7, signum=11, os_name="Linux", os_version="6",
+		local module = fake_crash_module(dump_options or {handle=7, signum=11, os_name="Linux", os_version="6.12.0-20-generic",
 			modules={{name="libgame.so",address=0x1000}}, backtrace={{address=0x1010}}})
 		module.set_user_field = function(index, value)
 			assert_true(index >= 0 and index < 32 and #value <= 255, "engine field bounds")
@@ -5737,7 +5737,7 @@ local function test_native_capture_context()
 		assert_true(next_client:shutdown())
 	end
 	sys.get_engine_info=old_info
-	-- Keep the captured v0.17.1 bytes with its frozen whole-second clock,
+	-- Keep the frozen whole-second clock without the Linux kernel version,
 	-- then check the new wire timestamp changes those four bytes only.
 	local current_iso = clock.iso_utc
 	local function check_default(options, expected)
@@ -5746,7 +5746,8 @@ local function test_native_capture_context()
 		local client, err = crash.new(config(options))
 		assert_true(client, "native context flag-off control: " .. tostring(err))
 		assert_true(client:capture_previous(module))
-		assert_equal(requests[1].body, expected, "flag-off native payload must stay byte-identical")
+		assert_equal(json.decode(requests[1].body).os.version, nil, "omit the Linux kernel version")
+		assert_equal(requests[1].body, expected, "flag-off native payload without kernel details")
 		assert_equal(writes(), 0, "flag off never touches engine user fields")
 		client:shutdown()
 	end
@@ -5756,8 +5757,8 @@ local function test_native_capture_context()
 		clock.iso_utc = current_iso
 		check_default(options, (golden:gsub("22:13:20Z", "22:13:20.000Z")))
 	end
-	local granted = {consent="granted", anonymous_id="018d5f6a-7b8c-7abc-8123-123456789abc", session_id="018d5f6a-7b8c-7abc-8123-223456789abc"}
-	for _, scene in ipairs({"granted", "denied", "unknown", "cleared", "scope", "app", "disabled", "shutdown", "invalid", "interrupted", "malformed", "oversize_build"}) do
+	local granted = {consent="granted", anonymous_id="018d5f6a-7b8c-7abc-8123-323456789abc", session_id="018d5f6a-7b8c-7abc-8123-223456789abc"}
+	for _, scene in ipairs({"granted", "denied", "unknown", "denied_forced_minor", "cleared", "scope", "app", "disabled", "shutdown", "invalid", "interrupted", "malformed", "oversize_build"}) do
 		reset()
 		local restore = scene == "granted" and install_fake_sys_storage()
 		local module, _, captured_fields = engine()
@@ -5769,7 +5770,7 @@ local function test_native_capture_context()
 		local duplicate, duplicate_err = crash.new(options)
 		assert_equal(duplicate, nil, "only one writer owns the engine fields")
 		assert_equal(duplicate_err, "native_snapshot_in_use")
-		if scene == "denied" or scene == "unknown" then
+		if scene == "denied" or scene == "denied_forced_minor" or scene == "unknown" then
 			assert_true(client:set_native_context({consent=scene, anonymous_id=granted.anonymous_id, session_id=granted.session_id}))
 		elseif scene == "cleared" or scene == "oversize_build" then assert_true(client:set_native_context(nil))
 		elseif scene == "disabled" then assert_true(client:set_enabled(false))
@@ -5785,7 +5786,7 @@ local function test_native_capture_context()
 			module.set_user_field = set
 		end
 		if scene ~= "interrupted" then module.write_dump() end
-		if scene == "denied" or scene == "unknown" or scene == "cleared" or scene == "disabled" or scene == "shutdown" then
+		if scene == "denied" or scene == "denied_forced_minor" or scene == "unknown" or scene == "cleared" or scene == "disabled" or scene == "shutdown" then
 			for _, value in pairs(captured_fields()) do
 				assert_true(value ~= granted.anonymous_id and value ~= granted.session_id, scene .. " dump retained an identifier")
 			end
@@ -5806,7 +5807,9 @@ local function test_native_capture_context()
 		local payload = json.decode(requests[1].body)
 		assert_equal(payload.anonymous_id, scene == "granted" and granted.anonymous_id or nil, scene .. " captured actor")
 		assert_equal(payload.session_id, scene == "granted" and granted.session_id or nil, scene .. " captured session")
-		local valid = scene == "granted" or scene == "denied" or scene == "unknown" or scene == "cleared" or scene == "invalid"
+		local no_grant = scene == "unknown" or scene == "denied" or scene == "denied_forced_minor"
+		assert_equal(payload.identity_withheld, no_grant and "no_analytics_consent" or nil, scene .. " captured consent")
+		local valid = scene == "granted" or scene == "denied" or scene == "denied_forced_minor" or scene == "unknown" or scene == "cleared" or scene == "invalid"
 		assert_equal(payload.app.build_id, valid and "100" or nil, scene .. " captured build")
 		assert_equal(payload.app.version, valid and "0.1.0" or nil, scene .. " captured version")
 		assert_not_contains(requests[1].body, "restart-")
@@ -6764,7 +6767,21 @@ end)()
 	local known = report(function() return "player", reason end)
 	assert_equal(known.anonymous_id, "player")
 	assert_equal(known.identity_withheld, nil)
-	assert_equal(report(denied, "session").identity_withheld, nil)
+	local stale = report(denied, "session")
+	assert_equal(stale.identity_withheld, reason)
+	assert_equal(stale.session_id, nil)
+	for _, granted in ipairs({false, true}) do
+		reset()
+		local actor = denied
+		if granted then actor = function() return "example-install" end end
+		local c = assert(crash.new(config({anonymous_id=actor, session_id="old-session"})))
+		assert_true(c:emit(presymbolicated_event()))
+		local handled = json.decode(requests[1].body)
+		assert_equal(handled.identity_withheld, not granted and reason or nil)
+		assert_equal(handled.anonymous_id, granted and "example-install" or nil)
+		assert_equal(handled.session_id, granted and "old-session" or nil)
+		assert_true(c:shutdown())
+	end
 	assert_equal(report(nil, denied).identity_withheld, nil)
 	for _, options in ipairs({ { skip_identity_stamp = true }, { native_context = {} } }) do
 		local previous = assert(event_mod.prepare(client, withheld, true, options))

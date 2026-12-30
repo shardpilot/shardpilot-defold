@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## v0.30.6
+
+- An explicit missing analytics grant can now be recorded in the optional
+  native crash snapshot. It suppresses both IDs on current reports too.
+- Linux crash reports omit the kernel version.
+- Session starts can include normalized device details when permitted.
+
 ## v0.30.5
 
 ### New for your game
