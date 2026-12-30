@@ -268,7 +268,7 @@ failure.
 ### Optional capture-time context
 
 `native_snapshot_enabled = true` opts into native dump context. It defaults to false;
-flag-off native JSON bodies retain the v0.17.1 shape and bytes. Also set
+with no identity on native reports. Linux reports omit the kernel version. Also set
 `native_snapshot_scope` to a stable, non-secret workspace/environment identifier.
 Scope and app keys must be 1–96 ASCII letters, digits, dots, underscores, colons or
 hyphens. Never put credentials in this field. Replays from another scope or app
@@ -284,7 +284,11 @@ crash.set_native_context({ consent = "granted", anonymous_id = anonymous_id,
 
 Call `crash.set_native_context(nil)` **before** withdrawing consent or changing
 identity/scope; submit fresh granted context after a session or identity change.
-Non-objection is not a grant. Nil, denied and unknown contexts contain no identifiers.
+Before the player has chosen, call `crash.set_native_context({ consent = "unknown" })`.
+After denial, pass `{ consent = "denied" }` or `{ consent = "denied_forced_minor" }`
+as appropriate. These snapshots retain the reason for omitting identity without
+storing either ID. A clear with `nil` carries no consent evidence. Non-objection
+is not a grant.
 This is the host's synchronous lifecycle responsibility: Lua cannot query consent
 inside a fatal native crash. The dump contains the last successfully submitted
 context, so a host that does not refresh it can leave stale identifiers. Existing
@@ -473,8 +477,8 @@ population. It also means a crash cannot be matched to that player's diagnostics
 opt-out, and cannot be removed by a per-player deletion request.
 
 Pass `anonymous_id` to give reports an actor key. If you already use the
-analytics SDK, wire the two together in one line — the getter is read at report
-time, so a later `set_anonymous_id` is picked up automatically:
+analytics SDK, read its current decision in the callback. The SDK resolves the
+callback on each report, so it picks up changes of identity.
 
 ```lua
 local shardpilot = require "shardpilot.sdk"
@@ -484,8 +488,17 @@ crash.init({
     crash_url = "https://crash.example.com",
     crash_key = "<crash:write key>",
     app_key = "your-app-key",
-    anonymous_id = shardpilot.get_anonymous_id,  -- resolved per report
-    session_id = shardpilot.get_session_id,      -- optional; nil until a session opens
+    anonymous_id = function()
+        if shardpilot.get_consent_state() == "granted" then
+            return shardpilot.get_anonymous_id()
+        end
+        return nil, "no_analytics_consent"
+    end,
+    session_id = function()
+        if shardpilot.get_consent_state() == "granted" then
+            return shardpilot.get_session_id()
+        end
+    end,
 })
 ```
 
@@ -495,8 +508,10 @@ analytics, return `nil, "no_analytics_consent"` from the crash client's
 then includes `"identity_withheld":"no_analytics_consent"`. Use plain
 `nil` for a missing ID when the reason is unknown.
 
-A failed callback, a previous launch's dump or a report with either ID
-carries no such reason. Setting the field on an event has no effect.
+The explicit reason also suppresses the session ID. A failed callback or a
+report with an ID carries no such reason. For a previous launch, only an
+opted-in native snapshot with the decision recorded at capture can provide the
+reason. Setting the field on an event has no effect.
 The callback describes a choice your game already applied. It does not
 change analytics consent or enable crash collection.
 

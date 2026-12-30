@@ -939,7 +939,9 @@ function M.sanitize_event(event, trusted_frame_functions, fatal)
 	end
 	event.platform = sanitize.sanitize_string(event.platform)
 	event.os.name = sanitize.sanitize_string(event.os.name)
-	event.os.version = sanitize.sanitize_string(event.os.version)
+	-- A Linux system version includes kernel build details.
+	event.os.version = (event.os.name:lower() == "linux" or event.platform == "linux")
+		and "" or sanitize.sanitize_string(event.os.version)
 	-- exception.type is a package-qualified class name (a structured code
 	-- identifier), not free text: scrub it with the exception-type rule so a
 	-- dotted name like "java.lang.RuntimeException" survives instead of being
@@ -1492,6 +1494,7 @@ function M.prepare(client, event, trusted_frame_functions, options)
 	if options.native_context then
 		event.anonymous_id = options.native_context.anonymous_id
 		event.session_id = options.native_context.session_id
+		if options.native_context.withheld then withheld = "no_analytics_consent" end
 	elseif options.skip_identity_stamp then
 		-- The previous-session dump-forward path. That report describes a process
 		-- that died in an EARLIER launch, so the id resolvable now belongs to
@@ -1502,7 +1505,7 @@ function M.prepare(client, event, trusted_frame_functions, options)
 		event.session_id = ""
 	else
 		event.anonymous_id, withheld = resolve_configured_identity(client.config.anonymous_id)
-		event.session_id = resolve_configured_identity(client.config.session_id)
+		event.session_id = withheld and "" or resolve_configured_identity(client.config.session_id)
 	end
 
 	-- Attach the breadcrumb ring snapshot when the caller supplied none — unless
@@ -1535,7 +1538,7 @@ function M.prepare(client, event, trusted_frame_functions, options)
 		return nil, validate_err
 	end
 	local wire = compact_event(sanitized)
-	-- Only a current report can carry the actor provider's explicit reason.
+	-- Only the capture-time provider or scoped native snapshot can give a reason.
 	if withheld and not wire.anonymous_id and not wire.session_id then
 		wire.identity_withheld = withheld
 	end

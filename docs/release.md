@@ -1,7 +1,7 @@
 # Release
 
 Each SDK version is published as the matching Git tag and GitHub Release. The in-tree version sets the intended tag and release
-(currently `v0.30.5` for both). The owner publishes them after the release checks. This is an early alpha
+(currently `v0.30.6` for both). The owner publishes them after the release checks. This is an early alpha
 pre-release: the API is unstable and may change before v1.
 
 **Tag lag is normal, and the version above leads the tag.** In-tree version
@@ -35,6 +35,12 @@ cd /tmp/tagcheck && ./scripts/check_public_surface.sh   # must exit 0
 
 This is a procedure, not a gate, and it is written down here because that is
 the honest description of it — the run before the push is the whole control.
+
+## v0.30.6 release notes
+
+With native context enabled, check a dump before a choice, after a denial
+and with granted analytics. Confirm that the next launch uses only the
+captured decision. Linux reports omit the kernel version.
 
 ## v0.30.5 release notes
 

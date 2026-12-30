@@ -58,7 +58,9 @@ end
 function M.write(client, context)
 	if owner[1] ~= client then return false, "native_snapshot_unavailable" end
 	local token, err
-	if not (client.enabled and type(context) == "table" and rawget(context, "consent") == "granted") then
+	local consent = type(context) == "table" and rawget(context, "consent")
+	local withheld = consent == "unknown" or consent == "denied" or consent == "denied_forced_minor"
+	if not (client.enabled and consent == "granted") then
 		unlink(client)
 	elseif client.native_link then token = client.native_link
 	else
@@ -83,7 +85,7 @@ function M.write(client, context)
 			engine.set_user_field(26, debug_id)
 			marker = marker:gsub("^spn1:", "spn2:")
 		end
-		engine.set_user_field(27, marker .. (token and ":g:" .. token or ":n"))
+		engine.set_user_field(27, marker .. (token and ":g:" .. token or withheld and ":w" or ":n"))
 	end)
 	if not ok then return false, "native_snapshot_write_failed" end
 	return err == nil, err
@@ -112,7 +114,9 @@ function M.read(engine, handle, config, scope)
 		if has_engine_id then marker = marker:gsub("^spn1:", "spn2:") end
 		local token = type(stored) == "string" and stored:sub(1, #marker + 3) == marker .. ":g:"
 			and stored:sub(#marker + 4):match("^%x+$")
-		if stored ~= marker .. ":n" and not token then return nil end
+		-- A cleared or older :n snapshot carries no evidence about consent.
+		local withheld = stored == marker .. ":w"
+		if stored ~= marker .. ":n" and not token and not withheld then return nil end
 		local values, linked = {}, false
 		for index = 28, 31 do
 			local value = engine.get_user_field(handle, index)
@@ -120,7 +124,8 @@ function M.read(engine, handle, config, scope)
 			values[index] = value
 		end
 		for _, listed in ipairs(token and storage.load_native_links(scope, true) or {}) do linked = linked or listed == token end
-		return { app_version=values[28], app_build=values[29],
+		if withheld and (values[30] ~= "" or values[31] ~= "") then return nil end
+		return { app_version=values[28], app_build=values[29], withheld=withheld,
 			engine_debug_id=has_engine_id and M.engine_debug_id(engine.get_user_field(handle, 26)) or nil,
 			anonymous_id=linked and values[30] or "", session_id=linked and values[31] or "" }
 	end)
