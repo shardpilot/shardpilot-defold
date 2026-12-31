@@ -1,13 +1,14 @@
 ---
 name: shardpilot-defold-integration
-description: Use when integrating the ShardPilot Defold SDK into a Defold game — install, credentials, init, the consent-first analytics contract, remote config, crash reporting, offline durability, and how to verify the integration works.
+description: The long reference of the ShardPilot Defold SDK — the consent-first contract and consent policy by country, remote config, crash reporting, offline durability. To connect a game use connect-a-game.
 ---
 
 # ShardPilot Defold SDK integration
 
-This skill is the fast, contract-correct path to integrating `shardpilot-defold`
-(the pure-Lua Defold SDK for ShardPilot analytics, remote config, and crash
-reporting) into a Defold game. Every behavioral claim below is written from the
+**To connect a game, follow [connect-a-game](../connect-a-game/SKILL.md) and not this page.** 
+What follows is the long reference of `shardpilot-defold` (the pure-Lua Defold SDK
+for ShardPilot analytics, remote config, and crash reporting), for a game that
+resolves the rules of each country before it starts the SDK. Every behavioral claim below is written from the
 SDK source in this repository. When this skill and the code disagree, the code
 wins — and the README plus `docs/` (configuration, events, crash, privacy) are
 the deeper reference.
@@ -102,7 +103,8 @@ Two analytics auth modes; configure **exactly one** (plus one exception below):
   **non-secret by design** — safe to embed client-side, used directly as the
   `Bearer`, never expires. This is the normal choice for a shipped game
   client. One platform-side limit matters for consent: a publishable key can
-  record consent **denials** but not **grants** — see the consent section.
+  record consent denials, and anonymous grants where the service accepts them — see
+  the consent section.
 - **Mode B — `token_provider`**: an async function yielding a short-lived
   per-tenant **ingest JWT minted by your backend** (your backend holds the
   signing secret and binds the token to the current anonymous ID). Use this
