@@ -137,10 +137,18 @@ crash.init({
 ```
 
 They start with this call and do not wait for the answer about analytics; they carry no
-player ID unless you pass one. To send them only after a yes, make the call only then: at a
-start that finds a yes, and after a new one. Pass every later answer to
-`crash.set_enabled`: a saved `false` stays until a `true` lifts it. See
-[crash reporting](docs/crash.md).
+player ID unless you pass one. To let them wait for a yes, add
+`previous_crash_capture_enabled = false` to the call, so that a crash of the run before stays
+on the device too, and run this after the start and after every answer:
+
+<!-- doc-region: none -- the switch for the setup above -->
+```lua
+local yes = shardpilot.get_consent_state() == "granted"
+crash.set_enabled(yes)
+if yes then crash.capture_previous() end
+```
+
+A saved `false` stays until a `true` lifts it. See [crash reporting](docs/crash.md).
 
 ## Screens, features, tutorials, and optional Gameplay Layer
 
