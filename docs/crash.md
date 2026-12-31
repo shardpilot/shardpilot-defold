@@ -51,7 +51,7 @@ crash.init({
 | `crash_url` | yes | The crash ingest **base** URL (no path/query/fragment). `https` is required outside loopback. The `/api/v1/crashes/ingest` route is appended by the SDK. |
 | `crash_key` | yes | A `crash:write` API key, used directly as the `Bearer` credential. |
 | `app_key` | yes | App/project scope; must match the API key's app scope. A product slug such as `user_app` or `customer_portal` is fine; a value carrying real PII (an email, an IP, a token, a digit-bearing raw actor id) fails `crash.init` with `invalid_app_key`. |
-| `app_version`, `app_build` | no | Defaulted onto live reports and default native replay; opted-in native snapshots use captured values. |
+| `app_version`, `app_build` | no | Defaults for live reports. A native dump keeps the crashed session's build. When the version is omitted, native capture reads `project.version`. |
 | `native_snapshot_enabled`, `native_snapshot_scope` | no | Default-off [capture-time context](#optional-capture-time-context); scope is required when enabled. |
 | `native_engine_debug_id` | no | Windows PDB GUID and age from the shipped engine, as 33–40 hexadecimal characters. Requires capture-time context. |
 | `platform` | no | One of `windows`, `macos`, `linux`, `android`, `ios`, `tvos`, `web`, `ps4`, `ps5`, `xbox`, `switch` or `other`. Auto-detected from `sys.get_sys_info`; an unrecognized system is `other`. A configured value is folded through the same table as analytics (`Mac` is `macos`, `html5` is `web`); one it cannot map is sent as `other` and reported once as `{ scope = "config", status = "ignored", code = "platform_unmapped" }`. A per-report `platform` is folded the same way and falls back to the configured one; a module's `platform` that cannot be mapped is omitted, so the module takes the crash's own. A crash client is never refused for its platform. |
@@ -264,6 +264,14 @@ still forward it.
 Return value: `(true, true)` when a dump was found and durably queued for the
 pass, `(true, false)` when there was no dump, `(false, err)` on a forward
 failure.
+
+### Which build crashed
+
+Reserve field **25** of the [Defold crash user fields](https://defold.com/ref/stable/crash-lua/) for the SDK. When crash reporting is enabled, initialization writes one build stamp containing the app key, optional scope, version, build and, where available on Android, the LuaJIT process ABI. It carries no player or session identifier. Initialize the crash client early and keep one owner per engine. Disabling reporting or shutting down clears the stamp.
+
+After an app update, native replay uses the build recorded in the dump. A crash before initialization, an older dump without a stamp, an unreadable field or a different app or scope leaves the build unknown. The next launch cannot supply missing values. A stamp fits in 255 bytes. The SDK omits oversized values and drops the build number first if the pair does not fit.
+
+For Android, upload each unstripped engine library with the version that shipped it. For example, run `shardpilot symbols upload --platform android --channel release --app-version 1.2.3 lib/arm64-v8a/libgame.so` using an app-scoped upload key. A split APK can identify its ABI by name. A base APK needs the ABI of the crashed process.
 
 ### Optional capture-time context
 

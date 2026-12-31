@@ -5742,20 +5742,97 @@ local function test_native_capture_context()
 	local current_iso = clock.iso_utc
 	local function check_default(options, expected)
 		reset()
-		local module, writes = engine()
+		local module, _, saved = engine()
+		local set, get = module.set_user_field, module.get_user_field
+		local extra = false
+		module.set_user_field = function(i, value) extra = extra or i ~= 25; set(i, value) end
+		module.get_user_field = function(h, i) extra = extra or i ~= 25; return get(h, i) end
+		local first = assert(crash.new(config(options)))
+		module.write_dump()
+		assert_true(first:shutdown())
+		options.app_version, options.app_build = "9.0.0", "900"
 		local client, err = crash.new(config(options))
 		assert_true(client, "native context flag-off control: " .. tostring(err))
 		assert_true(client:capture_previous(module))
 		assert_equal(json.decode(requests[1].body).os.version, nil, "omit the Linux kernel version")
-		assert_equal(requests[1].body, expected, "flag-off native payload without kernel details")
-		assert_equal(writes(), 0, "flag off never touches engine user fields")
+		assert_equal(requests[1].body, expected, "the report must keep the crashed build across an update")
+		assert_true(saved()[25] and saved()[25] ~= "", "missing build stamp")
+		assert_equal(extra, false, "default capture touched an optional identity field")
 		client:shutdown()
+		options.app_version, options.app_build = nil, nil
 	end
 	for _, options in ipairs({{}, {native_snapshot_enabled=false}}) do
 		clock.iso_utc = function() return "2023-11-14T22:13:20Z" end
 		check_default(options, golden)
 		clock.iso_utc = current_iso
 		check_default(options, (golden:gsub("22:13:20Z", "22:13:20.000Z")))
+	end
+	local old_project, old_jit = sys.get_config_string, _G.jit
+	for _, scene in ipairs({"project", "explicit", "opt-out", "re-enabled", "shutdown", "other-app",
+		"other-scope", "absent", "bad", "unsupported", "read-error", "oversize", "no-abi", "split"}) do
+		reset()
+		sys.get_config_string = function(key)
+			assert_equal(key, "project.version")
+			return "1.2.3.4"
+		end
+		_G.jit = { arch = scene == "no-abi" and "other" or "arm64" }
+		local module, _, saved = engine({handle=7,signum=11,os_name="Android",
+			modules={{name=scene == "split" and "split_config.arm64_v8a.apk" or "base.apk",address=0x1000}},
+			backtrace={{address=0x1010}}})
+		local options = config({platform="android",anonymous_id="excluded-actor",session_id="excluded-session"})
+		if scene == "project" then options.app_version = nil end
+		if scene == "oversize" then options.app_version = string.rep("a", 256) end
+		if scene == "unsupported" then module.set_user_field, module.get_user_field = nil,nil end
+		local previous = assert(crash.new(options))
+		if scene == "opt-out" or scene == "re-enabled" then assert_true(previous:set_enabled(false)) end
+		if scene == "re-enabled" then assert_true(previous:set_enabled(true)) end
+		if scene == "shutdown" then assert_true(previous:shutdown()) end
+		module.write_dump()
+		assert_not_contains(saved()[25] or "", "excluded-")
+		if scene ~= "shutdown" then assert_true(previous:shutdown()) end
+		if scene == "absent" then saved()[25] = nil end
+		if scene == "bad" then saved()[25] = (saved()[25] or "") .. "|another" end
+		if scene == "other-app" then options.app_key = "other" end
+		if scene == "other-scope" then options.native_snapshot_scope = "other" end
+		if scene == "read-error" then module.get_user_field = function() error("unavailable") end end
+		reset()
+		_G.jit = { arch = "x86" }
+		options.app_version, options.app_build = "9.0", "900"
+		local restarted = assert(crash.new(options))
+		assert_true(restarted:capture_previous(module))
+		local report = json.decode(requests[1].body)
+		local valid = scene == "explicit" or scene == "project" or scene == "re-enabled" or scene == "no-abi" or scene == "split"
+		assert_equal(report.app.version, valid and (scene == "project" and "1.2.3.4" or "0.1.0") or nil, scene .. " version")
+		assert_equal(report.app.build_id, (valid or scene == "oversize") and "100" or nil, scene .. " build")
+		local abi = (valid or scene == "oversize") and scene ~= "no-abi" and scene ~= "split"
+		assert_equal(report.modules[1].abi, abi and "arm64-v8a" or nil, scene .. " ABI")
+		assert_not_contains(requests[1].body, "excluded-")
+		assert_true(restarted:shutdown())
+	end
+	sys.get_config_string, _G.jit = old_project, old_jit
+	for _, before in ipairs({true, false}) do
+		reset()
+		local module = engine()
+		local options = config({native_snapshot_enabled=before, native_snapshot_scope="same-app"})
+		local first = assert(crash.new(options))
+		module.write_dump()
+		assert_true(first:shutdown())
+		options.native_snapshot_enabled, options.app_version = not before, "2.0.1"
+		local next_client = assert(crash.new(options))
+		assert_true(next_client:capture_previous(module))
+		local report = json.decode(requests[1].body)
+		assert_equal(report.app.version, "0.1.0", "same scope across snapshot setting change")
+		assert_equal(report.anonymous_id, nil)
+		assert_true(next_client:shutdown())
+	end
+	reset()
+	do
+		local module = engine()
+		module.set_user_field = function() error("unsupported engine slot") end
+		local client = assert(crash.new(config()))
+		assert_true(client:capture_previous(module))
+		assert_equal(json.decode(requests[1].body).app.version, nil)
+		assert_true(client:shutdown(), "unsupported build fields must leave shutdown usable")
 	end
 	local granted = {consent="granted", anonymous_id="018d5f6a-7b8c-7abc-8123-323456789abc", session_id="018d5f6a-7b8c-7abc-8123-223456789abc"}
 	for _, scene in ipairs({"granted", "denied", "unknown", "denied_forced_minor", "cleared", "scope", "app", "disabled", "shutdown", "invalid", "interrupted", "malformed", "oversize_build"}) do
@@ -6508,6 +6585,19 @@ end)()
 		assert_equal(err, "native_snapshot_write_failed")
 		assert_equal(module.fields[30], granted.anonymous_id, "the engine still holds the old identifier")
 		unlinked(next_report(module, client), "S1")
+	end)
+	scene("shutdown clears identity even when the build field throws", function()
+		local module = engine()
+		local client = launch()
+		assert_true(client:set_native_context(granted))
+		local restore = throw_on_clear(module, 25)
+		local ok, err = client:shutdown()
+		assert_equal(ok, false)
+		assert_equal(err, "native_build_write_failed")
+		assert_equal(module.fields[30], "")
+		assert_equal(module.fields[31], "")
+		restore()
+		assert_true(client:shutdown())
 	end)
 	scene("S2 healthy revocation clear", function()
 		local module = engine()
