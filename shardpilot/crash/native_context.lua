@@ -1,10 +1,11 @@
--- Opt-in engine user fields; the host refreshes these before lifecycle changes.
+-- The build stamp is separate from the opt-in identity fields.
 local event = require "shardpilot.crash.event"
 local sanitize = require "shardpilot.crash.sanitize"
 local storage = require "shardpilot.storage"
 local random = require "shardpilot.random"
 local M = {}
 local owner = setmetatable({}, { __mode = "v" })
+local build_owner = setmetatable({}, { __mode = "kv" })
 local max_links = 4
 
 function M.marker(app, scope)
@@ -32,6 +33,65 @@ local function bounded(value)
 	return #value <= 255 and value or ""
 end
 
+local abi_names = { arm64 = "arm64-v8a", arm = "armeabi-v7a", x86 = "x86", x64 = "x86_64" }
+
+function M.project_version()
+	if type(sys) ~= "table" or type(sys.get_config_string) ~= "function" then return end
+	local ok, value = pcall(sys.get_config_string, "project.version", "")
+	if ok and type(value) == "string" and value ~= "" then return value end
+end
+
+local function build_prefix(config)
+	local marker = M.marker(config.app_id, config.native_snapshot_scope or "default")
+	if marker then return marker:gsub("^spn1:", "spb1:") .. "|" end
+end
+
+local function build_part(value)
+	local clean = sanitize.sanitize_version(value)
+	if clean:match("^[%w._+%-]+$") and #clean <= 128 then return clean end
+	return ""
+end
+
+-- One field commits the build and ABI together. No actor or session identifiers.
+function M.stamp(client, enabled)
+	local engine = client.build_engine
+	if not engine or build_owner[engine] ~= client then return true end
+	local config, value = client.config, ""
+	local prefix = build_prefix(config)
+	if enabled and prefix then
+		local arch = config.platform == "android" and type(jit) == "table" and abi_names[jit.arch]
+		local mode = config.native_snapshot_enabled and "snapshot" or "build"
+		local base = prefix .. mode .. "|" .. (arch or "") .. "|" .. build_part(client.native_version) .. "|"
+		local full = base .. build_part(config.app_build)
+		value = bounded(#full <= 255 and full or base)
+	end
+	local ok = pcall(engine.set_user_field, 25, value)
+	return ok, not ok and "native_build_write_failed" or nil
+end
+
+function M.bind_build(client)
+	local engine = _G.crash
+	if type(engine) ~= "table" or type(engine.set_user_field) ~= "function"
+		or type(engine.get_user_field) ~= "function" or build_owner[engine] then return end
+	build_owner[engine], client.build_engine = client, engine
+	if not M.stamp(client, client.enabled) then
+		-- A runtime without this slot must still support normal shutdown.
+		build_owner[engine], client.build_engine = nil, nil
+	end
+end
+
+local function read_build(engine, handle, config)
+	local prefix = build_prefix(config)
+	if not prefix then return end
+	local ok, raw = pcall(engine.get_user_field, handle, 25)
+	if not ok or type(raw) ~= "string" or #raw > 255 or raw:sub(1, #prefix) ~= prefix then return end
+	local mode, abi, version, build = raw:sub(#prefix + 1):match("^([^|]*)|([^|]*)|([^|]*)|([^|]*)$")
+	if mode ~= "build" and mode ~= "snapshot" then return end
+	if build_part(version) ~= version or build_part(build) ~= build then return end
+	if abi ~= "" and abi ~= "arm64-v8a" and abi ~= "armeabi-v7a" and abi ~= "x86" and abi ~= "x86_64" then return end
+	return { app_version = version, app_build = build, abi = abi ~= "" and abi or nil, build_only = mode == "build" }
+end
+
 -- Rewrite the durable link list without `drop` and with `add` (newest last).
 local function relink(client, drop, add)
 	local scope, kept = client:pending_scope(), {}
@@ -49,10 +109,12 @@ local function unlink(client)
 end
 
 function M.clear(client)
-	if owner[1] ~= client then return true end
+	local stamped, stamp_err = M.stamp(client, false)
+	if owner[1] ~= client then return stamped, stamp_err end
 	unlink(client)
 	local ok = pcall(clear, client.native_engine, client.config.native_engine_debug_id)
-	return ok, not ok and "native_snapshot_write_failed" or nil
+	if not ok then return false, "native_snapshot_write_failed" end
+	return stamped, stamp_err
 end
 
 function M.write(client, context)
@@ -74,7 +136,7 @@ function M.write(client, context)
 		local debug_id = client.config.native_engine_debug_id
 		clear(engine, debug_id)
 		if not client.enabled then return end
-		engine.set_user_field(28, bounded(sanitize.sanitize_version(client.config.app_version)))
+		engine.set_user_field(28, bounded(sanitize.sanitize_version(client.native_version or client.config.app_version)))
 		engine.set_user_field(29, bounded(sanitize.sanitize_version(client.config.app_build)))
 		if token then
 			engine.set_user_field(30, bounded(event.normalize_actor_identifier(rawget(context, "anonymous_id"))))
@@ -101,12 +163,15 @@ function M.bind(client)
 end
 
 function M.release(client)
+	if client.build_engine and build_owner[client.build_engine] == client then build_owner[client.build_engine] = nil end
 	if owner[1] == client then owner[1] = nil end
 end
 
 -- IDs attach only when the dump's link is in the list read now; fail closed.
 function M.read(engine, handle, config, scope)
-	if not config or not config.native_snapshot_enabled then return nil end
+	if not config then return nil end
+	local stamp = read_build(engine, handle, config)
+	if not config.native_snapshot_enabled or (stamp and stamp.build_only) then return stamp end
 	local ok, snapshot = pcall(function()
 		local marker = M.marker(config.app_id, config.native_snapshot_scope)
 		local stored = engine.get_user_field(handle, 27)
@@ -125,7 +190,7 @@ function M.read(engine, handle, config, scope)
 		end
 		for _, listed in ipairs(token and storage.load_native_links(scope, true) or {}) do linked = linked or listed == token end
 		if withheld and (values[30] ~= "" or values[31] ~= "") then return nil end
-		return { app_version=values[28], app_build=values[29], withheld=withheld,
+		return { app_version=values[28], app_build=values[29], withheld=withheld, abi=stamp and stamp.abi,
 			engine_debug_id=has_engine_id and M.engine_debug_id(engine.get_user_field(handle, 26)) or nil,
 			anonymous_id=linked and values[30] or "", session_id=linked and values[31] or "" }
 	end)

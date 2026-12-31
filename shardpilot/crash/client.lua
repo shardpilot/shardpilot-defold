@@ -431,10 +431,12 @@ function M.new(config)
 		script_error_reports = 0,
 		initialized = true,
 	}, Client)
+	client.native_version = normalized.app_version or native_context.project_version()
 	if normalized.native_snapshot_enabled then
 		local _, native_err = native_context.bind(client)
 		if native_err == "native_snapshot_in_use" then return nil, native_err end
 	end
+	native_context.bind_build(client)
 	-- script-error auto-capture (opt-in, dark by default): the
 	-- handler installs at construction so an error thrown before the host's
 	-- first frame still reports. Install-only-on-opt-in keeps the dark
@@ -573,8 +575,11 @@ function Client:set_enabled(enabled)
 	end
 	self.enabled = enabled
 	self.enabled_reason = (not enabled) and "opt_out" or nil
-	local native_ok, native_err = true, nil
-	if self.config.native_snapshot_enabled and self.native_engine then native_ok, native_err = native_context.write(self, nil) end
+	local native_ok, native_err = native_context.stamp(self, enabled)
+	if self.config.native_snapshot_enabled and self.native_engine then
+		local ok, err = native_context.write(self, nil)
+		if not ok then native_ok, native_err = ok, err end
+	end
 	if enabled and self.config.crash_hooks_enabled and not self.script_error_handler_installed then
 		-- The script-error handler defers past a disabled boot (see M.new); a
 		-- re-enable is the first enabled instant, so install here. A runtime
@@ -1001,7 +1006,7 @@ function Client:capture_previous(crash_module)
 	-- escape the one-at-a-time backpressure discipline.
 	local ok, err = self:emit_internal(event, true, true,
 		{ skip_breadcrumb_ring = true, defer_dispatch = true, skip_identity_stamp = true,
-			native_context = self.config.native_snapshot_enabled and (captured or {}) or nil,
+			native_context = captured or {},
 			derived_build = hint })
 	if not ok then
 		self:resend_pending()

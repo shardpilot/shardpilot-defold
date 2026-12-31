@@ -1538,6 +1538,13 @@ function M.prepare(client, event, trusted_frame_functions, options)
 		return nil, validate_err
 	end
 	local wire = compact_event(sanitized)
+	if options.native_context and options.native_context.abi and wire.platform == "android" then
+		for _, module in ipairs(wire.modules or {}) do
+			if module.name == "base.apk" or (module.debug_id or ""):match("^dmengine%-") then
+				module.abi = options.native_context.abi
+			end
+		end
+	end
 	-- Only the capture-time provider or scoped native snapshot can give a reason.
 	if withheld and not wire.anonymous_id and not wire.session_id then
 		wire.identity_withheld = withheld
