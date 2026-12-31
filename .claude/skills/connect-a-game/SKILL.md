@@ -15,12 +15,13 @@ purchases and accounts: where each begins, ends or changes. Find what sends even
 Then ask in **one** message:
 
 - **Consent.** The game's question stays as it is: words, moment, default. If it has none, propose
-  one: before the first event, two equal answers, none chosen, changeable later. Build it when they
+  one with its words: before the first event, two equal answers, none chosen, changeable later. Build it when they
   agree.
 - **Children.** Is the game made for them? Does it ask for an age?
 - **Crash reports** go out from the first start, also after a no, then without a player ID. Right,
   or only after a yes?
 - Whether the game has a server.
+
 - **The check.** They add the MCP server `https://app.shardpilot.com/api/analytics/v1/mcp` and sign in. A running
   session may not see its tools.
 - Missing addresses and keys.
@@ -83,11 +84,11 @@ shardpilot.track("boss_met", { boss = "dragon" })
 - Keep the object: the SDK measures the time.
 - Every game has screens: the title, the game, the result.
 - Send a tutorial step when the player has done it.
-- Only the game or only its server reports a type.
-- Only a server sends a purchase. Without one the person connects the store.
-- Call each once, where it happens, not in every frame.
+- With a server: each type from one side only, and purchases from the server. Without one the person
+  connects the store.
+- Call each where it happens, not in every frame. Earned and spent sums go out once a minute.
 
-**Never send one of these under a name of your own**, such as `level_started`. Replace what you find.
+**Never send one of these under your own name** (`level_started`): replace it.
 
 ## 4. Add the game's own events
 
@@ -123,4 +124,4 @@ For ShardPilot's own AI; keep what is right.
 
 ## 8. Say what you did
 
-What arrives, what is missing and why, and what you did not test: a release build, an ad, a phone.
+What arrives, what is missing and why, what you did not test: a release build, a phone.
