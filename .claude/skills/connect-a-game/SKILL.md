@@ -35,7 +35,7 @@ Follow the README of the SDK (https://github.com/shardpilot/shardpilot-defold).
 - **Consent.** Pass each answer on once with `shardpilot.set_consent`: the SDK keeps it. If the game keeps it too, compare with `shardpilot.get_consent_state` right after every start. Before a yes nothing leaves but the record of a no. Never ship a yes in the code.
 - **The visit.** Call `shardpilot.session_start()` at every start that finds a yes, and after a new yes. No SDK does it
   alone, and a second call begins a second visit.
-- **Crash reports.** `crash.init` with a key of its own starts them; `crash_hooks_enabled = true` adds errors of scripts. To wait for a yes: call it only then, and `crash.set_enabled(false)` after a later no. None from a game for children. If
+- **Crash reports.** `crash.init` with a key of its own starts them; `crash_hooks_enabled = true` adds errors of scripts. To wait for a yes: call it only then, and pass every later answer to `crash.set_enabled`. None from a game for children. If
   it asks for an age, start the SDK after it: no reports for a child or an unknown age.
 
 ## 3. Send what every game sends

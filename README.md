@@ -138,8 +138,9 @@ crash.init({
 
 They start with this call and do not wait for the answer about analytics; they carry no
 player ID unless you pass one. To send them only after a yes, make the call only then: at a
-start that finds a yes, and after a new one. After a later no call
-`crash.set_enabled(false)`. See [crash reporting](docs/crash.md).
+start that finds a yes, and after a new one. Pass every later answer to
+`crash.set_enabled`: a saved `false` stays until a `true` lifts it. See
+[crash reporting](docs/crash.md).
 
 ## Screens, features, tutorials, and optional Gameplay Layer
 
