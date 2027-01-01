@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## v0.30.7
+
+- A native crash reported after an update keeps the crashed app version and build when available. If the dump lacks a valid stamp, the SDK leaves the version unknown. Reserve Defold crash field 25 for this metadata. The optional identity snapshot stays off by default.
+- On Android, a captured LuaJIT process ABI can help identify the engine library in a base APK. Upload the matching unstripped library with the app version.
+- The getting-started guide and integration instructions explain how to choose keys, start a session, control crash reporting and find a failed connection.
+
 ## v0.30.6
 
 - An explicit missing analytics grant can now be recorded in the optional
