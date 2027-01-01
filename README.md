@@ -3,6 +3,10 @@
 Send analytics events from Defold with a pure Lua library. The SDK manages
 sessions, batches events and saves eligible events for retry after a restart.
 
+**With an AI coding tool:** give Claude Code, Cursor or another one this link, and it
+does all of the below:
+[`.claude/skills/connect-a-game/SKILL.md`](.claude/skills/connect-a-game/SKILL.md).
+
 ## Installation
 
 In `game.project`, add the following URL under **Project → Dependencies**.
@@ -14,20 +18,19 @@ next free dependency index.
 dependencies#0 = https://github.com/shardpilot/shardpilot-defold/archive/refs/tags/v0.30.6.zip
 ```
 
-An AI coding tool can connect your game for you: point it at
-[`.claude/skills/connect-a-game/SKILL.md`](.claude/skills/connect-a-game/SKILL.md).
-
 ## Send your first event
 
-Choose a test app and environment. Copy the publishable SDK key and the
-workspace, app and environment keys from the setup wizard. Replace the four
-placeholders in this script and attach it to a game object in your starting
-collection. Use the ingest URL from the wizard if it differs.
+Copy the workspace and app keys and one publishable SDK key for each environment
+from the setup wizard. Replace the placeholders in this script and attach it to a
+game object in your starting collection. Use the ingest URL from the wizard if it
+differs.
 
 <!-- doc-region: none -- standalone first-session script tested separately from the full policy example -->
 ```lua
 local shardpilot = require "shardpilot.sdk"
 
+-- The editor and debug builds are your tests, a release build is your players.
+local testing = sys.get_engine_info().is_debug
 -- In a separate debug installation, set your own test answer to true or false.
 local answer_while_testing = nil
 
@@ -60,10 +63,10 @@ end
 function init(self)
     local ok, err = shardpilot.init({
         ingest_url = "https://ingest.shardpilot.com",
-        publishable_key = "YOUR_PUBLISHABLE_KEY",
         workspace_key = "YOUR_WORKSPACE_KEY",
         app_key = "YOUR_APP_KEY",
-        environment_key = "YOUR_ENVIRONMENT_KEY",
+        environment_key = testing and "develop" or "production",
+        publishable_key = testing and "YOUR_DEVELOP_KEY" or "YOUR_PRODUCTION_KEY",
         app_version = sys.get_config_string("project.version", "1.0"),
     })
     if not ok then
@@ -74,8 +77,7 @@ function init(self)
     local choice = shardpilot.get_consent_state()
     if choice == "granted" then
         send_first_event(self)
-    elseif choice == "unknown" and answer_while_testing ~= nil
-        and sys.get_engine_info().is_debug then
+    elseif choice == "unknown" and answer_while_testing ~= nil and testing then
         on_analytics_choice(self, answer_while_testing)
     end
 end
@@ -109,11 +111,44 @@ Here `url` addresses the script above and `allowed` is a boolean.
 msg.post(url, "analytics_choice", { allowed = allowed })
 ```
 
-Only a grant starts a session. The SDK reports `app.session_started` for
-you. For mobile delivery, forward window events from your existing listener
+Only a grant starts a session. **`session_start()` is yours to call**, at every start
+that finds a yes and after a new one, as the script does. It sends
+`app.session_started`; without it a player who only opens the game is not counted. A
+second call begins a second visit. For mobile delivery, forward window events from your existing listener
 to `shardpilot.on_window_event(event)`. See [session handling](docs/sdk-reference.md#offline-durability-event-spool).
 In some places a game may start without asking the player's age: see
 [Start without the age question](docs/sdk-reference.md#start-without-the-age-question).
+
+## Report crashes
+
+Crash reports have a module, an address and a key of their own:
+
+<!-- doc-region: none -- the smallest crash setup, for the init of the script above -->
+```lua
+local crash = require "shardpilot.crash"
+
+crash.init({
+    crash_url = "YOUR_CRASH_URL",
+    crash_key = "YOUR_CRASH_KEY",
+    app_key = "YOUR_APP_KEY",
+    app_version = sys.get_config_string("project.version", "1.0"),
+    crash_hooks_enabled = true, -- errors of your scripts too
+})
+```
+
+They start with this call and do not wait for the answer about analytics; they carry no
+player ID unless you pass one. To let them wait for a yes, add
+`previous_crash_capture_enabled = false` to the call, so that a crash of the run before stays
+on the device too, and run this after the start and after every answer:
+
+<!-- doc-region: none -- the switch for the setup above -->
+```lua
+local yes = shardpilot.get_consent_state() == "granted"
+crash.set_enabled(yes)
+if yes then crash.capture_previous() end
+```
+
+A saved `false` stays until a `true` lifts it. See [crash reporting](docs/crash.md).
 
 ## Screens, features, tutorials, and optional Gameplay Layer
 
@@ -203,6 +238,8 @@ Open **Settings → Events → DebugView** in the same app and environment and l
   this script waits for the consent dialog.
 - Check that your publishable key matches the app and environment. Never put
   a server token in a game. Keep calling `shardpilot.update(dt)` each frame.
+- `pprint(shardpilot.snapshot())` names a connection that fails in `last_error` and
+  `last_consent_error`. A call that returned `true` is only queued.
 - In debug builds of this source, the SDK reports the first event blocked
   by a missing choice, the first confirmed delivery and the first refusal
   once each. Check the [individual event verdicts](docs/sdk-reference.md#batch-verdicts)
