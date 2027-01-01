@@ -1,7 +1,7 @@
 # Release
 
 Each SDK version is published as the matching Git tag and GitHub Release. The in-tree version sets the intended tag and release
-(currently `v0.30.6` for both). The owner publishes them after the release checks. This is an early alpha
+(currently `v0.30.7` for both). The owner publishes them after the release checks. This is an early alpha
 pre-release: the API is unstable and may change before v1.
 
 **Tag lag is normal, and the version above leads the tag.** In-tree version
@@ -20,21 +20,61 @@ documentation-only patch directly on top of `v0.10.0` rather than from a
 version-bump merge, so it still declares `M.VERSION = "0.10.0"`. That was
 deliberate: a version bump in it would have made the patch harder to verify.
 
-**Check an off-main tag before you push it.** A tag archive is fetchable the
-moment the tag exists, and a `push`-triggered workflow necessarily runs after
-that point — so the check that counts is the one you run first. This applies to
-any tag cut from somewhere other than a merge on `main`, as `v0.10.1` was.
+## Publish an SDK version
 
-Run `./scripts/check_public_surface.sh` from a checkout OF THE TAGGED TREE
-before pushing the tag. From a detached worktree at the tag:
+Use Bash, Git and GitHub CLI from a clean checkout of the public repository. Confirm the release pull request has merged and the required checks have passed. Run the following blocks in the same shell. For this release, confirm the merged changes include both the native build stamp and the updated getting-started guide.
 
 ```bash
-git worktree add /tmp/tagcheck <the-commit-to-tag>
-cd /tmp/tagcheck && ./scripts/check_public_surface.sh   # must exit 0
+set -euo pipefail
+repo=shardpilot/shardpilot-defold
+tag=v0.30.7
+git fetch origin main
+test -z "$(git status --porcelain)"
+commit=$(git rev-parse HEAD)
+test "$commit" = "$(git rev-parse origin/main)"
+git log -1 --format='%H %s'
+test "$(awk '/^## v/ { print $2; exit }' CHANGELOG.md)" = "$tag"
+./scripts/check_versions.sh
+./scripts/check_library.sh
+./scripts/check_public_surface.sh
+work=$(mktemp -d)
+awk -v tag="$tag" '/^## / { if (seen) exit; seen = ($2 == tag); next } seen { print }' CHANGELOG.md > "$work/notes.md"
+test -s "$work/notes.md"
+cat "$work/notes.md"
+git archive --format=zip --prefix="shardpilot-defold-${tag#v}/" "$commit" > "$work/review.zip"
+unzip -tq "$work/review.zip"
 ```
 
-This is a procedure, not a gate, and it is written down here because that is
-the honest description of it — the run before the push is the whole control.
+Read the notes and confirm the printed commit is the intended release. GitHub provides the tagged source archive used by Defold. It needs no separately uploaded binary. Check for an existing tag before creating one.
+
+```bash
+remote=$(git ls-remote --tags origin "refs/tags/$tag")
+test -z "$remote"
+test -z "$(git status --porcelain)"
+git tag -a "$tag" "$commit" -m "$tag"
+./scripts/check_versions.sh --release
+git push origin "refs/tags/$tag"
+```
+
+If a tag already exists, stop and verify its target. Never move a published tag. For a local tag left by an interrupted run, check its commit and the remote before continuing. After a push, confirm the tag resolves to the reviewed commit and the tag checks passed. If only publication failed, resume at the missing release step after this verification.
+
+```bash
+published=$(git ls-remote --tags origin "refs/tags/$tag^{}" | awk '{print $1}')
+test "$published" = "$commit"
+gh release create "$tag" --repo "$repo" --verify-tag --title "$tag" --notes-file "$work/notes.md"
+gh release view "$tag" --repo "$repo" --json tagName,isDraft,isPrerelease,url
+curl --fail --location --silent --show-error "https://github.com/$repo/archive/refs/tags/$tag.zip" --output "$work/published.zip"
+unzip -tq "$work/published.zip"
+for file in game.project shardpilot/version.lua CHANGELOG.md; do
+  unzip -p "$work/published.zip" "shardpilot-defold-${tag#v}/$file" | cmp - "$file"
+done
+```
+
+Confirm the release is public and the dependency resolves in a clean Defold project. Keep the release URL and commit ID. If the release already exists, skip creation and run the readback steps.
+
+## v0.30.7 release notes
+
+Reserve engine user field 25 for the build stamp. After a crash, install a newer version before forwarding the dump. Confirm the report names the earlier build and carries no player or session identifier by default. A crash before initialization has no stamp. Check a test build and a store build against the [first session guide](../README.md) and [native crash setup](crash.md#which-build-crashed).
 
 ## v0.30.6 release notes
 

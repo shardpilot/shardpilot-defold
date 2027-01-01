@@ -1,5 +1,5 @@
 local M = {}
 
-M.VERSION = "0.30.6"
+M.VERSION = "0.30.7"
 
 return M

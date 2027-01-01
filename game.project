@@ -1,6 +1,6 @@
 [project]
 title = ShardPilot Defold SDK
-version = 0.30.6
+version = 0.30.7
 
 [bootstrap]
 main_collection = /test/harness.collectionc
