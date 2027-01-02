@@ -153,9 +153,14 @@ static ExtensionResult InitializePlay(ExtensionParams* params) {
 }
 #endif
 
+#if defined(DM_PLATFORM_IOS)
+extern ExtensionResult InitializeDemo(ExtensionParams*);
+static ExtensionResult InitializePlay(ExtensionParams* params) { return InitializeDemo(params); }
+#endif
+
 #if defined(DM_DECLARE_EXTENSION_3)
 static ExtensionResult RegisterPlay(HExtension handle) {
-#if defined(ANDROID)
+#if defined(ANDROID) || defined(DM_PLATFORM_IOS)
     ExtensionSetInitializeFn(handle, InitializePlay);
 #else
     (void)handle;
@@ -166,7 +171,7 @@ static ExtensionResult RegisterPlay(HExtension handle) {
 DM_DECLARE_EXTENSION(ShardPilotPlay, RegisterPlay, 0);
 #else
 // Defold before 1.14.2 has only the declaration with every callback in it.
-#if !defined(ANDROID)
+#if !defined(ANDROID) && !defined(DM_PLATFORM_IOS)
 static ExtensionResult InitializePlay(ExtensionParams*) {
     return EXTENSION_RESULT_OK;
 }

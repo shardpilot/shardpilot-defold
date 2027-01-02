@@ -565,6 +565,11 @@ run(function()
 	assert(#sdk.promotion_lineup(store, "more_games", context) == 0)
 	assert(sdk.shutdown())
 
+	local paused, restores, gain = false, 0, 0.35
+	cfg.pause_for_promotion_demo = function()
+		paused = true
+		return function() paused, restores = false, restores + 1 end
+	end
 	cfg.promotions_enabled = true
 	local file = "\137PNG\13\10\26\10\0\0\0\13IHDR\0\0\0\128\0\0\0\128" .. string.rep("\0", 9)
 	local hash = sha256(file)
@@ -624,7 +629,25 @@ run(function()
 	opened = nil
 	assert(controller:play(1, context) and native_url == expected and not opened, "missing native handoff")
 	assert(controller:click(1, context) and opened == "https://play.google.com/store/apps/details?id=com.example.peak")
-	shardpilot_demo = nil
+	local was_sound, panel = sound, false
+	sound = {get_group_gain = function() return gain end, set_group_gain = function(_, value) gain = value end}
+	shardpilot_demo.is_open = function() return panel end
+	shardpilot_demo.open = function(url) panel = url == expected; return panel end
+	assert(controller:play(1, context) and paused and gain == 0, "pause and mute the game before showing the demo")
+	assert(not controller:play(1, context))
+	panel = false
+	sdk.update(0)
+	sdk.update(0)
+	assert(not paused and gain == 0.35 and restores == 1, "restore the earlier gain once")
+	shardpilot_demo.open = function() return false end
+	assert(not controller:play(1, context) and gain == 0.35 and not paused and restores == 2)
+	gain = 0
+	shardpilot_demo.open = function() panel = true; return true end
+	assert(controller:play(1, context) and paused and gain == 0)
+	panel = false
+	sdk.update(0)
+	assert(not paused and gain == 0 and restores == 3, "keep a muted host muted")
+	shardpilot_demo, sound = nil, was_sound
 	assert(visible and controller:update(context))
 	assert(not sdk.has_promotion_demo(card, {presentation_allowed = true, child = true, age = 18}))
 	assert(not sdk.has_promotion_demo(card, {presentation_allowed = true, age = 12}))

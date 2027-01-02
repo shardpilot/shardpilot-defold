@@ -25,15 +25,39 @@ local function open_listing(url)
 	return sys.open_url(url)
 end
 
-local function open_demo(url)
+function Actions:finish_demo(closing)
+	local panel = self.panel
+	if not panel or (not closing and panel.native.is_open()) then return end
+	self.panel = nil
+	if closing then pcall(panel.native.close) end
+	pcall(sound.set_group_gain, "master", panel.gain)
+	pcall(panel.resume)
+end
+
+local function open_demo(self, url)
+	if self.custom_open then return self.custom_open(url) end
 	local native = rawget(_G, "shardpilot_demo")
-	if native and native.open then return native.open(url) end
-	return open_listing(url)
+	if not native or not native.open then return open_listing(url) end
+	if not native.is_open then return native.open(url) end -- Android pauses the host activity.
+	if not self.pause_demo or not sound or not sound.get_group_gain or not sound.set_group_gain then return open_listing(url) end
+	if self.panel or native.is_open() then return false end
+	local gain = sound.get_group_gain("master")
+	if type(gain) ~= "number" then return open_listing(url) end
+	local resume = self.pause_demo()
+	if type(resume) ~= "function" then return false end
+	self.panel = {native = native, gain = gain, resume = resume}
+	local muted = pcall(sound.set_group_gain, "master", 0)
+	if muted and self.live() then
+		local ok, opened = pcall(native.open, url)
+		if ok and opened then return true end
+	end
+	self:finish_demo(true)
+	return false
 end
 
 function M.new(selection, live, emit, open_url, dropped, attribution)
 	return setmetatable({ selection = selection, live = live, emit = emit, open_url = open_url or open_listing, attribution = attribution,
-		open_demo = open_url or open_demo, handles = setmetatable({}, { __mode = "k" }), shelf_reports = {}, dropped = dropped }, Actions)
+		custom_open = open_url, handles = setmetatable({}, { __mode = "k" }), shelf_reports = {}, dropped = dropped }, Actions)
 end
 
 function Actions:bind(card, media_bytes, shelf)
@@ -145,7 +169,7 @@ function Actions:open_promotion_demo(handle, context)
 	local card = state.card
 	local code = link_for_tap(self, card, context)
 	local fragment = code and "link:" .. code or card.store .. ":" .. card.store_id
-	local ok, opened = pcall(self.open_demo, card.demo .. "#" .. fragment)
+	local ok, opened = pcall(open_demo, self, card.demo .. "#" .. fragment)
 	return ok and opened == true
 end
 
