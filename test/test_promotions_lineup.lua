@@ -666,5 +666,53 @@ run(function()
 	assert(handle:shutdown())
 end)
 
+local function open_shelf_refresh(replacement)
+	local sha256 = require "shardpilot.sha256"
+	local file = "\137PNG\13\10\26\10\0\0\0\13IHDR\0\0\0\128\0\0\0\128" .. string.rep("\0", 9)
+	local body = with_demo(golden.ready.body:gsub('"bytes":632', '"bytes":' .. #file):gsub(string.rep("a", 64), sha256(file)))
+	local tag = '"g9-' .. sha256(body) .. '"'
+	disk = {}
+	local reader = lineup.new(cfg())
+	next_response = {status = 200, response = body, headers = {etag = tag}}
+	assert(reader:fetch())
+	reader.cached_media = function() return file end
+	local selector = require("shardpilot.promotions_selection").new(reader)
+	local events = {}
+	local actions = require("shardpilot.promotions_actions").new(selector, function() return true end,
+		function(name) events[#events + 1] = name end)
+	local visible, play
+	local view = require("shardpilot.promotions_shelf").new(selector, actions, {
+		max_cards = 1, decode = function() return {width = 128, height = 128, buffer = "pixels"} end,
+		add = function() return true end, remove = function() end,
+		set_open = function(_, active) visible = active end, set_demo = function(_, _, active) play = active end,
+	})
+	local context = {age = 18, presentation_allowed = true}
+	assert(view:show("google_play", "more_games", context) and visible and play)
+	hold_callbacks = true
+	socket.now = socket.now + 300
+	assert(reader:fetch({if_stale = true}) and requests[2].headers["If-None-Match"] == tag)
+	assert(view:update(context) and visible, "the open shelf closed before the refresh answered")
+	assert(not play and not selector:is_promotion_ready("google_play", "more_games", context))
+	socket.now = socket.now + 59
+	assert(view:update(context) and visible)
+	held_callbacks[1]({status = 304, response = "", headers = {etag = tag}})
+	assert(view:update(context) and visible and play and #events == 1)
+	socket.now = socket.now + 300
+	assert(reader:fetch({if_stale = true}))
+	if replacement then
+		held_callbacks[2]({status = 200, response = replacement.body, headers = replacement.headers})
+		assert(not view:update(context) and not visible and events[2] == "promotion_closed")
+		return
+	end
+	held_callbacks[2]({status = 0})
+	socket.now = socket.now + 59
+	assert(view:update(context) and visible and not play)
+	socket.now = socket.now + 1
+	assert(not view:update(context) and not visible and #events == 2 and events[2] == "promotion_closed")
+end
+run(open_shelf_refresh)
+run(function() open_shelf_refresh(golden.off) end)
+run(function() open_shelf_refresh(golden.eligible_empty) end)
+
 os.remove = remove
 print(string.format("test_promotions_lineup: %d passed", passed))

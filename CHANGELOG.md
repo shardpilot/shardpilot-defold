@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## v0.31.1
+
+- The open More Games shelf stays visible for up to one minute while the five-minute refresh completes. An unchanged reply renews the shelf without another impression. Play still requires a fresh lineup.
+- In the sample, tapping an eligible demo card or its primary **Play** button opens the demo. **Open** takes the player to the store.
+
 ## v0.31.0
 
 - The More Games shelf can show **Play** alongside **View**. Play opens a demo in the system browser and leaves the shelf available on return. Playing a demo does not count as a store click. Promotions remain off by default.

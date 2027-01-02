@@ -131,7 +131,7 @@ function Shelf:update(context)
 		return false
 	end
 	local now = clock.unix_ms()
-	local tag, scope = self.selection.lineup:shelf_identity(self.store, now, context.offline == true)
+	local tag, scope = self.selection.lineup:shelf_identity(self.store, now, context.offline == true, self.tag)
 	if tag ~= self.tag or scope ~= self.scope then self:dismiss(); return false end
 	local local_now = os.date("%Y-%m-%dT%H:%M:%S", math.floor(now / 1000))
 	for slot, item in pairs(self.visible) do
