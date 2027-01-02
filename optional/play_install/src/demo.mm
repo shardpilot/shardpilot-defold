@@ -146,6 +146,21 @@ static __weak ShardPilotDemoPanel *active;
         [UIApplication.sharedApplication openURL:action.request.URL options:@{} completionHandler:nil];
 }
 
+// HTTP errors can commit as ordinary documents. Only the initial page
+// owns native Retry. The loaded page handles its own game frame.
+- (void)webView:(WKWebView *)web decidePolicyForNavigationResponse:(WKNavigationResponse *)response
+        decisionHandler:(void (^)(WKNavigationResponsePolicy))reply {
+    WKNavigation *pending = self.pending;
+    if (web == self.browser && pending && response.isForMainFrame &&
+        [response.response isKindOfClass:NSHTTPURLResponse.class] &&
+        ((NSHTTPURLResponse *)response.response).statusCode != 200) {
+        reply(WKNavigationResponsePolicyCancel);
+        [self failed:pending];
+        return;
+    }
+    reply(WKNavigationResponsePolicyAllow);
+}
+
 - (void)webView:(WKWebView *)web didCommitNavigation:(WKNavigation *)nav {
     if (web != self.browser || nav != self.pending) return;
     self.pending = nil;
