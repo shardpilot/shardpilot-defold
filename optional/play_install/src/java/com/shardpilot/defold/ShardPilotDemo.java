@@ -68,7 +68,8 @@ public final class ShardPilotDemo extends Activity {
             panel.setOnApplyWindowInsetsListener((v, insets) -> {
                 android.graphics.Insets safe = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
                 v.setPadding(safe.left, safe.top, safe.right, 0);
-                return insets;
+                // The page also uses CSS safe-area insets. Forward only what remains.
+                return insets.inset(safe.left, safe.top, safe.right, 0);
             });
         }
         setContentView(panel);
