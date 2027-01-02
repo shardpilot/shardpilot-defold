@@ -619,6 +619,12 @@ run(function()
 	local controller = assert(sdk.show_more_games_shelf(store, "more_games", context, renderer))
 	local expected = demo_url .. "#google_play:com.example.peak"
 	assert(play and controller:play(1, context) and opened == expected)
+	local native_url
+	shardpilot_demo = { open = function(url) native_url = url; return true end }
+	opened = nil
+	assert(controller:play(1, context) and native_url == expected and not opened, "missing native handoff")
+	assert(controller:click(1, context) and opened == "https://play.google.com/store/apps/details?id=com.example.peak")
+	shardpilot_demo = nil
 	assert(visible and controller:update(context))
 	assert(not sdk.has_promotion_demo(card, {presentation_allowed = true, child = true, age = 18}))
 	assert(not sdk.has_promotion_demo(card, {presentation_allowed = true, age = 12}))

@@ -1,1 +1,2 @@
 -keep class com.shardpilot.defold.PlayReferrer { *; }
+-keep class com.shardpilot.defold.ShardPilotDemo { *; }

@@ -25,9 +25,15 @@ local function open_listing(url)
 	return sys.open_url(url)
 end
 
+local function open_demo(url)
+	local native = rawget(_G, "shardpilot_demo")
+	if native and native.open then return native.open(url) end
+	return open_listing(url)
+end
+
 function M.new(selection, live, emit, open_url, dropped, attribution)
 	return setmetatable({ selection = selection, live = live, emit = emit, open_url = open_url or open_listing, attribution = attribution,
-		handles = setmetatable({}, { __mode = "k" }), shelf_reports = {}, dropped = dropped }, Actions)
+		open_demo = open_url or open_demo, handles = setmetatable({}, { __mode = "k" }), shelf_reports = {}, dropped = dropped }, Actions)
 end
 
 function Actions:bind(card, media_bytes, shelf)
@@ -139,7 +145,7 @@ function Actions:open_promotion_demo(handle, context)
 	local card = state.card
 	local code = link_for_tap(self, card, context)
 	local fragment = code and "link:" .. code or card.store .. ":" .. card.store_id
-	local ok, opened = pcall(self.open_url, card.demo .. "#" .. fragment)
+	local ok, opened = pcall(self.open_demo, card.demo .. "#" .. fragment)
 	return ok and opened == true
 end
 

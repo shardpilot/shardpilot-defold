@@ -56,6 +56,24 @@ static bool Connect(JNIEnv* env, jobject activity, Connection* c) {
     return false;
 }
 
+static int OpenDemo(lua_State* L) {
+    const char* url = luaL_checkstring(L, 1);
+    dmAndroid::ThreadAttacher thread;
+    JNIEnv* env = thread.GetEnv();
+    if (!env || !thread.GetActivity()) return 0;
+    if (env->PushLocalFrame(8) < 0) { Failed(env); return 0; }
+    jclass type = dmAndroid::LoadClass(env, "com.shardpilot.defold.ShardPilotDemo");
+    jmethodID open = Failed(env) || !type ? 0 :
+        env->GetStaticMethodID(type, "open", "(Landroid/app/Activity;Ljava/lang/String;)Z");
+    jstring address = Failed(env) || !open ? 0 : env->NewStringUTF(url);
+    bool ok = !Failed(env) && address &&
+        env->CallStaticBooleanMethod(type, open, thread.GetActivity()->clazz, address);
+    if (Failed(env)) ok = false;
+    env->PopLocalFrame(0);
+    lua_pushboolean(L, ok);
+    return 1;
+}
+
 static int Start(lua_State* L) {
     Connection* c = (Connection*)lua_newuserdata(L, sizeof(Connection));
     c->instance = 0;
@@ -126,6 +144,9 @@ static ExtensionResult InitializePlay(ExtensionParams* params) {
     lua_setfield(L, -2, "__gc");
     lua_pop(L, 1);
     static const luaL_Reg functions[] = {{"start", Start}, {"poll", Poll}, {"close", Close}, {0, 0}};
+    static const luaL_Reg demos[] = {{"open", OpenDemo}, {0, 0}};
+    luaL_register(L, "shardpilot_demo", demos);
+    lua_pop(L, 1);
     luaL_register(L, "shardpilot_play_referrer", functions);
     lua_pop(L, 1);
     return EXTENSION_RESULT_OK;
