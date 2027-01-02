@@ -589,6 +589,8 @@ Keep calling the SDK update and the shelf controller's update while the shelf is
 
 For an eligible demo, the included GUI opens it when the player taps the card or the primary **Play** button. **Open** visits the store. A custom renderer can implement `renderer:set_demo(node, available)` to toggle its Play button. Call `controller:play(slot, context)` for that button and `controller:click(slot, context)` for the store. Keep calling `update` so an expired button disappears.
 
+For a Google Play shelf, the current launch's separate Play attribution choice determines whether the store button and demo use the same counted install link. Record that choice with `set_play_attribution_consent`. Without a grant or a valid card code, after withdrawal, or in a child context, the store action opens the direct listing. Analytics and counter consent do not grant attribution.
+
 ### Custom cards and counter consent
 
 Call `is_promotion_ready(store, placement, context)` before rendering. `promotion_lineup(store, placement, context)` returns card views

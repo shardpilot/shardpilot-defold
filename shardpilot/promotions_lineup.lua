@@ -141,9 +141,13 @@ local function valid_demo(value)
 	local base, code = value.url:match("^(https://[^/?#@\\%s]+/)([23456789abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ]+)$")
 	return base and valid_base(base) and #code == 16
 end
-local function check_entry(e, en)
+local function check_entry(e, en, allow_link)
 	if not required_keys(en, ENTRY_KEYS) or (en.fields.demo and not valid_demo(e.demo)) then return false end
 	local f = en.fields
+	if f.link then
+		local code = type(e.link) == "table" and e.link.code
+		if not allow_link or type(code) ~= "string" or #code ~= 22 or not code:match("^[A-Za-z0-9_-]+[AQgw]$") then return false end
+	end
 	if not (f.promotion_key.kind == "string" and valid_key(e.promotion_key) and f.promoted_game_key.kind == "string" and valid_key(e.promoted_game_key)
 		and f.store_id.kind == "string" and utf8_ok(e.store_id, 1, 255, true, true) and str_in(f.tier, e.tier, TIERS)
 		and int_ok(f.share_percent, e.share_percent, 0, 100, true) and (e.tier ~= "filler" or f.share_percent.kind == "null")
@@ -233,7 +237,7 @@ function M.parse_lineup(body)
 		if en.kind ~= "array" or #en.items > 16 then return nil end
 		for j = 1, #en.items do
 			local e, enode = p.entries[j], en.items[j]
-			if not check_entry(e, enode) or seen_pr[e.promotion_key] then return nil end
+			if not check_entry(e, enode, doc.store == "google_play" and p.kind == "shelf") or seen_pr[e.promotion_key] then return nil end
 			seen_pr[e.promotion_key] = true
 			local st = enode.fields.share_percent.kind == "null" and "null" or tostring(e.share_percent)
 			if tier_sh[e.tier] ~= nil and tier_sh[e.tier] ~= st then return nil end

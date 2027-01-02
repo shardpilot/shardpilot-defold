@@ -104,6 +104,7 @@ function Selection:candidates(store, key, context, apply_caps)
 			if version then
 				local place_count_key, promo_count_key = counters.keys(key, entry.promotion_key)
 				local card = { store = store, tag = tag, scope = scope, placement_key = key, kind = placement.kind,
+					link_code = entry.link and entry.link.code,
 					demo = entry.demo and entry.demo.url, minimum_age = entry.minimum_age, host_age = document.host_minimum_age,
 					promotion_key = entry.promotion_key, promoted_game_key = entry.promoted_game_key, store_id = entry.store_id,
 					creative_version_id = version, rendition = rendition, title = text.title, line = text.line,
