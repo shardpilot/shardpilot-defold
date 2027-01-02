@@ -1,0 +1,8 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.shardpilot.defold">
+    <uses-sdk android:targetSdkVersion="{{android.target_sdk_version}}" />
+    <application>
+        <activity android:name="com.shardpilot.defold.ShardPilotDemo"
+            android:exported="false" android:theme="@android:style/Theme.Material.NoActionBar"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden" />
+    </application>
+</manifest>
