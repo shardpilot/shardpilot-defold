@@ -51,6 +51,10 @@ local lineup, client_mod = require "shardpilot.promotions_lineup", require "shar
 local fh = assert(io.open("test/golden/promotions-lineup-v1.json", "rb"))
 local golden = json.decode(fh:read("*a"))
 fh:close()
+local demo_url = "https://play.example.org/23456789abcdefgh"
+local function with_demo(body)
+	return (body:gsub('"promotion_key":', '"demo":{"url":"' .. demo_url .. '","future":1},"promotion_key":'))
+end
 local passed = 0
 local function run(fn) requests, held_callbacks, hold_callbacks, socket.now = {}, {}, false, 1700000000; fn(); passed = passed + 1 end
 local function cfg(over)
@@ -102,7 +106,17 @@ end)
 run(function()
 	local ready = golden.ready.body
 	assert(lineup.parse_lineup(ready .. string.rep(" ", 65537 - #ready)) == nil and lineup.parse_lineup(ready:gsub('"schema_version":1', '"schema_version":1,"schema_version":1', 1)) == nil)
-	assert(lineup.parse_lineup(ready:gsub('"delivery":"ready"', '"delivery":"ready","extra":1', 1)) == nil and lineup.parse_lineup(ready:gsub('"lineup_version":8', '"lineup_version":0', 1)) == nil)
+	assert(lineup.parse_lineup(with_demo(ready)).placements[1].entries[1].demo.url == demo_url)
+	for _, invalid in ipairs({'null', '{}', '{"url":false}', '{"url":"http://play.example.org/23456789abcdefgh"}',
+		'{"url":"https://play.example.org/23456789abcdefg0"}', '{"url":"https://play.example.org/23456789abcdefgh?x"}'}) do
+		assert(not lineup.parse_lineup(ready:gsub('"promotion_key":', '"demo":' .. invalid .. ',"promotion_key":')))
+	end
+	local extended = ready:gsub("{", '{"future":{"values":[1,true,null]},')
+	local before = assert(lineup.parse_lineup(ready)).placements[1].entries[1]
+	local after = assert(lineup.parse_lineup(extended), "unknown members at every level").placements[1].entries[1]
+	assert(before.promotion_key == after.promotion_key and before.texts[1].title == after.texts[1].title)
+	assert(before.variants[1].creative_version_id == after.variants[1].creative_version_id)
+	assert(lineup.parse_lineup(ready:gsub('"lineup_version":8', '"lineup_version":0', 1)) == nil)
 	assert(lineup.parse_lineup(golden.holdout.body:gsub('"2027%-01%-15T00:00:00Z"', 'null', 1)) == nil and lineup.parse_lineup(golden.off.body:gsub('"placements":%[%]', '"placements":[{}]', 1)) == nil)
 	assert(lineup.parse_lineup(ready:gsub('2026%-11%-20T12:00:00Z', '2026-02-30T12:00:00Z', 1)) == nil and lineup.parse_lineup(golden.local_window.body:gsub('2026%-12%-10T22:00:00', '2026-12-01T08:00:00', 1)) == nil)
 	assert(lineup.parse_lineup(ready:gsub('https://media.example.com/', 'http://media.example.com/', 1)) == nil and lineup.parse_lineup(ready:gsub('smver_019a0000%-0000%-7000%-8000%-000000000001', 'bad_id', 1)) == nil)
@@ -256,6 +270,57 @@ sys.get_save_file = function(namespace, filename) return namespace .. "/" .. fil
 sys.load = function(path) return copy(disk[path] or {}) end
 sys.save = function(path, value) disk[path] = copy(value); return true end
 os.remove = function(path) disk[path] = nil; return true end
+
+run(function()
+	local sha256, selector = require "shardpilot.sha256", require "shardpilot.promotions_selection"
+	local actions = require "shardpilot.promotions_actions"
+	for _, store in ipairs({"app_store", "google_play"}) do
+		disk = {}
+		local id = store == "app_store" and "12345678" or "com.example.peak"
+		local source = golden.ready.body:gsub("google_play", store):gsub("com%.example%.peak", id)
+		local reader = lineup.new(cfg({store = store}))
+		local function accept(body)
+			local tag = '"g8-' .. sha256(body) .. '"'
+			next_response = { status = 200, response = body, headers = {etag = tag} }
+			assert(reader:fetch())
+			return tag
+		end
+		accept(source)
+		reader.cached_media = function() return "icon" end
+		local selection = selector.new(reader)
+		local context = { age = 18, presentation_allowed = true, offline = true }
+		local function card()
+			local cards = selection:promotion_lineup(store, "more_games", context)
+			assert(#cards == 1)
+			return cards[1]
+		end
+		local first = card()
+		accept((source:gsub("{", '{"future":{"array":[1,false]},')))
+		local second = card()
+		for _, key in ipairs({"title", "line", "promotion_key", "creative_version_id", "store_id"}) do
+			assert(first[key] == second[key], key)
+		end
+		local events, opened = {}, {}
+		local actor = actions.new(selection, function() return true end, function(event) events[#events + 1] = event end,
+			function(url) opened[#opened + 1] = url; return true end)
+		assert(not actor:has_promotion_demo(actor:bind(second), context))
+		local tag = accept(with_demo(source))
+		local handle = actor:bind(card())
+		assert(actor:report_promotion_shown(handle, context))
+		socket.now = socket.now + 299
+		assert(actor:open_promotion_demo(handle, context))
+		assert(opened[1] == demo_url .. "#" .. store .. ":" .. id)
+		socket.now = socket.now + 1
+		assert(card().title == first.title)
+		assert(not actor:has_promotion_demo(handle, context) and not actor:open_promotion_demo(handle, context))
+		next_response = {status = 304, response = "", headers = {etag = tag}}
+		assert(reader:fetch() and actor:open_promotion_demo(handle, context))
+		assert(#opened == 2 and #events == 1 and events[1] == "promotion_shown")
+		accept(source)
+		assert(not actor:open_promotion_demo(handle, context))
+		assert(actor:report_promotion_closed(handle))
+	end
+end)
 
 run(function()
 	local c = lineup.new(cfg())
@@ -475,6 +540,7 @@ run(function()
 	local context = {presentation_allowed = true, age = 18}
 	local controller = assert(sdk.show_more_games_shelf("google_play", "more_games", context, view))
 	assert(visible and not controller.actions)
+	assert(not controller:play(1, context), "plain cards have no demo")
 	assert(sdk.shutdown())
 	assert(not controller:update(context) and not visible)
 end)
@@ -507,7 +573,7 @@ run(function()
 	local ad = placement:gsub('"more_games"', '"ad"'):gsub('"shelf"', '"interstitial"')
 		:gsub('"kind":"icon"', '"kind":"image"'):gsub('"orientation":"any"', '"orientation":"portrait"')
 		:gsub('"share_percent":70', '"share_percent":100')
-	body = prefix .. placement .. "," .. ad .. "]}"
+	body = with_demo(prefix .. placement .. "," .. ad .. "]}")
 	local tag = '"g9-' .. sha256(body) .. '"'
 	next_response = {status = 200, response = body, headers = {etag = tag}}
 	hold_callbacks = true
@@ -530,6 +596,8 @@ run(function()
 	assert(sdk.is_promotion_ready(store, "more_games", context))
 	local card = assert(sdk.promotion_lineup(store, "ad", context)[1])
 	assert(card.image_bytes == file and not card.rendition and not card.scope)
+	assert(sdk.has_promotion_demo(card, context))
+	assert(not sdk.open_promotion_demo(card, context))
 	assert(not sdk.report_promotion_shown({title = card.title}, context))
 	assert(sdk.report_promotion_shown(card, context) and not sdk.is_promotion_ready(store, "ad", context))
 	assert(next(storage.load_promotion_record(scope, "counters")) == nil)
@@ -542,14 +610,28 @@ run(function()
 	assert(sdk.report_promotion_shown(assert(sdk.promotion_lineup(store, "ad", context)[1]), context))
 	assert(next(storage.load_promotion_record(scope, "counters")) ~= nil)
 
-	local visible, opened = false, nil
+	local visible, opened, play = false, nil, false
 	sys.open_url = function(url) opened = url; return true end
 	local renderer = {max_cards = 1, decode = function() return {width = 128, height = 128, buffer = "pixels"} end,
 		add = function(_, _, title) assert(title == "Puzzle Peak"); return true end,
 		set_open = function(_, value) visible = value end, remove = function() end}
+	renderer.set_demo = function(_, _, ready) play = ready end
 	local controller = assert(sdk.show_more_games_shelf(store, "more_games", context, renderer))
+	local expected = demo_url .. "#google_play:com.example.peak"
+	assert(play and controller:play(1, context) and opened == expected)
+	assert(visible and controller:update(context))
+	assert(not sdk.has_promotion_demo(card, {presentation_allowed = true, child = true, age = 18}))
+	assert(not sdk.has_promotion_demo(card, {presentation_allowed = true, age = 12}))
+	assert(not sdk.has_promotion_demo(card, {presentation_allowed = false, age = 18}))
+	opened = nil
+	assert(sdk.open_promotion_demo(card, context) and opened == expected)
 	assert(visible and not controller.actions and controller:click(1, context))
 	assert(opened == "https://play.google.com/store/apps/details?id=com.example.peak")
+	context.offline = true
+	socket.now = socket.now + 270
+	opened = nil
+	assert(controller:update(context) and visible and not play)
+	assert(not controller:play(1, context) and not opened, "the stale shelf must not launch a demo")
 	assert(not controller:update({child = true, presentation_allowed = false}))
 	assert(next(storage.load_promotion_record(scope, "counters")) == nil, "child context retained owned counters")
 	assert(sdk.set_promotions_counters_consent(true))

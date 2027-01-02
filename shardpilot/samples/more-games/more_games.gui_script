@@ -34,9 +34,21 @@ local function renderer(panel)
 		gui.set_parent(store, row, false)
 		gui.set_font(store, "body")
 		gui.set_pivot(store, gui.PIVOT_E)
-		local item = { slot = slot, texture = texture, row = row }
+		local item = { slot = slot, texture = texture, row = row, store = store }
 		self.rows[slot] = item
 		return item
+	end
+
+	function view:set_demo(item, available)
+		if available and not item.play then
+			item.play = gui.new_text_node(vmath.vector3(205, 14, 0), "Play")
+			gui.set_parent(item.play, item.row, false)
+			gui.set_font(item.play, "body")
+			gui.set_pivot(item.play, gui.PIVOT_E)
+			gui.set_size(item.play, vmath.vector3(70, 28, 0))
+		end
+		if item.play then gui.set_enabled(item.play, available) end
+		gui.set_position(item.store, vmath.vector3(205, available and -14 or 0, 0))
 	end
 
 	function view:remove(item)
@@ -82,7 +94,11 @@ function on_input(self, action_id, action)
 	end
 	for slot, item in pairs(self.view.rows) do
 		if gui.pick_node(item.row, action.x, action.y) then
-			self.shelf:click(slot, self.context)
+			if item.play and gui.is_enabled(item.play) and gui.pick_node(item.play, action.x, action.y) then
+				self.shelf:play(slot, self.context)
+			else
+				self.shelf:click(slot, self.context)
+			end
 			return true
 		end
 	end

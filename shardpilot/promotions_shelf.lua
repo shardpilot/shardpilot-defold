@@ -100,6 +100,7 @@ function Shelf:show(store, placement, context)
 			local handle = self.actions:bind(card, nil, true)
 			if self.actions:report_promotion_shown(handle, context) then
 				self.visible[slot] = { node = node, handle = handle, window = card.window }
+				self:update_demo(self.visible[slot], context)
 				slot = slot + 1
 			else
 				self.renderer:remove(node)
@@ -108,6 +109,15 @@ function Shelf:show(store, placement, context)
 	end
 	if slot == 1 then self:dismiss(); return false end
 	return true
+end
+
+function Shelf:update_demo(item, context)
+	if not self.renderer.set_demo then return end
+	local available = self.actions:has_promotion_demo(item.handle, context)
+	if available ~= item.play then
+		item.play = available
+		self.renderer:set_demo(item.node, available)
+	end
 end
 
 function Shelf:update(context)
@@ -125,10 +135,16 @@ function Shelf:update(context)
 	if tag ~= self.tag or scope ~= self.scope then self:dismiss(); return false end
 	local local_now = os.date("%Y-%m-%dT%H:%M:%S", math.floor(now / 1000))
 	for slot, item in pairs(self.visible) do
-		if not selection.in_window(item.window, now, local_now) then self:remove(slot) end
+		if not selection.in_window(item.window, now, local_now) then self:remove(slot)
+		else self:update_demo(item, context) end
 	end
 	if next(self.visible) == nil then self:dismiss(); return false end
 	return true
+end
+
+function Shelf:play(slot, context)
+	if not self:update(context) or not self.visible[slot] then return false end
+	return self.actions:open_promotion_demo(self.visible[slot].handle, context)
 end
 
 function Shelf:click(slot, context)

@@ -7,11 +7,11 @@ local shelf = require "shardpilot.promotions_shelf"
 local M, Runtime = {}, {}
 Runtime.__index = Runtime
 local stores = { android = "google_play", ios = "app_store" }
-local shelf_methods = { show = 3, update = 1, click = 2, dismiss = 0 }
+local shelf_methods = { show = 3, update = 1, click = 2, play = 2, dismiss = 0 }
 M.methods = {
 	refresh_promotions = 1, is_promotion_ready = 3, promotion_lineup = 3, set_promotions_counters_consent = 2,
 	report_promotion_shown = 2, report_promotion_clicked = 2, report_promotion_closed = 1,
-	open_promotion_store = 2, show_more_games_shelf = 4,
+	open_promotion_store = 2, has_promotion_demo = 2, open_promotion_demo = 2, show_more_games_shelf = 4,
 }
 
 function M.configure(normalized, config)
@@ -146,7 +146,8 @@ function Runtime:set_promotions_counters_consent(granted, child)
 	return true
 end
 
-for _, name in ipairs({"report_promotion_shown", "report_promotion_clicked", "report_promotion_closed", "open_promotion_store"}) do
+for _, name in ipairs({"report_promotion_shown", "report_promotion_clicked", "report_promotion_closed",
+		"open_promotion_store", "has_promotion_demo", "open_promotion_demo"}) do
 	Runtime[name] = function(self, ...)
 		if self.closed then return false end
 		return self.actions[name](self.actions, ...)

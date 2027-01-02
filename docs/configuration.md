@@ -574,7 +574,7 @@ msg.post("/menu#promotions", "show_more_games", {
 ```
 
 For a custom renderer, call `show_more_games_shelf(store, placement, context, renderer)`. Supply `max_cards` (1–20), `decode`, `set_open`, `add` and `remove`.
-A successful call returns a controller with `show`, `update`, `click` and `dismiss`. It returns `nil` when the shelf is unavailable.
+A successful call returns a controller with `show`, `update`, `click`, `play` and `dismiss`. It returns `nil` when the shelf is unavailable.
 Forward context changes to the controller and dismiss it when removing the GUI component. The bundled sample displays up to four verified local icons.
 
 Queue pressure does not hide rendered cards. If the queue and shared snapshot buffer fill up, the built-in shelf
@@ -585,11 +585,15 @@ If no session is active, they wait for player activity.
 Further reports can be dropped at that limit. Changing identity, withdrawing consent or shutting down
 clears the shelf retry buffer.
 
+The included GUI shows **Play** for eligible cards with a demo. A custom renderer can implement `renderer:set_demo(node, available)` to toggle its Play button. Call `controller:play(slot, context)` for that button and `controller:click(slot, context)` for the store. Keep calling `update` so an expired button disappears.
+
 ### Custom cards and counter consent
 
 Call `is_promotion_ready(store, placement, context)` before rendering. `promotion_lineup(store, placement, context)` returns card views
 with localized text, dimensions, content type, and verified `image_bytes`. Supply `orientation` (`portrait` or `landscape`) for image placements.
 Set `child = true` for a child context. Selection uses the lineup’s host minimum age when `age` is omitted.
+
+For custom cards, check `has_promotion_demo(card, context)` before showing **Play**. After reporting the impression, call `open_promotion_demo(card, context)` on a Play press. Each call checks current eligibility. Play is unavailable for children and expires five minutes after the last successful lineup response or revalidation. Defold opens the system browser through `sys.open_url`. Return to the game to continue on the shelf. Playing the demo does not report a store click. The lineup reader ignores new fields and still validates the fields it knows.
 
 After rendering a card, call `report_promotion_shown(card, context)`. On a tap, `open_promotion_store(card, context)` checks eligibility,
 records the click and opens the store listing. If the host opens the listing itself, call `report_promotion_clicked(card, context)` for the tap.
