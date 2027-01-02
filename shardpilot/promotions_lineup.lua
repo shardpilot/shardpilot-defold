@@ -121,9 +121,8 @@ local function parse_json_object(body)
 	ws(); if pos <= len then return nil end
 	return decoded, root
 end
-local function exact_keys(node, allowed)
+local function required_keys(node, allowed)
 	if type(node) ~= "table" or node.kind ~= "object" then return false end
-	for k in pairs(node.fields) do if not allowed[k] then return false end end
 	for k in pairs(allowed) do if node.fields[k] == nil then return false end end
 	return true
 end
@@ -137,8 +136,13 @@ local function ts_ok(node, v, utc, nullable)
 	if node.kind == "null" then return nullable == true end
 	return node.kind == "string" and valid_ts(v, utc)
 end
+local function valid_demo(value)
+	if type(value) ~= "table" or type(value.url) ~= "string" or #value.url > 128 then return false end
+	local base, code = value.url:match("^(https://[^/?#@\\%s]+/)([23456789abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ]+)$")
+	return base and valid_base(base) and #code == 16
+end
 local function check_entry(e, en)
-	if not exact_keys(en, ENTRY_KEYS) then return false end
+	if not required_keys(en, ENTRY_KEYS) or (en.fields.demo and not valid_demo(e.demo)) then return false end
 	local f = en.fields
 	if not (f.promotion_key.kind == "string" and valid_key(e.promotion_key) and f.promoted_game_key.kind == "string" and valid_key(e.promoted_game_key)
 		and f.store_id.kind == "string" and utf8_ok(e.store_id, 1, 255, true, true) and str_in(f.tier, e.tier, TIERS)
@@ -146,12 +150,12 @@ local function check_entry(e, en)
 		and int_ok(f.weight, e.weight, 1, 10, false) and int_ok(f.minimum_age, e.minimum_age, 0, 18, false)
 		and f.default_language.kind == "string" and valid_lang(e.default_language)) then return false end
 	local w, wn = e.window, f.window
-	if not exact_keys(wn, WINDOW_KEYS) or wn.fields.basis.kind ~= "string" or (w.basis ~= "utc" and w.basis ~= "local") then return false end
+	if not required_keys(wn, WINDOW_KEYS) or wn.fields.basis.kind ~= "string" or (w.basis ~= "utc" and w.basis ~= "local") then return false end
 	local is_utc = w.basis == "utc"
 	if not ts_ok(wn.fields.start, w.start, is_utc, true) or not ts_ok(wn.fields["end"], w["end"], is_utc, true)
 		or (wn.fields.start.kind == "string" and wn.fields["end"].kind == "string" and w.start >= w["end"]) then return false end
 	local c, cn = e.caps, f.caps
-	if not exact_keys(cn, PROMO_CAPS_KEYS) or not int_ok(cn.fields.per_day, c.per_day, 1, 2147483647, true)
+	if not required_keys(cn, PROMO_CAPS_KEYS) or not int_ok(cn.fields.per_day, c.per_day, 1, 2147483647, true)
 		or not int_ok(cn.fields.lifetime, c.lifetime, 1, 2147483647, true) or not int_ok(cn.fields.rest_after_click_days, c.rest_after_click_days, 0, 365, false) then return false end
 	local co, con = e.countries, f.countries
 	if con.kind == "string" then if co ~= "*" then return false end
@@ -167,7 +171,7 @@ local function check_entry(e, en)
 	if tn.kind ~= "array" or #tn.items < 1 or #tn.items > 16 then return false end
 	for i = 1, #tn.items do
 		local t, tnode = e.texts[i], tn.items[i]
-		if not exact_keys(tnode, TEXT_KEYS) or tnode.fields.language.kind ~= "string" or not valid_lang(t.language)
+		if not required_keys(tnode, TEXT_KEYS) or tnode.fields.language.kind ~= "string" or not valid_lang(t.language)
 			or tnode.fields.title.kind ~= "string" or not utf8_ok(t.title, 1, 128, false, false)
 			or tnode.fields.line.kind ~= "string" or not utf8_ok(t.line, 1, 256, false, false) then return false end
 		local lk = t.language:lower(); if seen_l[lk] then return false end; seen_l[lk] = true
@@ -176,7 +180,7 @@ local function check_entry(e, en)
 	if vn.kind ~= "array" or #vn.items < 1 or #vn.items > 48 then return false end
 	for i = 1, #vn.items do
 		local v, vnode = e.variants[i], vn.items[i]
-		if not exact_keys(vnode, VARIANT_KEYS) or vnode.fields.creative_version_id.kind ~= "string" or type(v.creative_version_id) ~= "string" or not v.creative_version_id:match(SMVER_PAT)
+		if not required_keys(vnode, VARIANT_KEYS) or vnode.fields.creative_version_id.kind ~= "string" or type(v.creative_version_id) ~= "string" or not v.creative_version_id:match(SMVER_PAT)
 			or not str_in(vnode.fields.kind, v.kind, VARIANT_KINDS) or vnode.fields.language.kind ~= "string" or not valid_lang(v.language)
 			or not str_in(vnode.fields.orientation, v.orientation, ORIENTATIONS) then return false end
 		local vk = v.kind .. SCOPE_SEP .. v.language:lower() .. SCOPE_SEP .. v.orientation
@@ -185,7 +189,7 @@ local function check_entry(e, en)
 		if rn.kind ~= "array" or #rn.items < 1 or #rn.items > 8 then return false end
 		for j = 1, #rn.items do
 			local r, rnode = v.renditions[j], rn.items[j]
-			if not exact_keys(rnode, RENDITION_KEYS) or not int_ok(rnode.fields.width_px, r.width_px, 1, 16384, false)
+			if not required_keys(rnode, RENDITION_KEYS) or not int_ok(rnode.fields.width_px, r.width_px, 1, 16384, false)
 				or not int_ok(rnode.fields.height_px, r.height_px, 1, 16384, false) or not int_ok(rnode.fields.bytes, r.bytes, 1, 2097152, false)
 				or not str_in(rnode.fields.content_type, r.content_type, CONTENT_TYPES)
 				or rnode.fields.sha256.kind ~= "string" or type(r.sha256) ~= "string" or #r.sha256 ~= 64 or not r.sha256:match("^[a-f0-9]+$") then return false end
@@ -195,7 +199,7 @@ local function check_entry(e, en)
 end
 function M.parse_lineup(body)
 	local doc, root = parse_json_object(body)
-	if not doc or not exact_keys(root, LINEUP_KEYS) then return nil end
+	if not doc or not required_keys(root, LINEUP_KEYS) then return nil end
 	local f = root.fields
 	if not (int_ok(f.schema_version, doc.schema_version, 1, 1, false) and int_ok(f.lineup_version, doc.lineup_version, 0, 9007199254740991, false)
 		and str_in(f.store, doc.store, STORES) and int_ok(f.max_age_seconds, doc.max_age_seconds, M.MAX_AGE_SECONDS, M.MAX_AGE_SECONDS, false)
@@ -218,11 +222,11 @@ function M.parse_lineup(body)
 	local seen_p = {}
 	for i = 1, #pn.items do
 		local p, pnode = doc.placements[i], pn.items[i]
-		if not exact_keys(pnode, PLACEMENT_KEYS) or pnode.fields.placement_key.kind ~= "string" or not valid_key(p.placement_key)
+		if not required_keys(pnode, PLACEMENT_KEYS) or pnode.fields.placement_key.kind ~= "string" or not valid_key(p.placement_key)
 			or seen_p[p.placement_key] or not str_in(pnode.fields.kind, p.kind, PLACEMENT_KINDS) then return nil end
 		seen_p[p.placement_key] = true
 		local pc, pcn = p.caps, pnode.fields.caps
-		if not exact_keys(pcn, PLACEMENT_CAPS_KEYS) or not int_ok(pcn.fields.per_session, pc.per_session, 1, 2147483647, true)
+		if not required_keys(pcn, PLACEMENT_CAPS_KEYS) or not int_ok(pcn.fields.per_session, pc.per_session, 1, 2147483647, true)
 			or not int_ok(pcn.fields.per_day, pc.per_day, 1, 2147483647, true) or not int_ok(pcn.fields.minimum_gap_minutes, pc.minimum_gap_minutes, 0, 1440, false)
 			or pcn.fields.skip_first_session.kind ~= "boolean" then return nil end
 		local en, seen_pr, tier_sh = pnode.fields.entries, {}, {}

@@ -104,6 +104,7 @@ function Selection:candidates(store, key, context, apply_caps)
 			if version then
 				local place_count_key, promo_count_key = counters.keys(key, entry.promotion_key)
 				local card = { store = store, tag = tag, scope = scope, placement_key = key, kind = placement.kind,
+					demo = entry.demo and entry.demo.url, minimum_age = entry.minimum_age, host_age = document.host_minimum_age,
 					promotion_key = entry.promotion_key, promoted_game_key = entry.promoted_game_key, store_id = entry.store_id,
 					creative_version_id = version, rendition = rendition, title = text.title, line = text.line,
 					window = entry.window, tier = entry.tier, share = entry.share_percent, weight = entry.weight,
@@ -153,6 +154,18 @@ function Selection:promotion_lineup(store, key, context)
 		end
 	end
 	return ordinary and {} or {weighted(self.draw, cards)}
+end
+
+function Selection:can_play(card, context)
+	if not card.demo or type(context) ~= "table" or context.presentation_allowed ~= true or context.child == true then return false end
+	local age = context.age
+	if age == nil then age = card.host_age end
+	if type(age) ~= "number" or age % 1 ~= 0 or age < card.minimum_age then return false end
+	local now = clock.unix_ms()
+	-- The cached icon can stay offline for longer than Play.
+	local tag, scope = self.lineup:shelf_identity(card.store, now, false)
+	return tag == card.tag and scope == card.scope
+		and M.in_window(card.window, now, os.date("%Y-%m-%dT%H:%M:%S", math.floor(now / 1000)))
 end
 
 function Selection:record(card, context, click)

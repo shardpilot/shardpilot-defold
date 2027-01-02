@@ -189,4 +189,21 @@ do
 	assert(math.random() == expected, "selection changed the game's random stream")
 end
 
-print("test_promotions_selection: 8 passed")
+for _, method in ipairs({"has_promotion_demo", "open_promotion_demo"}) do
+	local item = entry("preview")
+	item.demo = {url = "https://play.example.org/23456789abcdefgh"}
+	local pick, context = fixture({placement("one", "native", {item})})
+	pick:set_promotions_counters_consent(true, false)
+	local actions = require("shardpilot.promotions_actions").new(pick, function() return true end,
+		function() end, function() error("unexpected launch") end)
+	local card = assert(pick:promotion_lineup(store, "one", context)[1])
+	local handle = actions:bind(card)
+	assert(actions:report_promotion_shown(handle, context))
+	assert(disk.counters and pick.counters.granted)
+	assert(not actions[method](actions, handle, {child = true, presentation_allowed = false}))
+	assert(not disk.counters and not pick.counters.granted, method .. " retained counters")
+	local before = writes
+	assert(pick:record(card, context, false) and writes == before, "a new grant is needed")
+end
+
+print("test_promotions_selection: 10 passed")
