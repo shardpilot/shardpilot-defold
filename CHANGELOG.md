@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## v0.32.0
+
+- More Games can show a demo in the system web view with a native close control and retry. Copy the optional native package from the matching source tag. On iOS, also supply `pause_for_promotion_demo` and keep the SDK update running while gameplay is paused. The regular Lua dependency keeps its browser fallback.
+- Google Play shelf cards can use the same install link in the store button and demo when the host records a separate Play attribution grant. Without that grant or a card code, the store action keeps the direct listing. Opening a demo alone does not count as a store click.
+
 ## v0.31.1
 
 - The open More Games shelf stays visible for up to one minute while the five-minute refresh completes. An unchanged reply renews the shelf without another impression. Play still requires a fresh lineup.
