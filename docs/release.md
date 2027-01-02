@@ -1,7 +1,7 @@
 # Release
 
 Each SDK version is published as the matching Git tag and GitHub Release. The in-tree version sets the intended tag and release
-(currently `v0.31.0` for both). The owner publishes them after the release checks. This is an early alpha
+(currently `v0.31.1` for both). The owner publishes them after the release checks. This is an early alpha
 pre-release: the API is unstable and may change before v1.
 
 **Tag lag is normal, and the version above leads the tag.** In-tree version
@@ -27,7 +27,7 @@ Use Bash, Git and GitHub CLI from a clean checkout of the public repository. Con
 ```bash
 set -euo pipefail
 repo=shardpilot/shardpilot-defold
-tag=v0.31.0
+tag=v0.31.1
 git fetch origin main
 test -z "$(git status --porcelain)"
 commit=$(git rev-parse HEAD)
@@ -71,6 +71,10 @@ done
 ```
 
 Confirm the release is public and the dependency resolves in a clean Defold project. Keep the release URL and commit ID. If the release already exists, skip creation and run the readback steps.
+
+## v0.31.1 release notes
+
+Open More Games and delay the five-minute refresh. Check that the shelf stays open, that Play returns after an unchanged reply, and that a full minute without a valid answer closes the online shelf. Tap both the card and Play to try the demo. Tap Open to visit the store.
 
 ## v0.31.0 release notes
 

@@ -15,7 +15,7 @@ next free dependency index.
 
 ```ini
 [project]
-dependencies#0 = https://github.com/shardpilot/shardpilot-defold/archive/refs/tags/v0.31.0.zip
+dependencies#0 = https://github.com/shardpilot/shardpilot-defold/archive/refs/tags/v0.31.1.zip
 ```
 
 ## Send your first event
@@ -257,9 +257,9 @@ The SDK uses `POST {ingest_url}/v1/events:batch` for events,
 
 ## Version
 
-- **Version `0.31.0`.** `game.project`, `shardpilot/version.lua`, and the top
-  [`CHANGELOG.md`](CHANGELOG.md) entry all report `v0.31.0`; the `v0.31.0` tag
+- **Version `0.31.1`.** `game.project`, `shardpilot/version.lua`, and the top
+  [`CHANGELOG.md`](CHANGELOG.md) entry all report `v0.31.1`; the `v0.31.1` tag
   follows the release checks.
 
-After publication, the latest tag is `v0.31.0`:
-[download the source archive](https://github.com/shardpilot/shardpilot-defold/archive/refs/tags/v0.31.0.zip).
+After publication, the latest tag is `v0.31.1`:
+[download the source archive](https://github.com/shardpilot/shardpilot-defold/archive/refs/tags/v0.31.1.zip).

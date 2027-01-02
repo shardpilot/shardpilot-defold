@@ -362,27 +362,28 @@ function Client:current(now_ms)
 	if not self:scope_is_live() or self.closed_scope or not within_offline(self.snapshot, now_ms or clock.unix_ms()) then return nil end
 	return copy_lineup(self.snapshot.lineup)
 end
-local function refresh_due(snap, now_ms)
-	return now_ms - snap.fetched_at_ms >= M.MAX_AGE_SECONDS * 1000
+local function refresh_due(snap, now_ms, grace_ms)
+	return now_ms - snap.fetched_at_ms >= M.MAX_AGE_SECONDS * 1000 + (grace_ms or 0)
 		or (type(snap.lineup.resume_at) == "string" and clock.utc_second(clock.server_ms(now_ms)) >= snap.lineup.resume_at)
 end
 function Client:needs_refresh(now_ms)
 	now_ms = now_ms or clock.unix_ms()
 	return not self:scope_is_live() or not within_offline(self.snapshot, now_ms) or refresh_due(self.snapshot, now_ms)
 end
-local function selection_source(client, store, now_ms, offline)
+local function selection_source(client, store, now_ms, offline, displayed_tag)
 	if not client:scope_is_live() or client.closed_scope then return nil end
 	now_ms = now_ms or clock.unix_ms()
 	local snap = client.snapshot
 	if within_offline(snap, now_ms) and snap.lineup.store == store
-		and (offline or not refresh_due(snap, now_ms)) then return snap end
+		-- Only an already displayed shelf may outlast the refresh boundary.
+		and (offline or not refresh_due(snap, now_ms, displayed_tag and displayed_tag == snap.etag and 60000)) then return snap end
 end
 function Client:selection_snapshot(store, now_ms, offline)
 	local snap = selection_source(self, store, now_ms, offline)
 	if snap then return copy_lineup(snap.lineup), snap.etag, self.fingerprint end
 end
-function Client:shelf_identity(store, now_ms, offline)
-	local snap = selection_source(self, store, now_ms, offline)
+function Client:shelf_identity(store, now_ms, offline, displayed_tag)
+	local snap = selection_source(self, store, now_ms, offline, displayed_tag)
 	if snap and snap.lineup.delivery == "ready" then return snap.etag, self.fingerprint end
 end
 function Client:counter_scope(include_disabled)

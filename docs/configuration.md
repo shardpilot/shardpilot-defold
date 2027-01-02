@@ -585,7 +585,9 @@ If no session is active, they wait for player activity.
 Further reports can be dropped at that limit. Changing identity, withdrawing consent or shutting down
 clears the shelf retry buffer.
 
-The included GUI shows **Play** for eligible cards with a demo. A custom renderer can implement `renderer:set_demo(node, available)` to toggle its Play button. Call `controller:play(slot, context)` for that button and `controller:click(slot, context)` for the store. Keep calling `update` so an expired button disappears.
+Keep calling the SDK update and the shelf controller's update while the shelf is open. At five minutes an open online shelf can wait up to one more minute for the refresh. An unchanged response renews it. A replacement lineup or stopped delivery closes it immediately. The extra minute does not extend Play or make new cards available.
+
+For an eligible demo, the included GUI opens it when the player taps the card or the primary **Play** button. **Open** visits the store. A custom renderer can implement `renderer:set_demo(node, available)` to toggle its Play button. Call `controller:play(slot, context)` for that button and `controller:click(slot, context)` for the store. Keep calling `update` so an expired button disappears.
 
 ### Custom cards and counter consent
 
