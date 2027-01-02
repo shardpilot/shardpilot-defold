@@ -1,1 +1,6 @@
 name: "ShardPilotPlay"
+platforms:
+  ios:
+    context:
+      frameworks: ["WebKit", "SafariServices"]
+      flags: ["-fobjc-arc"]

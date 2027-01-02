@@ -19,6 +19,9 @@ function M.configure(normalized, config)
 		and config.promotions_store ~= "app_store" then return "invalid_promotions_store" end
 	normalized.store = config.promotions_store or stores[normalized.platform]
 	if not normalized.promotions_enabled or normalized.source ~= "client" or not normalized.store then return end
+	local pause = config.pause_for_promotion_demo
+	if pause ~= nil and type(pause) ~= "function" then return "invalid_demo_pause" end
+	normalized.pause_for_promotion_demo = pause
 	local placements = config.promotions_placements
 	local _, err = lineup.build_url(normalized.app_url, normalized.workspace_id, normalized.app_id,
 		normalized.environment_id, normalized.store, normalized.app_version, placements)
@@ -31,8 +34,9 @@ function M.new(host)
 	local reader = lineup.new(host.config)
 	-- An explicit withdrawal can still remove this owner's records in a disabled build.
 	local selector = selection.new(reader, nil, true)
-	return setmetatable({ host = host, lineup = reader, selection = selector,
-		actions = host:_new_promotions_actions(selector) }, Runtime)
+	local actions = host:_new_promotions_actions(selector)
+	actions.pause_demo = host.config.pause_for_promotion_demo
+	return setmetatable({ host = host, lineup = reader, selection = selector, actions = actions }, Runtime)
 end
 
 function Runtime:live(store)
@@ -83,6 +87,7 @@ function Runtime:refresh_promotions(callback)
 end
 
 function Runtime:tick()
+	self.actions:finish_demo(false)
 	if not self.closed and not self.host.backgrounded then self.actions:retry_shelf_reports() end
 	if self.host.backgrounded or not self:live(self.host.config.store) then return end
 	local now = clock.unix_ms()
@@ -165,6 +170,7 @@ end
 
 function Runtime:close()
 	self.closed, self.warm = true, nil
+	self.actions:finish_demo(true)
 	self.actions.shelf_reports = {}
 	self.lineup:close()
 	if self.selection then self.selection.counters:purge() end

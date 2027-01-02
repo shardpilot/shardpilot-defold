@@ -552,6 +552,7 @@ local config_keys = {
 	purchase_reference_enabled = true,
 	feedback_sender = true,
 	promotions_placements = true,
+	pause_for_promotion_demo = true,
 	promotions_store = true,
 	app_url = true,
 	remote_config_enabled = true,
