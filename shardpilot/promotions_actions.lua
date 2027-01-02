@@ -119,14 +119,19 @@ local function store_address(store, listing)
 end
 
 function Actions:has_promotion_demo(handle, context)
+	if type(context) == "table" and context.child == true then
+		if self.live() and self.selection then self.selection:observe_child(true) end
+		return false
+	end
 	local state = self:active(handle)
 	return state ~= nil and self.selection:can_play(state.card, context)
 		and store_address(state.card.store, state.card.store_id) ~= nil
 end
 
 function Actions:open_promotion_demo(handle, context)
-	local state = self:active(handle)
-	if not state or not state.shown or not self:has_promotion_demo(handle, context) then return false end
+	if not self:has_promotion_demo(handle, context) then return false end
+	local state = self.handles[handle]
+	if not state.shown then return false end
 	local card = state.card
 	local ok, opened = pcall(self.open_url, card.demo .. "#" .. card.store .. ":" .. card.store_id)
 	return ok and opened == true
