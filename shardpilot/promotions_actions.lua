@@ -25,8 +25,8 @@ local function open_listing(url)
 	return sys.open_url(url)
 end
 
-function M.new(selection, live, emit, open_url, dropped)
-	return setmetatable({ selection = selection, live = live, emit = emit, open_url = open_url or open_listing,
+function M.new(selection, live, emit, open_url, dropped, attribution)
+	return setmetatable({ selection = selection, live = live, emit = emit, open_url = open_url or open_listing, attribution = attribution,
 		handles = setmetatable({}, { __mode = "k" }), shelf_reports = {}, dropped = dropped }, Actions)
 end
 
@@ -128,12 +128,18 @@ function Actions:has_promotion_demo(handle, context)
 		and store_address(state.card.store, state.card.store_id) ~= nil
 end
 
+local function link_for_tap(self, card, context)
+	return card.link_code and not context.child and self.attribution and self.attribution() and card.link_code
+end
+
 function Actions:open_promotion_demo(handle, context)
 	if not self:has_promotion_demo(handle, context) then return false end
 	local state = self.handles[handle]
 	if not state.shown then return false end
 	local card = state.card
-	local ok, opened = pcall(self.open_url, card.demo .. "#" .. card.store .. ":" .. card.store_id)
+	local code = link_for_tap(self, card, context)
+	local fragment = code and "link:" .. code or card.store .. ":" .. card.store_id
+	local ok, opened = pcall(self.open_url, card.demo .. "#" .. fragment)
 	return ok and opened == true
 end
 
@@ -146,7 +152,8 @@ function Actions:open_promotion_store(handle, context)
 	local current = self.selection:record(state.card, context, true)
 	if not current then return false end
 	self.emit(CLICKED, state.card, occurred_at, false)
-	local ok, opened = pcall(self.open_url, url)
+	local code = link_for_tap(self, state.card, context)
+	local ok, opened = pcall(self.open_url, code and "https://shpl.app/l/" .. code or url)
 	return ok and opened == true
 end
 

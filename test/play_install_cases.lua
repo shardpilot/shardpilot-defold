@@ -103,6 +103,18 @@ return function(config)
 	local function grant(c, choice)
 		return c:set_play_attribution_consent(true, choice or "yes-1", "v1", "ref-1")
 	end
+	do
+		-- A shelf may remain open after the one-shot referrer job finishes.
+		local session = assert(sdk.new(options("shelf-host")))
+		local host = require("test.inspect_client").state(session)
+		local actions = host:_new_promotions_actions({})
+		assert(not actions.attribution())
+		assert(grant(session))
+		assert(actions.attribution())
+		assert(session:set_play_attribution_consent(false, "withdraw"))
+		assert(not actions.attribution())
+		session:shutdown()
+	end
 	local function take(path)
 		local req = table.remove(requests, 1)
 		assert(req and req.url == origin .. "/v1/" .. path, req and req.url or "missing " .. path)

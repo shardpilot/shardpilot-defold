@@ -666,6 +666,43 @@ run(function()
 	assert(handle:shutdown())
 end)
 
+run(function()
+	disk = {}
+	local store, key = "google_play", "abcdefghijklmnopqrstuQ"
+	local function linked(code)
+		return (with_demo(golden.ready.body):gsub('"promotion_key":', '"link":{"code":"' .. code .. '"},"promotion_key":'))
+	end
+	local body = linked(key)
+	local reader = lineup.new(cfg())
+	next_response = {status = 200, response = body, headers = {etag = '"g9-' .. require("shardpilot.sha256")(body) .. '"'}}
+	assert(reader:fetch())
+	reader.cached_media = function() return "icon" end
+	local selector = require("shardpilot.promotions_selection").new(reader)
+	local granted, opened = false, {}
+	local actions = require("shardpilot.promotions_actions").new(selector, function() return true end,
+		function() end,
+		function(url) opened[#opened + 1] = url; return true end, nil, function() return granted end)
+	local context = {age = 18, presentation_allowed = true}
+	local card = assert(selector:promotion_lineup(store, "more_games", context)[1])
+	local handle = actions:bind(card)
+	assert(actions:report_promotion_shown(handle, context))
+	local function tap(fragment, target)
+		assert(actions:open_promotion_demo(handle, context))
+		assert(opened[#opened] == demo_url .. "#" .. fragment, "unexpected demo fragment")
+		assert(actions:open_promotion_store(handle, context))
+		assert(opened[#opened] == target, "unexpected store destination")
+	end
+	local play = "https://play.google.com/store/apps/details?id=com.example.peak"
+	tap("google_play:com.example.peak", play)
+	granted = true
+	tap("link:" .. key, "https://shpl.app/l/" .. key)
+	granted = false
+	tap("google_play:com.example.peak", play)
+	assert(not lineup.parse_lineup(linked("short")))
+	assert(not lineup.parse_lineup(linked("abcdefghijklmnopqrstuZ")))
+	assert(not lineup.parse_lineup((body:gsub("google_play", "app_store"))))
+end)
+
 local function open_shelf_refresh(replacement)
 	local sha256 = require "shardpilot.sha256"
 	local file = "\137PNG\13\10\26\10\0\0\0\13IHDR\0\0\0\128\0\0\0\128" .. string.rep("\0", 9)

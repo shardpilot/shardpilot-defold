@@ -28,13 +28,19 @@ local function disconnect(job)
 	if handle then pcall(job.bridge.close, handle) end
 end
 
-function M.stop(client)
+local function disconnect_job(client)
 	local job = client.play_job
 	client.play_job = nil
 	if job then disconnect(job) end
 end
 
+function M.stop(client)
+	client.play_link_actor = nil
+	disconnect_job(client)
+end
+
 function M.revoke(client)
+	client.play_link_actor = nil
 	if client.play_job and client.play_job.granted then M.stop(client) end
 end
 
@@ -46,7 +52,7 @@ local function live(job)
 end
 
 local function stop(job)
-	if job.client.play_job == job then M.stop(job.client) end
+	if job.client.play_job == job then disconnect_job(job.client) end
 end
 
 local function save(job)
@@ -127,6 +133,8 @@ function M.begin(client, granted, choice, policy, evidence)
 	local ok, ready = pcall(prepare, job, choice, policy, evidence)
 	if not ok or not ready then stop(job) return false, "play_storage_unavailable" end
 	job.busy = nil
+	-- A recorded choice lives for this launch and actor, even after the referrer job finishes.
+	client.play_link_actor = granted and actor or nil
 	if job.record.phase == "done" then stop(job) end
 	return true
 end

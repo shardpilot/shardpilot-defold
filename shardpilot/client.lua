@@ -3934,6 +3934,10 @@ function Client:_new_promotions_actions(selection, open_url)
 	end
 	return promotions_actions.new(selection, live, emit, open_url, function()
 		self:_record_refusal("queue_full")
+	end, function()
+		return self.play_link_actor ~= nil and self.play_link_actor == self.anonymous_id
+			and self.consent_state ~= "denied_forced_minor" and not self.spool_purge_pending
+			and not self.consent_unreadable_imposed and not self.non_objection_closing
 	end)
 end
 
