@@ -1,10 +1,21 @@
 -- Route actual sample touches through a small in-memory GUI.
 local store, play, shown
 local row
+local scene = assert(io.open("shardpilot/samples/more-games/more_games.gui", "rb"))
+local layout = scene:read("*a")
+scene:close()
+local _, nodes = layout:gsub("nodes%s*{", "")
+local budget = assert(tonumber(layout:match("max_nodes:%s*(%d+)")))
 local gui = {
 	get_node = function() return {} end, new_texture = function() return true end,
-	new_box_node = function(pos) local n = {pos = pos}; row = row or n; return n end,
+	new_box_node = function(pos)
+		nodes = nodes + 1
+		local n = {pos = pos}
+		row = row or n
+		return n
+	end,
 	new_text_node = function(pos, text)
+		nodes = nodes + 1
 		local n = {pos = pos}
 		if text == "Open" or text == "View" then store = n elseif text == "Play" then play = n end
 		return n
@@ -39,4 +50,11 @@ assert(play.parent ~= row and play.parent.color and play.parent.pos.y > store.pa
 host.view:set_demo(item, false)
 tap(row, "store")
 assert(not gui.is_enabled(play.parent))
-print("More Games sample: card tap, primary Play and secondary Open passed")
+host.view:set_demo(item, true)
+assert(host.view.max_cards == 4)
+for slot = 2, host.view.max_cards do
+	local next_item = assert(host.view:add(slot, "Game", "Line", {}))
+	host.view:set_demo(next_item, true)
+end
+assert(nodes <= budget, ("full shelf requires %d nodes, scene allows %d"):format(nodes, budget))
+print("More Games sample: four demo cards, primary Play and secondary Open passed")

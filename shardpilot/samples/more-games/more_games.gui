@@ -35,4 +35,4 @@ nodes {
   font: "body"
 }
 material: "/builtins/materials/gui.material"
-max_nodes: 32
+max_nodes: 64
