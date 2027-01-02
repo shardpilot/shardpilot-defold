@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## v0.31.0
+
+- The More Games shelf can show **Play** alongside **View**. Play opens a demo in the system browser and leaves the shelf available on return. Playing a demo does not count as a store click. Promotions remain off by default.
+- Custom cards can use `has_promotion_demo` and `open_promotion_demo`. A shelf renderer can update its Play button with `set_demo`. Play expires five minutes after the last confirmed lineup, even if the offline card is still visible.
+- Both demo calls clear saved promotion counters and the previous counter grant when given a child context.
+- The lineup reader accepts new fields at every level while continuing to check known values.
+
 ## v0.30.7
 
 - A native crash reported after an update keeps the crashed app version and build when available. If the dump lacks a valid stamp, the SDK leaves the version unknown. Reserve Defold crash field 25 for this metadata. The optional identity snapshot stays off by default.
